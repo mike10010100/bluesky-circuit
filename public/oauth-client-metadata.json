@@ -1,0 +1,19 @@
+{
+  "client_id": "https://mike10010100.github.io/bluesky-circuit/oauth-client-metadata.json",
+  "client_name": "Blue Sky Circuit",
+  "client_uri": "https://mike10010100.github.io/bluesky-circuit/",
+  "redirect_uris": [
+    "https://mike10010100.github.io/bluesky-circuit/"
+  ],
+  "scope": "atproto transition:generic",
+  "grant_types": [
+    "authorization_code",
+    "refresh_token"
+  ],
+  "response_types": [
+    "code"
+  ],
+  "token_endpoint_auth_method": "none",
+  "application_type": "web",
+  "dpop_bound_access_tokens": true
+}

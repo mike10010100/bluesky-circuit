@@ -1,0 +1,357 @@
+export type CarClass = 'D' | 'C' | 'B' | 'A';
+export type EngineTimbre = 'v10' | 'v8' | 'turbo6' | 'rally4';
+export type ChassisArchetype =
+  | 'formula'
+  | 'supercar'
+  | 'tuner'
+  | 'rally'
+  | 'prototype'
+  | 'gt1'
+  | 'stockcar'
+  | 'muscle'
+  | 'kei'
+  | 'cyberwedge'
+  | 'barchetta'
+  | 'trackday'
+  | 'touring'
+  | 'raidtruck'
+  | 'roadster'
+  | 'canam'
+  | 'longtail'
+  | 'hyperev'
+  | 'classicgp'
+  | 'interceptor';
+export type TrackThemeId =
+  | 'coastal'
+  | 'alpine'
+  | 'neotokyo'
+  | 'europe'
+  | 'americana'
+  | 'outback'
+  | 'frost'
+  | 'fantasy';
+export type WeatherKind = 'clear' | 'snow' | 'dust' | 'neon-rain';
+export type Difficulty = 'novice' | 'pro' | 'ace';
+export type AiPersonality =
+  | 'apex-hunter'
+  | 'late-braker'
+  | 'slipstreamer'
+  | 'drifter'
+  | 'defensive'
+  | 'wildcard';
+export type CameraMode = 'chase-far' | 'chase-close' | 'hood' | 'cockpit';
+export type AspectPreset = 'auto' | '4:3' | '16:9' | '21:9' | '32:9';
+export type GameMode =
+  | 'quick-race'
+  | 'championship'
+  | 'time-attack'
+  | 'split-screen'
+  | 'online-p2p';
+export type SplitScreenLayout = '2p-horizontal' | '2p-vertical' | '4p-quad';
+export type ParMedal = 'none' | 'bronze' | 'silver' | 'gold';
+export type GhostTargetKind = 'gold' | 'silver' | 'bronze' | 'pb' | 'custom' | 'none';
+
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface TrackControlPoint {
+  x: number;
+  y: number;
+  z: number;
+  width?: number; // total road width in meters (default 18)
+  bank?: number;  // banking angle in degrees (+ tilts right side up, aiding left turns)
+}
+
+export interface TrackThemePalette {
+  id: TrackThemeId;
+  skyZenith: string;
+  skyMid: string;
+  skyHorizon: string;
+  sunColor: string;
+  sunDirection: Vec3;
+  sunIntensity: number;
+  ambientSky: string;
+  ambientGround: string;
+  fogColor: string;
+  fogDensity: number;
+  groundColor: string;
+  groundAccent: string;
+  waterColor?: string;
+  waterY?: number;
+  asphaltColor: string;
+  asphaltLineColor: string;
+  curbPrimary: string;
+  curbSecondary: string;
+  barrierPrimary: string;
+  barrierSecondary: string;
+  wetness: number; // 0 = dry sun sheen, 1 = night wet specular
+  isNight: boolean;
+  hasAurora?: boolean;
+  weather?: WeatherKind;
+}
+
+export interface TrackCupDefinition {
+  id: string;
+  name: string;
+  theme: TrackThemeId;
+  region: string;
+  description: string;
+}
+
+export interface TrackDefinition {
+  id: string;
+  name: string;
+  cupId: string;
+  cup: string;
+  location: string;
+  tagline: string;
+  theme: TrackThemeId;
+  laps: number;
+  defaultWidth: number;
+  vergeWidth: number;
+  wallOffset: number; // extra distance outside road half-width to barrier wall
+  parTimesMs: {
+    bronze: number;
+    silver: number;
+    gold: number;
+  };
+  seed: number;
+  controlPoints: TrackControlPoint[];
+}
+
+export interface CarSpec {
+  id: string;
+  name: string;
+  subtitle: string;
+  carClass: CarClass;
+  archetype: ChassisArchetype;
+  /** True for the 20 core chassis unlockable in Championship/Progress mode; false for the 55 bonus livery/spec variants in Arcade & Time Attack */
+  isProgressChassis?: boolean;
+  baseChassisId?: string;
+  engineTimbre: EngineTimbre;
+  primaryColor: string;
+  secondaryColor: string;
+  accentColor: string;
+  number: number;
+  // Physical performance stats
+  massKg: number;              // chassis mass in kg (affects inertia, momentum carry & collisions)
+  downforce: number;           // aero downforce factor (increases lateral grip at high speed)
+  frontBias: number;           // static handling balance (>0.5 sharper turn-in, <0.5 livelier rear)
+  suspensionStiffness: number; // suspension spring stiffness (0.75 plush rally .. 1.5 stiff F1)
+  topSpeed: number;            // m/s (e.g. 87 m/s = 313 km/h)
+  accel: number;               // base longitudinal acceleration m/s^2
+  brakePower: number;          // braking deceleration m/s^2
+  grip: number;                // lateral turning grip multiplier (0.85 - 1.25)
+  driftFactor: number;         // ease and control of power-sliding (0.85 - 1.35)
+  driftBoostPower: number;     // extra m/s^2 burst on clean drift exit
+  offroadGrip: number;         // speed & grip retention off asphalt (0.45 - 0.88)
+  gears: number;
+  maxRpm: number;
+  // Display stat ratings 1-100 for menu UI
+  ratings: {
+    speed: number;
+    accel: number;
+    handling: number;
+    drift: number;
+  };
+}
+
+export interface DriverInput {
+  throttle: number; // 0..1
+  brake: number;    // 0..1
+  steer: number;    // -1 (right) .. +1 (left)
+  drift: boolean;
+  shiftUp?: boolean;
+  shiftDown?: boolean;
+}
+
+export interface CarState {
+  id: string;
+  index: number;
+  name: string;
+  isPlayer: boolean;
+  isRemoteHuman?: boolean;
+  remotePeerId?: string;
+  playerSlot: number; // 0..3 for local human players, -1 for AI / remote peers
+  spec: CarSpec;
+  liveryPrimary: string;
+  liverySecondary: string;
+  liveryAccent: string;
+  raceNumber: number;
+
+  // Spline-space coordinates
+  s: number;        // arc-length along track [0, trackLength)
+  d: number;        // lateral offset from centerline (+ = right, - = left)
+  yOffset: number;  // vertical height above road surface (for jumps/crests)
+  vy: number;       // vertical velocity relative to road
+
+  // Previous fixed-step snapshot for silky render interpolation (alpha = accumulator / FIXED_DT)
+  prevS: number;
+  prevD: number;
+  prevYOffset: number;
+  prevPsi: number;
+  prevSlipAngle: number;
+  prevDriftAngle: number;
+  prevBodyRoll: number;
+  prevBodyPitch: number;
+  prevWheelSpin: number;
+
+  // World-space cached transform
+  worldPos: Vec3;
+  worldForward: Vec3;   // visual car nose direction
+  travelForward: Vec3;  // actual momentum travel direction (anchors chase camera cleanly)
+  worldRight: Vec3;
+  worldUp: Vec3;
+
+  // 2D Body-frame kinematics, momentum & weight transfer
+  speed: number;         // signed ground speed magnitude along travel (m/s)
+  vLong: number;         // body-frame longitudinal velocity along nose (m/s)
+  vLat: number;          // body-frame lateral velocity (+ = sliding right of nose, m/s)
+  slipAngle: number;     // true physical velocity slip angle atan2(vLat, vLong) (rad)
+  tireSlip: number;      // 0..1 normalized tire slip/scrub intensity (drives audio & smoke)
+  latG: number;          // smoothed lateral G-force (+ = right, - = left)
+  longG: number;         // smoothed longitudinal G-force (+ = accel, - = braking)
+  normalLoad: number;    // suspension compression load (1.0 nominal, <1 crest, >1 dip/bank)
+  frontLoadBias: number; // dynamic front weight share (0.35..0.68)
+  psi: number;           // nose heading angle relative to track tangent (+ = left, - = right)
+  yawVel: number;        // world angular velocity around surface normal (+ = left, rad/s)
+  throttleVisual: number;// smoothed throttle load (0..1) for audio intake/exhaust
+  driftAngle: number;    // tracked power-drift angle (radians)
+  isDrifting: boolean;
+  driftTime: number;     // continuous seconds in current drift
+  driftDir: number;      // -1 right, +1 left, 0 none
+  boostTimer: number;    // seconds of drift-exit boost remaining
+  draftAmount: number;   // 0..1 slipstream charge
+  steerVisual: number;   // smoothed front wheel / steering wheel angle (-1..1)
+  bodyRoll: number;      // spring-driven chassis roll angle
+  bodyRollVel: number;   // chassis roll angular velocity
+  bodyPitch: number;     // spring-driven chassis pitch angle
+  bodyPitchVel: number;  // chassis pitch angular velocity
+  wheelSpin: number;     // accumulated wheel rotation radians
+
+  // Powertrain
+  gear: number;          // 1..N
+  rpm: number;           // 1800..maxRpm
+  braking: boolean;
+  onCurb: boolean;
+  offTrack: boolean;
+  wallScraping: number;  // 0..1 intensity for sparks & audio
+  collisionImpulse: number; // transient hit impulse for audio/shake
+  spinFactor: number;       // 0..1 real physical traction loss during high-angle spinouts (>38 deg slip)
+
+  // Race timing & progress
+  lap: number;                // 1-indexed current lap (0 before start line)
+  checkpointMask: number;     // bitmask of passed sectors in current lap
+  totalProgress: number;      // monotonic distance for live standings
+  lapStartTime: number;       // race time (s) when current lap started
+  currentLapMs: number;
+  bestLapMs: number | null;
+  lastLapMs: number | null;
+  sectorTimesMs: number[];
+  finished: boolean;
+  finishTimeMs: number | null;
+  wrongWay: boolean;
+  position: number;           // 1..N live race rank
+
+  // AI personality parameters (only used when !isPlayer)
+  aiPersonality: AiPersonality;
+  aiSkill: number;
+  aiPreferredLane: number;
+  aiTargetLane: number;
+  aiSmoothLane: number;
+  aiLaneTimer: number;
+  aiAggression: number;
+  aiBrakingMargin: number;
+  aiLastSteer: number;
+}
+
+export type RacePhase = 'countdown' | 'racing' | 'finished';
+
+export interface GameSettings {
+  cameraMode: CameraMode;
+  retroFilter: boolean;
+  aspectPreset: AspectPreset;
+  manualTransmission: boolean;
+  difficulty: Difficulty;
+  aiCount: number;
+  lapsOverride: number; // 0 = use track default
+  sfxVolume: number;    // 0..1
+  musicVolume: number;  // 0..1
+  muted: boolean;
+  cameraShake: boolean;
+  speedUnit: 'kmh' | 'mph';
+  playerTag: string;
+  splitLayout: SplitScreenLayout;
+  vrHorizonLock: boolean;
+  hapticsEnabled: boolean;
+  hapticsIntensity: number; // 0..1
+  atprotoRelayUrl: string;  // Default: https://relay1.us-east.bsky.network (100% client-side discovery)
+  autoPublishLaps: boolean; // auto-publish new Time Attack PBs to sovereign PDS when signed in
+}
+
+export const SIM_VERSION = '0.3.0';
+export const FIXED_DT = 1 / 120;
+
+/**
+ * ATProto-aligned LapRecord schema (Milestone 1-2 local IndexedDB, Milestone 4 PDS/skybase).
+ */
+export interface LapRecord {
+  id?: string;
+  $type?: string;
+  uri?: string;
+  cid?: string;
+  did?: string;
+  handle: string;
+  displayName?: string;
+  avatar?: string;
+  trackId: string;
+  carId: string;
+  lapMs: number;
+  sectorMs: number[];
+  simVersion: string;
+  ghostCode?: string;
+  replayBlob?: Record<string, unknown>;
+  verifiedHash?: string;
+  createdAt: string;
+}
+
+export interface GhostSample {
+  s: number;       // track arc length [0, trackLength)
+  d: number;       // lateral offset (m)
+  yOffset: number; // jump height above road (m)
+  psi: number;     // heading relative to track tangent (rad)
+  steer: number;   // steering wheel visual [-1, 1]
+}
+
+export interface GhostReplayData {
+  version: 1;
+  trackId: string;
+  carId: string;
+  lapMs: number;
+  sectorMs: number[];
+  handle: string;
+  simVersion: string;
+  hz: number;
+  samples: GhostSample[];
+}
+
+export interface ChampionshipCupResult {
+  cupId: string;
+  bestPoints: number;
+  bestPosition: number;
+  medal: ParMedal;
+  completedAt: string;
+}
+
+export interface SaveProgressData {
+  version: 1;
+  unlockedTrackIds: string[];
+  unlockedCarIds: string[];
+  trackMedals: Record<string, ParMedal>;
+  cupResults: Record<string, ChampionshipCupResult>;
+  totalRacesCompleted: number;
+  totalWins: number;
+}

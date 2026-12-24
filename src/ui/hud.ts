@@ -1,0 +1,655 @@
+import { computeSplitViewports } from '../render/splitScreen';
+import { RaceSimulation } from '../sim/raceState';
+import type { CameraMode, GameSettings, ParMedal } from '../sim/types';
+import type { ChampionshipSession } from '../storage/saveData';
+
+export function formatLapTime(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms) || ms <= 0) return '--:--.--';
+  const totalCs = Math.floor(ms / 10);
+  const cs = totalCs % 100;
+  const totalSec = Math.floor(totalCs / 100);
+  const sec = totalSec % 60;
+  const min = Math.floor(totalSec / 60);
+  return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
+}
+
+export function ordinalSuffix(n: number): string {
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 13) return 'TH';
+  const mod10 = n % 10;
+  if (mod10 === 1) return 'ST';
+  if (mod10 === 2) return 'ND';
+  if (mod10 === 3) return 'RD';
+  return 'TH';
+}
+
+const CAMERA_LABELS: Record<CameraMode, string> = {
+  'chase-far': 'CHASE FAR',
+  'chase-close': 'CHASE CLOSE',
+  hood: 'HOOD CAM',
+  cockpit: 'COCKPIT',
+};
+
+const PLAYER_COLORS = ['#ff4d5a', '#00d9ff', '#38e882', '#ffb703'];
+
+export interface HudActions {
+  onPause: () => void;
+  onRestart: () => void;
+  onMenu: () => void;
+  onCycleCamera: (slot: number) => void;
+  onNextChampionshipRound: () => void;
+  onOpenGhostDialog: () => void;
+}
+
+export interface HudUpdateContext {
+  isNewBestLap: boolean;
+  playerCameraModes: CameraMode[];
+  ghostLabel: string | null;
+  ghostDeltaMs: number | null;
+  hasRecordedGhost: boolean;
+  lapToast?: { text: string; kind: 'info' | 'ok' | 'err' } | null;
+  p2pBadge?: string | null;
+  championship: ChampionshipSession | null;
+  finishUnlocks?: {
+    tracks: string[];
+    cars: string[];
+    medal: ParMedal;
+    cupRank?: number;
+    cupMedal?: ParMedal;
+  };
+}
+
+interface SplitPaneRefs {
+  posEl: HTMLElement;
+  ordEl: HTMLElement;
+  lapEl: HTMLElement;
+  speedEl: HTMLElement;
+  unitEl: HTMLElement;
+  gearEl: HTMLElement;
+  tachEl: HTMLElement;
+  camBtn: HTMLButtonElement;
+  chipEl: HTMLElement;
+  lastChip: string;
+}
+
+export class RaceHud {
+  private root: HTMLElement;
+  private actions: HudActions;
+
+  private singleLayerEl!: HTMLElement;
+  private splitLayerEl!: HTMLElement;
+  private posEl!: HTMLElement;
+  private posOrdEl!: HTMLElement;
+  private totalCarsEl!: HTMLElement;
+  private lapEl!: HTMLElement;
+  private curTimeEl!: HTMLElement;
+  private bestTimeEl!: HTMLElement;
+  private ghostRowEl!: HTMLElement;
+  private ghostLabelEl!: HTMLElement;
+  private ghostDeltaEl!: HTMLElement;
+  private speedEl!: HTMLElement;
+  private unitEl!: HTMLElement;
+  private gearEl!: HTMLElement;
+  private tachBarEl!: HTMLElement;
+  private driftBarEl!: HTMLElement;
+  private camBtnEl!: HTMLButtonElement;
+  private ghostBtnEl!: HTMLButtonElement;
+  private modeBadgeEl!: HTMLElement;
+  private lapToastEl!: HTMLElement;
+  private centerBannerEl!: HTMLElement;
+  private statusChipsEl!: HTMLElement;
+  private finishOverlayEl!: HTMLElement;
+  private hintsEl!: HTMLElement;
+  private minimapCanvas!: HTMLCanvasElement;
+  private minimapCtx!: CanvasRenderingContext2D;
+  private minimapBounds = { minX: 0, maxX: 1, minZ: 0, maxZ: 1, scale: 1, ox: 0, oz: 0 };
+
+  private splitPanes: SplitPaneRefs[] = [];
+  private isSplitActive = false;
+
+  private lastCountdownShown = '';
+  private lastChipsHtml = '';
+  private lastToastKey = '';
+  private lastMinimapDrawMs = 0;
+  private finishRendered = false;
+
+  constructor(root: HTMLElement, actions: HudActions) {
+    this.root = root;
+    this.actions = actions;
+    this.buildDom();
+  }
+
+  private buildDom(): void {
+    this.root.innerHTML = `
+      <div class="hud-single" data-hud-single>
+        <div class="hud-top-left">
+          <div class="hud-pos-card">
+            <div class="hud-pos-main"><span data-pos>1</span><span class="hud-pos-ord" data-ord>ST</span></div>
+            <div class="hud-pos-total">/ <span data-total>24</span></div>
+          </div>
+          <div class="hud-time-card">
+            <div class="hud-lap-row">LAP <strong data-lap>1 / 3</strong></div>
+            <div class="hud-timer-row"><span>TIME</span><strong data-cur-time>00:00.00</strong></div>
+            <div class="hud-timer-row muted"><span>BEST</span><strong data-best-time>--:--.--</strong></div>
+            <div class="hud-timer-row ghost-row hidden" data-ghost-row>
+              <span data-ghost-label>GHOST</span>
+              <strong data-ghost-delta>0.00s</strong>
+            </div>
+          </div>
+        </div>
+
+        <div class="hud-top-center">
+          <div class="hud-mode-badge hidden" data-mode-badge></div>
+          <div class="hud-lap-toast hidden" role="status" data-lap-toast></div>
+          <div class="hud-status-chips" data-status-chips></div>
+        </div>
+
+        <div class="hud-top-right">
+          <div class="hud-quick-btns">
+            <button type="button" class="hud-chip-btn hidden" data-ghost-btn title="View Leaderboard & Share Ghost Code">GHOST CODE</button>
+            <button type="button" class="hud-chip-btn" data-cam-btn title="Cycle Camera (C)">CAM: CHASE FAR</button>
+            <button type="button" class="hud-chip-btn" data-pause-btn title="Pause (Esc / P)">PAUSE</button>
+          </div>
+          <canvas class="hud-minimap" width="148" height="148" aria-label="Track minimap"></canvas>
+        </div>
+
+        <div class="hud-bottom-left" data-hints>
+          <span><kbd>W</kbd>/<kbd>↑</kbd> GAS</span>
+          <span><kbd>A</kbd><kbd>D</kbd>/<kbd>←</kbd><kbd>→</kbd> STEER</span>
+          <span><kbd>SPACE</kbd> DRIFT</span>
+          <span><kbd>C</kbd> CAM</span>
+          <span><kbd>R</kbd> RESTART</span>
+          <span><kbd>ESC</kbd> PAUSE</span>
+        </div>
+
+        <div class="hud-bottom-right">
+          <div class="hud-tach-wrap">
+            <div class="hud-tach-fill" data-tach></div>
+          </div>
+          <div class="hud-speed-row">
+            <div class="hud-gear-badge" data-gear>1</div>
+            <div class="hud-speed-block">
+              <span class="hud-speed-num" data-speed>000</span>
+              <span class="hud-speed-unit" data-unit>KM/H</span>
+            </div>
+          </div>
+          <div class="hud-drift-wrap">
+            <div class="hud-drift-fill" data-drift></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-split-layer hidden" data-hud-split></div>
+
+      <div class="hud-center-overlay">
+        <div class="hud-center-banner hidden" data-center-banner></div>
+      </div>
+
+      <div class="hud-finish-overlay hidden" data-finish></div>
+    `;
+
+    this.singleLayerEl = this.root.querySelector('[data-hud-single]')!;
+    this.splitLayerEl = this.root.querySelector('[data-hud-split]')!;
+    this.posEl = this.root.querySelector('[data-pos]')!;
+    this.posOrdEl = this.root.querySelector('[data-ord]')!;
+    this.totalCarsEl = this.root.querySelector('[data-total]')!;
+    this.lapEl = this.root.querySelector('[data-lap]')!;
+    this.curTimeEl = this.root.querySelector('[data-cur-time]')!;
+    this.bestTimeEl = this.root.querySelector('[data-best-time]')!;
+    this.ghostRowEl = this.root.querySelector('[data-ghost-row]')!;
+    this.ghostLabelEl = this.root.querySelector('[data-ghost-label]')!;
+    this.ghostDeltaEl = this.root.querySelector('[data-ghost-delta]')!;
+    this.speedEl = this.root.querySelector('[data-speed]')!;
+    this.unitEl = this.root.querySelector('[data-unit]')!;
+    this.gearEl = this.root.querySelector('[data-gear]')!;
+    this.tachBarEl = this.root.querySelector('[data-tach]')!;
+    this.driftBarEl = this.root.querySelector('[data-drift]')!;
+    this.camBtnEl = this.root.querySelector('[data-cam-btn]')!;
+    this.ghostBtnEl = this.root.querySelector('[data-ghost-btn]')!;
+    this.modeBadgeEl = this.root.querySelector('[data-mode-badge]')!;
+    this.lapToastEl = this.root.querySelector('[data-lap-toast]')!;
+    this.centerBannerEl = this.root.querySelector('[data-center-banner]')!;
+    this.statusChipsEl = this.root.querySelector('[data-status-chips]')!;
+    this.finishOverlayEl = this.root.querySelector('[data-finish]')!;
+    this.hintsEl = this.root.querySelector('[data-hints]')!;
+    this.minimapCanvas = this.root.querySelector('.hud-minimap')!;
+    this.minimapCtx = this.minimapCanvas.getContext('2d')!;
+
+    this.camBtnEl.addEventListener('click', () => this.actions.onCycleCamera(0));
+    this.ghostBtnEl.addEventListener('click', () => this.actions.onOpenGhostDialog());
+    this.root.querySelector('[data-pause-btn]')!.addEventListener('click', () => this.actions.onPause());
+  }
+
+  show(): void {
+    this.root.classList.remove('hidden');
+  }
+
+  hide(): void {
+    this.root.classList.add('hidden');
+  }
+
+  resetForRace(sim: RaceSimulation, settings: GameSettings, ctx?: { championship?: ChampionshipSession | null }): void {
+    this.finishRendered = false;
+    this.lastCountdownShown = '';
+    this.lastChipsHtml = '';
+    this.lastToastKey = '';
+    this.lastMinimapDrawMs = 0;
+    this.statusChipsEl.innerHTML = '';
+    this.lapToastEl.classList.add('hidden');
+    this.lapToastEl.textContent = '';
+    this.finishOverlayEl.classList.add('hidden');
+    this.finishOverlayEl.innerHTML = '';
+    this.hintsEl.classList.remove('faded');
+    this.totalCarsEl.textContent = String(sim.cars.length);
+
+    const humanCount = sim.humanCars.length;
+    this.isSplitActive = humanCount > 1;
+    this.singleLayerEl.classList.toggle('hidden', this.isSplitActive);
+    this.splitLayerEl.classList.toggle('hidden', !this.isSplitActive);
+
+    if (this.isSplitActive) {
+      this.buildSplitPanes(sim, settings);
+    } else {
+      this.splitLayerEl.innerHTML = '';
+      this.splitPanes = [];
+      if (sim.config.timeAttack) {
+        this.modeBadgeEl.textContent = 'TIME ATTACK · HOT LAP';
+        this.modeBadgeEl.classList.remove('hidden');
+      } else if (ctx?.championship) {
+        this.modeBadgeEl.textContent = `ROUND ${ctx.championship.currentRound + 1}/${ctx.championship.trackIds.length} · ${ctx.championship.cupName}`;
+        this.modeBadgeEl.classList.remove('hidden');
+      } else {
+        this.modeBadgeEl.classList.add('hidden');
+      }
+    }
+
+    // Precompute minimap bounds
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const s of sim.spline.samples) {
+      if (s.pos.x < minX) minX = s.pos.x;
+      if (s.pos.x > maxX) maxX = s.pos.x;
+      if (s.pos.z < minZ) minZ = s.pos.z;
+      if (s.pos.z > maxZ) maxZ = s.pos.z;
+    }
+    const pad = 16;
+    const avail = this.minimapCanvas.width - pad * 2;
+    const spanX = Math.max(1, maxX - minX);
+    const spanZ = Math.max(1, maxZ - minZ);
+    const scale = avail / Math.max(spanX, spanZ);
+    const ox = pad + (avail - spanX * scale) * 0.5;
+    const oz = pad + (avail - spanZ * scale) * 0.5;
+    this.minimapBounds = { minX, maxX, minZ, maxZ, scale, ox, oz };
+  }
+
+  private buildSplitPanes(sim: RaceSimulation, settings: GameSettings): void {
+    const viewports = computeSplitViewports(sim.humanCars.length, settings.splitLayout, 1000, 1000);
+    const keysHint = ['WASD', 'ARROWS', 'IJKL', 'NUMPAD'];
+    this.splitLayerEl.innerHTML = `
+      ${viewports
+        .map(
+          (vp) => `
+        <div class="split-pane" data-split-slot="${vp.slot}" style="left:${vp.cssLeftPct}%;top:${vp.cssTopPct}%;width:${vp.cssWidthPct}%;height:${vp.cssHeightPct}%;">
+          <div class="split-top-left">
+            <span class="split-tag" style="background:${PLAYER_COLORS[vp.slot]}">P${vp.slot + 1}</span>
+            <span class="split-pos"><strong data-sp-pos>1</strong><em data-sp-ord>ST</em>/${sim.cars.length}</span>
+            <span class="split-lap" data-sp-lap>L1/${sim.config.laps}</span>
+          </div>
+          <div class="split-top-center" data-sp-chip></div>
+          <div class="split-top-right">
+            <span class="split-keys">${keysHint[vp.slot]}</span>
+            <button type="button" class="hud-chip-btn split-cam-btn" data-sp-cam="${vp.slot}">CAM</button>
+          </div>
+          <div class="split-bottom-right">
+            <div class="split-tach"><div data-sp-tach></div></div>
+            <div class="split-speed-line">
+              <span class="split-gear" data-sp-gear>1</span>
+              <strong class="split-speed" data-sp-speed>000</strong>
+              <span class="split-unit" data-sp-unit>KMH</span>
+            </div>
+          </div>
+        </div>`,
+        )
+        .join('')}
+      <button type="button" class="hud-chip-btn split-pause-btn" data-sp-pause>PAUSE (ESC)</button>
+    `;
+
+    this.splitPanes = viewports.map((vp) => {
+      const el = this.splitLayerEl.querySelector(`[data-split-slot="${vp.slot}"]`)!;
+      const camBtn = el.querySelector<HTMLButtonElement>('[data-sp-cam]')!;
+      camBtn.addEventListener('click', () => this.actions.onCycleCamera(vp.slot));
+      return {
+        posEl: el.querySelector('[data-sp-pos]')!,
+        ordEl: el.querySelector('[data-sp-ord]')!,
+        lapEl: el.querySelector('[data-sp-lap]')!,
+        speedEl: el.querySelector('[data-sp-speed]')!,
+        unitEl: el.querySelector('[data-sp-unit]')!,
+        gearEl: el.querySelector('[data-sp-gear]')!,
+        tachEl: el.querySelector('[data-sp-tach]')!,
+        camBtn,
+        chipEl: el.querySelector('[data-sp-chip]')!,
+        lastChip: '',
+      };
+    });
+
+    this.splitLayerEl.querySelector('[data-sp-pause]')!.addEventListener('click', () => this.actions.onPause());
+  }
+
+  update(sim: RaceSimulation, settings: GameSettings, ctx: HudUpdateContext): void {
+    // Center countdown / GO banner (shared across 1P and Split-Screen)
+    let bannerText = '';
+    let bannerClass = '';
+    if (sim.phase === 'countdown') {
+      const n = Math.max(1, Math.min(3, Math.ceil(sim.countdownSec)));
+      bannerText = String(n);
+      bannerClass = 'banner-count';
+    } else if (sim.raceTimeSec < 1.1) {
+      bannerText = 'GO!';
+      bannerClass = 'banner-go';
+    }
+
+    if (bannerText !== this.lastCountdownShown) {
+      this.lastCountdownShown = bannerText;
+      if (bannerText) {
+        this.centerBannerEl.textContent = bannerText;
+        this.centerBannerEl.className = `hud-center-banner ${bannerClass}`;
+      } else {
+        this.centerBannerEl.className = 'hud-center-banner hidden';
+      }
+    }
+
+    if (this.isSplitActive) {
+      this.updateSplitHud(sim, settings, ctx);
+    } else {
+      this.updateSingleHud(sim, settings, ctx);
+    }
+
+    // Finish summary card (Quick Race, Championship Round/Final, Split-Screen)
+    if (sim.phase === 'finished' && !this.finishRendered) {
+      this.finishRendered = true;
+      this.renderFinishCard(sim, ctx);
+    }
+  }
+
+  private updateSplitHud(sim: RaceSimulation, settings: GameSettings, ctx: HudUpdateContext): void {
+    for (let i = 0; i < this.splitPanes.length; i++) {
+      const pane = this.splitPanes[i];
+      const car = sim.humanCars[i];
+      if (!car) continue;
+      pane.posEl.textContent = String(car.position);
+      pane.ordEl.textContent = ordinalSuffix(car.position);
+      const dispLap = Math.min(sim.config.laps, Math.max(1, car.lap));
+      pane.lapEl.textContent = `L${dispLap}/${sim.config.laps}`;
+      const spd = Math.round(Math.abs(car.speed) * (settings.speedUnit === 'mph' ? 2.23694 : 3.6));
+      pane.speedEl.textContent = String(spd).padStart(3, '0');
+      pane.unitEl.textContent = settings.speedUnit.toUpperCase();
+      pane.gearEl.textContent = String(car.gear);
+      const rpmPct = Math.max(0, Math.min(100, (car.rpm / car.spec.maxRpm) * 100));
+      pane.tachEl.style.width = `${rpmPct.toFixed(0)}%`;
+      const mode = ctx.playerCameraModes[i] ?? settings.cameraMode;
+      pane.camBtn.textContent = CAMERA_LABELS[mode].split(' ')[0];
+
+      const chip = car.finished
+        ? '<span class="chip chip-boost">FINISHED!</span>'
+        : car.wrongWay
+          ? '<span class="chip chip-danger">WRONG WAY!</span>'
+          : car.boostTimer > 0
+            ? '<span class="chip chip-boost">BOOST!</span>'
+            : '';
+      if (chip !== pane.lastChip) {
+        pane.lastChip = chip;
+        pane.chipEl.innerHTML = chip;
+      }
+    }
+  }
+
+  private updateSingleHud(sim: RaceSimulation, settings: GameSettings, ctx: HudUpdateContext): void {
+    const p = sim.playerCar;
+
+    this.posEl.textContent = String(p.position);
+    this.posOrdEl.textContent = ordinalSuffix(p.position);
+    const displayLap = sim.config.timeAttack
+      ? Math.max(1, p.lap)
+      : Math.min(sim.config.laps, Math.max(1, p.lap));
+    this.lapEl.textContent = sim.config.timeAttack ? `${displayLap} · TA` : `${displayLap} / ${sim.config.laps}`;
+    this.curTimeEl.textContent = p.lap >= 1 ? formatLapTime(p.currentLapMs) : '00:00.00';
+    this.bestTimeEl.textContent = formatLapTime(p.bestLapMs);
+
+    // Live Ghost split delta row in Time Attack
+    if (ctx.ghostLabel) {
+      this.ghostRowEl.classList.remove('hidden');
+      this.ghostLabelEl.textContent = `VS ${ctx.ghostLabel.slice(0, 10)}`;
+      if (ctx.ghostDeltaMs !== null && p.lap >= 1) {
+        const ahead = ctx.ghostDeltaMs <= 0;
+        const sign = ahead ? '-' : '+';
+        this.ghostDeltaEl.textContent = `${sign}${(Math.abs(ctx.ghostDeltaMs) / 1000).toFixed(2)}s`;
+        this.ghostDeltaEl.className = ahead ? 'delta-ahead' : 'delta-behind';
+      } else {
+        this.ghostDeltaEl.textContent = '0.00s';
+        this.ghostDeltaEl.className = '';
+      }
+    } else {
+      this.ghostRowEl.classList.add('hidden');
+    }
+
+    this.ghostBtnEl.classList.toggle('hidden', !sim.config.timeAttack && !ctx.hasRecordedGhost);
+
+    const speedVal = Math.round(Math.abs(p.speed) * (settings.speedUnit === 'mph' ? 2.23694 : 3.6));
+    this.speedEl.textContent = String(speedVal).padStart(3, '0');
+    this.unitEl.textContent = settings.speedUnit.toUpperCase();
+    this.gearEl.textContent = String(p.gear);
+
+    const rpmRatio = Math.max(0, Math.min(1, p.rpm / p.spec.maxRpm));
+    this.tachBarEl.style.width = `${(rpmRatio * 100).toFixed(1)}%`;
+    this.tachBarEl.dataset.zone = rpmRatio > 0.88 ? 'red' : rpmRatio > 0.72 ? 'gold' : 'cyan';
+
+    const driftPct = p.boostTimer > 0 ? 100 : p.isDrifting ? Math.min(100, (p.driftTime / 0.85) * 100) : 0;
+    this.driftBarEl.style.width = `${driftPct.toFixed(1)}%`;
+    this.driftBarEl.dataset.boost = p.boostTimer > 0 ? '1' : '0';
+
+    const camMode = ctx.playerCameraModes[0] ?? settings.cameraMode;
+    this.camBtnEl.textContent = `CAM: ${CAMERA_LABELS[camMode]}`;
+
+    if (sim.raceTimeSec > 8 && !this.hintsEl.classList.contains('faded')) {
+      this.hintsEl.classList.add('faded');
+    }
+
+    if (ctx.p2pBadge) {
+      if (this.modeBadgeEl.textContent !== ctx.p2pBadge) {
+        this.modeBadgeEl.textContent = ctx.p2pBadge;
+      }
+      this.modeBadgeEl.classList.remove('hidden');
+    }
+
+    const toast = ctx.lapToast ?? null;
+    const toastKey = toast ? `${toast.kind}:${toast.text}` : '';
+    if (toastKey !== this.lastToastKey) {
+      this.lastToastKey = toastKey;
+      if (toast) {
+        this.lapToastEl.textContent = toast.text;
+        this.lapToastEl.dataset.kind = toast.kind;
+        this.lapToastEl.classList.remove('hidden');
+      } else {
+        this.lapToastEl.classList.add('hidden');
+      }
+    }
+
+    const chips: string[] = [];
+    if (p.wrongWay) chips.push('<span class="chip chip-danger">WRONG WAY!</span>');
+    if (p.boostTimer > 0) chips.push('<span class="chip chip-boost">DRIFT BOOST!</span>');
+    else if (p.isDrifting && p.driftTime > 0.35) chips.push('<span class="chip chip-drift">DRIFTING</span>');
+    if (p.draftAmount > 0.35) chips.push('<span class="chip chip-draft">SLIPSTREAM</span>');
+    const chipsHtml = chips.join('');
+    if (chipsHtml !== this.lastChipsHtml) {
+      this.lastChipsHtml = chipsHtml;
+      this.statusChipsEl.innerHTML = chipsHtml;
+    }
+
+    const nowPerf = performance.now();
+    if (nowPerf - this.lastMinimapDrawMs > 38) {
+      this.lastMinimapDrawMs = nowPerf;
+      this.drawMinimap(sim);
+    }
+  }
+
+  private drawMinimap(sim: RaceSimulation): void {
+    const ctx = this.minimapCtx;
+    const { minX, minZ, scale, ox, oz } = this.minimapBounds;
+    ctx.clearRect(0, 0, this.minimapCanvas.width, this.minimapCanvas.height);
+
+    ctx.beginPath();
+    const samples = sim.spline.samples;
+    for (let i = 0; i < samples.length; i += 3) {
+      const x = ox + (samples[i].pos.x - minX) * scale;
+      const y = oz + (samples[i].pos.z - minZ) * scale;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = 'rgba(10, 18, 36, 0.78)';
+    ctx.stroke();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#9cd9ff';
+    ctx.stroke();
+
+    const s0 = samples[0];
+    const sx = ox + (s0.pos.x - minX) * scale;
+    const sy = oz + (s0.pos.z - minZ) * scale;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(sx - 3, sy - 3, 6, 6);
+
+    for (const car of sim.cars) {
+      if (car.isPlayer) continue;
+      const cx = ox + (car.worldPos.x - minX) * scale;
+      const cy = oz + (car.worldPos.z - minZ) * scale;
+      if (car.isRemoteHuman) {
+        ctx.fillStyle = '#00f5ff';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 4.0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = '#04122b';
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = 'rgba(255, 100, 120, 0.85)';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 2.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    const p = sim.playerCar;
+    const px = ox + (p.worldPos.x - minX) * scale;
+    const py = oz + (p.worldPos.z - minZ) * scale;
+    ctx.fillStyle = '#ffd43b';
+    ctx.beginPath();
+    ctx.arc(px, py, 4.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = '#071126';
+    ctx.stroke();
+  }
+
+  private renderFinishCard(sim: RaceSimulation, ctx: HudUpdateContext): void {
+    const p = sim.playerCar;
+    const champ = ctx.championship;
+    const top6 = sim.getStandings().slice(0, 6);
+    const rows = top6
+      .map(
+        (c) => `
+        <tr class="${c.isPlayer ? 'is-player' : c.isRemoteHuman ? 'is-remote-peer' : ''}">
+          <td>${c.position}${ordinalSuffix(c.position)}</td>
+          <td>${c.name}${c.isRemoteHuman ? ' <span class="pds-badge">P2P</span>' : ''}</td>
+          <td>${c.spec.name}</td>
+          <td>${formatLapTime(c.bestLapMs)}</td>
+        </tr>`,
+      )
+      .join('');
+
+    let unlockBanner = '';
+    if (ctx.finishUnlocks) {
+      const items: string[] = [];
+      if (ctx.finishUnlocks.medal !== 'none') {
+        items.push(`<span class="medal-badge medal-${ctx.finishUnlocks.medal}">${ctx.finishUnlocks.medal.toUpperCase()} LAP MEDAL</span>`);
+      }
+      if (ctx.finishUnlocks.tracks.length > 0) {
+        items.push(`<span class="unlock-pill">UNLOCKED CIRCUIT!</span>`);
+      }
+      if (ctx.finishUnlocks.cars.length > 0) {
+        items.push(`<span class="unlock-pill">UNLOCKED NEW CAR!</span>`);
+      }
+      if (items.length > 0) {
+        unlockBanner = `<div class="finish-unlocks">${items.join(' ')}</div>`;
+      }
+    }
+
+    let champSection = '';
+    if (champ) {
+      const cupRows = champ.standings
+        .slice(0, 5)
+        .map(
+          (st, idx) => `
+          <tr class="${st.isPlayer ? 'is-player' : ''}">
+            <td>${idx + 1}${ordinalSuffix(idx + 1)}</td>
+            <td>${st.name}</td>
+            <td><strong>${st.points} PTS</strong></td>
+            <td>${st.wins}W</td>
+          </tr>`,
+        )
+        .join('');
+      const cupTitle = champ.completed
+        ? `CHAMPIONSHIP COMPLETE · ${ctx.finishUnlocks?.cupRank ?? 1}${ordinalSuffix(ctx.finishUnlocks?.cupRank ?? 1)} OVERALL`
+        : `${champ.cupName} STANDINGS (AFTER ROUND ${champ.currentRound}/${champ.trackIds.length})`;
+      champSection = `
+        <div class="finish-champ-box">
+          <div class="finish-kicker">${cupTitle}</div>
+          <table class="finish-table">
+            <thead><tr><th>RK</th><th>DRIVER</th><th>POINTS</th><th>WINS</th></tr></thead>
+            <tbody>${cupRows}</tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    const primaryAction =
+      champ && !champ.completed
+        ? `<button type="button" class="btn btn-primary" data-finish-next>NEXT ROUND (${champ.currentRound + 1}/${champ.trackIds.length})</button>`
+        : `<button type="button" class="btn btn-primary" data-finish-restart>RACE AGAIN</button>`;
+
+    const shareBtn = ctx.hasRecordedGhost
+      ? `<button type="button" class="btn" data-finish-ghost>SHARE GHOST</button>`
+      : '';
+
+    this.finishOverlayEl.innerHTML = `
+      <div class="finish-card">
+        <div class="finish-kicker">CHECKERED FLAG · ${sim.config.track.name}</div>
+        <h2 class="finish-place">${p.position}<span>${ordinalSuffix(p.position)}</span> PLACE</h2>
+        ${unlockBanner}
+        <div class="finish-stats">
+          <div><span>TOTAL TIME</span><strong>${formatLapTime(p.finishTimeMs)}</strong></div>
+          <div><span>BEST LAP</span><strong>${formatLapTime(p.bestLapMs)} ${ctx.isNewBestLap ? '<em class="pb-tag">NEW PB!</em>' : ''}</strong></div>
+        </div>
+        <div tabindex="0" role="region" aria-label="Race standings" class="table-wrapper compact-table">
+          <table class="finish-table">
+            <thead><tr><th>POS</th><th>DRIVER</th><th>CAR</th><th>BEST LAP</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+        ${champSection}
+        <div class="finish-actions">
+          ${shareBtn}
+          ${primaryAction}
+          <button type="button" class="btn" data-finish-menu>MAIN MENU</button>
+        </div>
+      </div>
+    `;
+    this.finishOverlayEl.classList.remove('hidden');
+    this.finishOverlayEl.querySelector('[data-finish-next]')?.addEventListener('click', () => this.actions.onNextChampionshipRound());
+    this.finishOverlayEl.querySelector('[data-finish-restart]')?.addEventListener('click', () => this.actions.onRestart());
+    this.finishOverlayEl.querySelector('[data-finish-ghost]')?.addEventListener('click', () => this.actions.onOpenGhostDialog());
+    this.finishOverlayEl.querySelector('[data-finish-menu]')!.addEventListener('click', () => this.actions.onMenu());
+  }
+}

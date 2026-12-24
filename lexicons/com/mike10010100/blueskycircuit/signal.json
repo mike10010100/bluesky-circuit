@@ -1,0 +1,24 @@
+{
+  "lexicon": 1,
+  "id": "com.mike10010100.blueskycircuit.signal",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "An ephemeral WebRTC SDP Offer/Answer signaling handshake record stored temporarily on a peer's ATProto PDS and deleted once P2P connects.",
+      "key": "tid",
+      "record": {
+        "type": "object",
+        "required": ["lobbyUri", "targetDid", "kind", "senderHandle", "carId", "sdp", "createdAt"],
+        "properties": {
+          "lobbyUri": { "type": "string", "maxLength": 256 },
+          "targetDid": { "type": "string", "maxLength": 128 },
+          "kind": { "type": "string", "knownValues": ["join_offer", "host_answer"] },
+          "senderHandle": { "type": "string", "maxLength": 64 },
+          "carId": { "type": "string", "maxLength": 64 },
+          "sdp": { "type": "string", "maxLength": 16384 },
+          "createdAt": { "type": "string", "format": "datetime" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,70 @@
+{
+  "lexicon": 1,
+  "id": "com.mike10010100.blueskycircuit.lap",
+  "description": "A verified single-lap time trial record and compressed 20 Hz spline-space ghost replay for Blue Sky Circuit.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A single-lap record stored in a player's sovereign ATProto PDS repository and indexed by Blue Sky Circuit Micro-AppViews (skybase).",
+      "key": "tid",
+      "record": {
+        "type": "object",
+        "required": ["trackId", "carId", "lapMs", "simVersion", "createdAt"],
+        "properties": {
+          "trackId": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Canonical Blue Sky Circuit track identifier (e.g. 'riviera-sunway')."
+          },
+          "carId": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Canonical Blue Sky Circuit car spec identifier (e.g. 'vectra-f94')."
+          },
+          "lapMs": {
+            "type": "integer",
+            "minimum": 5000,
+            "maximum": 600000,
+            "description": "Completed lap time in integer milliseconds."
+          },
+          "sectorMs": {
+            "type": "array",
+            "maxLength": 10,
+            "items": {
+              "type": "integer",
+              "minimum": 500,
+              "maximum": 300000
+            },
+            "description": "Sector split times in milliseconds."
+          },
+          "simVersion": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "Deterministic simulation engine version isolating leaderboard physics eras."
+          },
+          "ghostCode": {
+            "type": "string",
+            "maxLength": 12000,
+            "description": "Compact Base64URL planar-delta deflate-raw 20 Hz ghost trajectory with CRC32 ('BSC1:...'). Stored inline for zero-extra-roundtrip global ghost racing."
+          },
+          "replayBlob": {
+            "type": "blob",
+            "accept": ["application/octet-stream"],
+            "maxSize": 512000,
+            "description": "Optional full multi-lap replay binary blob uploaded via com.atproto.repo.uploadBlob."
+          },
+          "verifiedHash": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Optional deterministic integrity digest tying lapMs, trackId, carId, simVersion, and ghost CRC32."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "datetime",
+            "description": "ISO-8601 timestamp when the lap was completed."
+          }
+        }
+      }
+    }
+  }
+}

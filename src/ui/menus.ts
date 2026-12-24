@@ -1,0 +1,1533 @@
+import type {
+  AspectPreset,
+  CameraMode,
+  CarClass,
+  CarSpec,
+  Difficulty,
+  GameMode,
+  GameSettings,
+  GhostReplayData,
+  GhostTargetKind,
+  LapRecord,
+  SaveProgressData,
+  SplitScreenLayout,
+  TrackCupDefinition,
+  TrackDefinition,
+} from '../sim/types';
+import {
+  buildBlueskyChallengePost,
+  buildBlueskyIntentUrl,
+  buildBlueskyRaceInvitePost,
+  type AtprotoSessionInfo,
+} from '../storage/atprotoAuth';
+import type { AtprotoSyncStatus } from '../storage/atprotoLeaderboard';
+import type { P2PSessionSnapshot } from '../net/p2pSession';
+import { buildAtUriGhostShareUrl, buildGhostShareUrl } from '../storage/ghostCodec';
+import { formatLapTime } from './hud';
+
+export interface MenuState {
+  activeMode: GameMode;
+  cups: TrackCupDefinition[];
+  selectedCupId: string;
+  tracks: TrackDefinition[];
+  allCars: CarSpec[];
+  progressCars: CarSpec[];
+  carClassFilter: CarClass | 'ALL';
+  showAllVariants: boolean;
+  selectedTrackId: string;
+  selectedCarId: string;
+  splitCarIds: string[];
+  splitAiCount: number;
+  ghostTarget: GhostTargetKind;
+  importedGhost: GhostReplayData | null;
+  settings: GameSettings;
+  saveData: SaveProgressData;
+  bestRecords: Record<string, LapRecord>;
+  vrSupported: boolean;
+  atprotoSession: AtprotoSessionInfo | null;
+  jetstreamConnected: boolean;
+  p2pSnapshot: P2PSessionSnapshot;
+  p2pAiCount: number;
+  p2pLaps: number;
+  statusBanner: string | null;
+}
+
+export interface MenuCallbacks {
+  onSelectMode: (mode: GameMode) => void;
+  onSelectCup: (cupId: string) => void;
+  onSelectTrack: (trackId: string) => void;
+  onSelectCar: (carId: string) => void;
+  onSelectCarClassFilter: (filter: CarClass | 'ALL') => void;
+  onToggleAllVariants: (showAll: boolean) => void;
+  onSelectSplitCar: (slot: number, carId: string) => void;
+  onChangeSplitAi: (count: number) => void;
+  onSelectGhostTarget: (target: GhostTargetKind) => void;
+  onChangeP2PAi: (count: number) => void;
+  onChangeP2PLaps: (laps: number) => void;
+  onHostP2PAtproto: () => void;
+  onHostP2PManual: () => void;
+  onJoinP2PInput: (raw: string) => Promise<{ ok: boolean; message: string }>;
+  onOpenP2PDialog: () => void;
+  onStartRace: () => void;
+  onOpenSettings: () => void;
+  onOpenGhostDialog: () => void;
+  onOpenAuthDialog: () => void;
+  onEnterVR: () => void;
+  onUpdateSettings: (patch: Partial<GameSettings>) => void;
+}
+
+const CUP_SHORT_NAMES: Record<string, string> = {
+  'coastal-cup': 'COASTAL',
+  'alpine-cup': 'ALPINE',
+  'neotokyo-cup': 'NEO-TOKYO',
+  'europe-cup': 'EUROPE',
+  'americana-cup': 'AMERICANA',
+  'outback-cup': 'OUTBACK',
+  'frost-cup': 'FROST',
+  'fantasy-cup': 'FANTASY',
+};
+
+export function renderMainMenu(
+  container: HTMLElement,
+  state: MenuState,
+  callbacks: MenuCallbacks,
+): void {
+  const {
+    activeMode,
+    cups,
+    selectedCupId,
+    tracks,
+    allCars,
+    progressCars,
+    carClassFilter,
+    showAllVariants,
+    selectedTrackId,
+    selectedCarId,
+    splitCarIds,
+    splitAiCount,
+    ghostTarget,
+    importedGhost,
+    settings,
+    saveData,
+    bestRecords,
+    vrSupported,
+    atprotoSession,
+    jetstreamConnected,
+    p2pSnapshot,
+    p2pAiCount,
+    p2pLaps,
+    statusBanner,
+  } = state;
+
+  const activeCup = cups.find((c) => c.id === selectedCupId) ?? cups[0];
+  const cupTracks = tracks.filter((t) => t.cupId === activeCup.id);
+  const activeTrack = tracks.find((t) => t.id === selectedTrackId) ?? cupTracks[0] ?? tracks[0];
+  const activeCar = allCars.find((c) => c.id === selectedCarId) ?? progressCars[0] ?? allCars[0];
+  const isChamp = activeMode === 'championship';
+  const isTA = activeMode === 'time-attack';
+  const isSplit = activeMode === 'split-screen';
+  const isP2P = activeMode === 'online-p2p';
+
+  // Build 8-Cup regional selector strip
+  const cupButtons = cups
+    .map((cup) => {
+      const cTracks = tracks.filter((t) => t.cupId === cup.id);
+      const unlockedInCup = cTracks.filter((t) => saveData.unlockedTrackIds.includes(t.id)).length;
+      const cupUnlocked = !isChamp || unlockedInCup > 0;
+      const cupRes = saveData.cupResults[cup.id];
+      const selected = cup.id === activeCup.id ? 'selected' : '';
+      const shortName = CUP_SHORT_NAMES[cup.id] ?? cup.name;
+      const medalDot =
+        cupRes && cupRes.medal !== 'none'
+          ? `<span class="cup-medal-dot medal-${cupRes.medal}" title="${cupRes.medal.toUpperCase()} CUP"></span>`
+          : '';
+      const countText = isChamp ? `${unlockedInCup}/${cTracks.length}` : `${cTracks.length} TRK`;
+      return `
+        <button type="button" class="cup-pill cup-${cup.theme} ${selected} ${!cupUnlocked ? 'is-locked' : ''}" data-cup-id="${cup.id}" ${!cupUnlocked ? 'disabled' : ''}>
+          <span class="cup-pill-name">${shortName}${medalDot}</span>
+          <span class="cup-pill-meta">${cupUnlocked ? countText : 'LOCKED'}</span>
+        </button>
+      `;
+    })
+    .join('');
+
+  const trackCards = cupTracks
+    .map((t) => {
+      const pb = bestRecords[t.id];
+      const medal = saveData.trackMedals[t.id] ?? 'none';
+      const unlocked = !isChamp || saveData.unlockedTrackIds.includes(t.id);
+      const selected = t.id === activeTrack.id ? 'selected' : '';
+      const medalTag =
+        medal !== 'none'
+          ? `<span class="medal-badge medal-${medal}">${medal.toUpperCase()}</span>`
+          : '';
+      const lockTag = !unlocked ? '<span class="lock-tag">LOCKED IN CUP</span>' : '';
+      return `
+        <button type="button" class="pick-card ${selected} ${!unlocked ? 'is-locked' : ''}" data-track-id="${t.id}" ${!unlocked ? 'disabled' : ''}>
+          <div class="pick-top">
+            <span class="pill pill-${t.theme}">${t.location}</span>
+            <span class="pick-meta">${medalTag} ${lockTag || `${t.laps} LAPS`}</span>
+          </div>
+          <div class="pick-title">${t.name}</div>
+          <div class="pick-sub">${t.tagline}</div>
+          <div class="pick-pb">PB: <strong>${pb ? formatLapTime(pb.lapMs) : '--:--.--'}</strong> · GOLD: <span>${formatLapTime(t.parTimesMs.gold)}</span></div>
+        </button>
+      `;
+    })
+    .join('');
+
+  // Car roster filtering (20 Progress Chassis vs All 75 Livery/Spec Variants + Class D/C/B/A filter)
+  const baseRoster = isChamp ? progressCars : showAllVariants ? allCars : progressCars;
+  const classRank: Record<CarClass, number> = isChamp
+    ? { D: 0, C: 1, B: 2, A: 3 }
+    : { A: 0, B: 1, C: 2, D: 3 };
+  const visibleCars = (
+    carClassFilter === 'ALL'
+      ? [...baseRoster]
+      : baseRoster.filter((c) => c.carClass === carClassFilter)
+  ).sort((a, b) => classRank[a.carClass] - classRank[b.carClass]);
+
+  const carCards = visibleCars
+    .map((c) => {
+      const unlocked = !isChamp || saveData.unlockedCarIds.includes(c.id);
+      const selected = c.id === activeCar.id ? 'selected' : '';
+      const tagLabel = !unlocked
+        ? 'TOP-3 UNLOCK'
+        : `CLASS ${c.carClass}${c.isProgressChassis === false ? ' · SPEC' : ''}`;
+      return `
+        <button type="button" class="pick-card car-card ${selected} ${!unlocked ? 'is-locked' : ''}" data-car-id="${c.id}" ${!unlocked ? 'disabled' : ''}>
+          <div class="pick-top">
+            <span class="car-swatch" style="background:${c.primaryColor};border-color:${c.accentColor}"></span>
+            <span class="pill">${tagLabel}</span>
+          </div>
+          <div class="pick-title">${c.name}</div>
+          <div class="pick-sub">${c.subtitle}</div>
+          <div class="stat-bars">
+            <div><span>SPD</span><i style="width:${c.ratings.speed}%"></i></div>
+            <div><span>ACC</span><i style="width:${c.ratings.accel}%"></i></div>
+            <div><span>HND</span><i style="width:${c.ratings.handling}%"></i></div>
+            <div><span>DRF</span><i style="width:${c.ratings.drift}%"></i></div>
+          </div>
+        </button>
+      `;
+    })
+    .join('');
+
+  const classFilterBar = `
+    <div class="car-filter-bar">
+      <div class="class-pills">
+        ${(['ALL', 'D', 'C', 'B', 'A'] as const)
+          .map(
+            (cls) =>
+              `<button type="button" class="filter-chip ${carClassFilter === cls ? 'active' : ''}" data-class-filter="${cls}">${cls === 'ALL' ? 'ALL' : `CLS ${cls}`}</button>`,
+          )
+          .join('')}
+      </div>
+      ${
+        isChamp
+          ? `<span class="roster-count">${saveData.unlockedCarIds.filter((id) => progressCars.some((c) => c.id === id)).length}/${progressCars.length} UNLOCKED</span>`
+          : `<div class="roster-toggle">
+              <button type="button" class="filter-chip ${!showAllVariants ? 'active' : ''}" data-roster-mode="chassis">20 CHASSIS</button>
+              <button type="button" class="filter-chip ${showAllVariants ? 'active' : ''}" data-roster-mode="all">ALL ${allCars.length}</button>
+            </div>`
+      }
+    </div>
+  `;
+
+  const cupResult = saveData.cupResults[activeCup.id];
+  const splitPlayerCount = settings.splitLayout === '4p-quad' ? 4 : 2;
+
+  let modeConfigHtml = '';
+  if (activeMode === 'quick-race') {
+    modeConfigHtml = `
+      <div class="quick-config">
+        <label>
+          <span>DIFFICULTY</span>
+          <select data-diff>
+            <option value="novice" ${settings.difficulty === 'novice' ? 'selected' : ''}>NOVICE</option>
+            <option value="pro" ${settings.difficulty === 'pro' ? 'selected' : ''}>PRO</option>
+            <option value="ace" ${settings.difficulty === 'ace' ? 'selected' : ''}>ACE</option>
+          </select>
+        </label>
+        <label>
+          <span>GRID SIZE</span>
+          <select data-grid>
+            <option value="0" ${settings.aiCount === 0 ? 'selected' : ''}>SOLO (1)</option>
+            <option value="11" ${settings.aiCount === 11 ? 'selected' : ''}>12 CARS</option>
+            <option value="23" ${settings.aiCount === 23 ? 'selected' : ''}>24 CARS</option>
+            <option value="29" ${settings.aiCount === 29 ? 'selected' : ''}>30 CARS</option>
+          </select>
+        </label>
+        <label>
+          <span>CAMERA</span>
+          <select data-cam>
+            <option value="chase-far" ${settings.cameraMode === 'chase-far' ? 'selected' : ''}>CHASE FAR</option>
+            <option value="chase-close" ${settings.cameraMode === 'chase-close' ? 'selected' : ''}>CHASE CLOSE</option>
+            <option value="hood" ${settings.cameraMode === 'hood' ? 'selected' : ''}>HOOD</option>
+            <option value="cockpit" ${settings.cameraMode === 'cockpit' ? 'selected' : ''}>COCKPIT</option>
+          </select>
+        </label>
+      </div>
+    `;
+  } else if (isChamp) {
+    modeConfigHtml = `
+      <div class="mode-info-card">
+        <div class="mode-info-top">
+          <strong>${escapeHtml(activeCup.name)} · ${cupTracks.length} ROUNDS</strong>
+          ${cupResult ? `<span class="medal-badge medal-${cupResult.medal}">${cupResult.medal.toUpperCase()} · ${cupResult.bestPoints} PTS</span>` : '<span class="pill">10-6-4-3-2-1 PTS</span>'}
+        </div>
+        <p>${escapeHtml(activeCup.description)}. Place Top 3 to unlock new circuits &amp; all 20 chassis!</p>
+        <div class="quick-config two-col">
+          <label>
+            <span>DIFFICULTY</span>
+            <select data-diff>
+              <option value="novice" ${settings.difficulty === 'novice' ? 'selected' : ''}>NOVICE</option>
+              <option value="pro" ${settings.difficulty === 'pro' ? 'selected' : ''}>PRO</option>
+              <option value="ace" ${settings.difficulty === 'ace' ? 'selected' : ''}>ACE</option>
+            </select>
+          </label>
+          <label>
+            <span>RACER TAG</span>
+            <input type="text" maxlength="18" value="${escapeAttr(atprotoSession ? `@${atprotoSession.handle}` : settings.playerTag)}" data-player-tag placeholder="YOU" ${atprotoSession ? 'readonly' : ''} />
+          </label>
+        </div>
+      </div>
+    `;
+  } else if (isTA) {
+    const customLabel =
+      importedGhost && importedGhost.trackId === activeTrack.id
+        ? `IMPORTED: ${importedGhost.handle} (${formatLapTime(importedGhost.lapMs)})`
+        : 'IMPORTED GHOST (NONE LOADED)';
+    modeConfigHtml = `
+      <div class="mode-info-card">
+        <div class="mode-info-top">
+          <strong>TIME ATTACK · 20 HZ GHOST HOT-LAP</strong>
+          <button type="button" class="hud-chip-btn" data-open-ghost>GLOBAL BOARDS &amp; GHOSTS</button>
+        </div>
+        <div class="quick-config two-col">
+          <label>
+            <span>RIVAL GHOST</span>
+            <select data-ghost-target>
+              <option value="gold" ${ghostTarget === 'gold' ? 'selected' : ''}>GOLD PAR (${formatLapTime(activeTrack.parTimesMs.gold)})</option>
+              <option value="silver" ${ghostTarget === 'silver' ? 'selected' : ''}>SILVER PAR (${formatLapTime(activeTrack.parTimesMs.silver)})</option>
+              <option value="bronze" ${ghostTarget === 'bronze' ? 'selected' : ''}>BRONZE PAR (${formatLapTime(activeTrack.parTimesMs.bronze)})</option>
+              <option value="pb" ${ghostTarget === 'pb' ? 'selected' : ''}>PERSONAL BEST GHOST</option>
+              <option value="custom" ${ghostTarget === 'custom' ? 'selected' : ''} ${!(importedGhost && importedGhost.trackId === activeTrack.id) ? 'disabled' : ''}>${escapeHtml(customLabel)}</option>
+              <option value="none" ${ghostTarget === 'none' ? 'selected' : ''}>NO GHOST (SOLO)</option>
+            </select>
+          </label>
+          <label>
+            <span>RACER TAG</span>
+            <input type="text" maxlength="18" value="${escapeAttr(atprotoSession ? `@${atprotoSession.handle}` : settings.playerTag)}" data-player-tag placeholder="YOU" ${atprotoSession ? 'readonly' : ''} />
+          </label>
+        </div>
+      </div>
+    `;
+  } else if (isSplit) {
+    const groupedCarOptions = (selectedId: string) =>
+      (['A', 'B', 'C', 'D'] as const)
+        .map((cls) => {
+          const group = allCars.filter((c) => c.carClass === cls);
+          return `<optgroup label="CLASS ${cls}">${group
+            .map((c) => `<option value="${c.id}" ${c.id === selectedId ? 'selected' : ''}>${escapeHtml(c.name)}</option>`)
+            .join('')}</optgroup>`;
+        })
+        .join('');
+
+    const playerSelects = Array.from({ length: splitPlayerCount }, (_, slot) => {
+      const picked = splitCarIds[slot] ?? progressCars[slot % progressCars.length].id;
+      return `
+        <label>
+          <span>P${slot + 1} CAR</span>
+          <select data-split-car="${slot}">
+            ${groupedCarOptions(picked)}
+          </select>
+        </label>
+      `;
+    }).join('');
+    modeConfigHtml = `
+      <div class="mode-info-card">
+        <div class="quick-config two-col">
+          <label>
+            <span>SPLIT LAYOUT</span>
+            <select data-split-layout>
+              <option value="2p-horizontal" ${settings.splitLayout === '2p-horizontal' ? 'selected' : ''}>2P TOP / BOTTOM</option>
+              <option value="2p-vertical" ${settings.splitLayout === '2p-vertical' ? 'selected' : ''}>2P LEFT / RIGHT</option>
+              <option value="4p-quad" ${settings.splitLayout === '4p-quad' ? 'selected' : ''}>4P QUAD SPLIT</option>
+            </select>
+          </label>
+          <label>
+            <span>AI PACK FILL</span>
+            <select data-split-ai>
+              <option value="0" ${splitAiCount === 0 ? 'selected' : ''}>HUMANS ONLY</option>
+              <option value="10" ${splitAiCount === 10 ? 'selected' : ''}>+10 AI CARS</option>
+              <option value="20" ${splitAiCount === 20 ? 'selected' : ''}>+20 AI CARS</option>
+            </select>
+          </label>
+        </div>
+        <div class="split-car-pickers">${playerSelects}</div>
+        <div class="split-controls-hint">
+          P1: <kbd>WASD</kbd>+Space · P2: <kbd>Arrows</kbd>+RShift · P3: <kbd>IJKL</kbd>+N · P4: <kbd>Numpad</kbd> · + Multi-Gamepad Haptics
+        </div>
+      </div>
+    `;
+  } else if (isP2P) {
+    const p2pActive = p2pSnapshot.role !== 'idle';
+    modeConfigHtml = `
+      <div class="mode-info-card">
+        <div class="mode-info-top">
+          <strong>LIVE P2P WEBRTC · ZERO SERVER · UP TO 8P</strong>
+          <span class="pill ${p2pActive ? 'pill-live' : ''}">${p2pActive ? `ROOM ${escapeHtml(p2pSnapshot.roomId)} · ${p2pSnapshot.peers.length}P` : '20 HZ BINARY UDP'}</span>
+        </div>
+        <p>Race friends live browser-to-browser! Sign in with Bluesky for instant 1-click <code>#race=at://...</code> Jetstream rooms, or use Direct Invite Codes with zero account required.</p>
+        <div class="quick-config">
+          <label>
+            <span>LAPS</span>
+            <select data-p2p-laps>
+              <option value="1" ${p2pLaps === 1 ? 'selected' : ''}>1 LAP</option>
+              <option value="3" ${p2pLaps === 3 ? 'selected' : ''}>3 LAPS</option>
+              <option value="5" ${p2pLaps === 5 ? 'selected' : ''}>5 LAPS</option>
+              <option value="10" ${p2pLaps === 10 ? 'selected' : ''}>10 LAPS</option>
+            </select>
+          </label>
+          <label>
+            <span>AI PACK</span>
+            <select data-p2p-ai>
+              <option value="0" ${p2pAiCount === 0 ? 'selected' : ''}>HUMANS ONLY (DUEL)</option>
+              <option value="8" ${p2pAiCount === 8 ? 'selected' : ''}>+8 AI PACK</option>
+              <option value="16" ${p2pAiCount === 16 ? 'selected' : ''}>+16 AI PACK</option>
+            </select>
+          </label>
+          <label>
+            <span>AI SKILL</span>
+            <select data-diff>
+              <option value="novice" ${settings.difficulty === 'novice' ? 'selected' : ''}>NOVICE</option>
+              <option value="pro" ${settings.difficulty === 'pro' ? 'selected' : ''}>PRO</option>
+              <option value="ace" ${settings.difficulty === 'ace' ? 'selected' : ''}>ACE</option>
+            </select>
+          </label>
+        </div>
+        <div class="p2p-menu-actions">
+          ${
+            p2pActive
+              ? `<button type="button" class="btn btn-primary" data-open-p2p-lobby>OPEN ACTIVE LOBBY (${escapeHtml(p2pSnapshot.roomId)})</button>`
+              : `
+                <button type="button" class="btn btn-bsky" data-host-p2p-atproto ${atprotoSession ? '' : 'title="Sign in with Bluesky first for 1-click ATProto Jetstream rooms"'}>
+                  HOST ATPROTO LINK (1-CLICK)
+                </button>
+                <button type="button" class="btn" data-host-p2p-manual>
+                  HOST DIRECT CODE (NO LOGIN)
+                </button>
+              `
+          }
+        </div>
+        <div class="import-row">
+          <input type="text" placeholder="Paste #race=at://... invite URL or BSCR1:... code" data-p2p-join-input autocomplete="off" data-bwignore="true" />
+          <button type="button" class="btn btn-primary" data-p2p-join-btn>JOIN</button>
+        </div>
+        <div class="import-feedback" role="status" data-p2p-join-status></div>
+      </div>
+    `;
+  }
+
+  const authBtnHtml = atprotoSession
+    ? `<button type="button" class="btn btn-bsky-signed" data-open-auth title="Connected to ${escapeAttr(atprotoSession.pdsUrl)}">
+        ${atprotoSession.avatar ? `<img class="bsky-avatar" src="${escapeAttr(atprotoSession.avatar)}" alt="" />` : '<span class="bsky-dot"></span>'}
+        <span>@${escapeHtml(atprotoSession.handle)}</span>
+      </button>`
+    : `<button type="button" class="btn btn-bsky" data-open-auth>SIGN IN · BLUESKY</button>`;
+
+  const startBtnLabel = isP2P
+    ? p2pSnapshot.role !== 'idle'
+      ? `OPEN LIVE P2P LOBBY <span>ROOM ${escapeHtml(p2pSnapshot.roomId)} · ${p2pSnapshot.peers.length} DRIVERS</span>`
+      : atprotoSession
+        ? `HOST LIVE ATPROTO RACE <span>${activeTrack.name} · ${activeCar.name}</span>`
+        : `HOST DIRECT P2P CODE <span>${activeTrack.name} · ${activeCar.name}</span>`
+    : isChamp
+      ? `START ${activeCup.name} <span>${cupTracks.length}-ROUND CHAMPIONSHIP · ${activeCar.name}</span>`
+      : isTA
+        ? `START TIME ATTACK <span>${activeTrack.name} · ${activeCar.name}</span>`
+        : isSplit
+          ? `START ${splitPlayerCount}P SPLIT-SCREEN <span>${activeTrack.name}</span>`
+          : `START RACE <span>${activeTrack.name} · ${activeCar.name}</span>`;
+
+  container.innerHTML = `
+    <div class="menu-shell">
+      <header class="menu-header">
+        <div class="logo-block">
+          <div class="logo-kicker">48 CIRCUITS · 75 MACHINES · ATPROTO GLOBAL BOARDS ${jetstreamConnected ? '· JETSTREAM LIVE' : ''}</div>
+          <h1 class="logo-title">BLUE SKY <span>CIRCUIT</span></h1>
+        </div>
+        <div class="header-actions">
+          ${authBtnHtml}
+          ${vrSupported ? '<button type="button" class="btn btn-primary" data-enter-vr>ENTER VR</button>' : ''}
+          <button type="button" class="btn btn-ghost" data-open-ghost>LEADERBOARD &amp; GHOSTS</button>
+          <button type="button" class="btn btn-ghost" data-retro-quick>
+            RETRO CRT: <strong>${settings.retroFilter ? 'ON' : 'OFF'}</strong>
+          </button>
+          <button type="button" class="btn btn-ghost" data-open-settings>SETTINGS</button>
+        </div>
+      </header>
+
+      <nav class="mode-tabs" aria-label="Game Modes">
+        <button type="button" class="mode-tab ${activeMode === 'quick-race' ? 'active' : ''}" data-mode="quick-race">QUICK RACE</button>
+        <button type="button" class="mode-tab ${isChamp ? 'active' : ''}" data-mode="championship">CHAMPIONSHIP</button>
+        <button type="button" class="mode-tab ${isTA ? 'active' : ''}" data-mode="time-attack">TIME ATTACK</button>
+        <button type="button" class="mode-tab ${isSplit ? 'active' : ''}" data-mode="split-screen">SPLIT-SCREEN (2P/4P)</button>
+        <button type="button" class="mode-tab ${isP2P ? 'active' : ''}" data-mode="online-p2p">ONLINE P2P ${p2pSnapshot.role !== 'idle' ? '●' : ''}</button>
+      </nav>
+
+      ${statusBanner ? `<div class="menu-toast" role="status">${escapeHtml(statusBanner)}</div>` : ''}
+
+      <div class="menu-grid">
+        <section class="menu-panel menu-panel-left">
+          <h2 class="panel-label">1. ${escapeHtml(activeCup.name)} (${cupTracks.length} CIRCUITS)</h2>
+          <div class="cup-strip" role="tablist" aria-label="Regional Cups">${cupButtons}</div>
+          <div class="card-stack track-scroll">${trackCards}</div>
+        </section>
+
+        <section class="menu-panel menu-panel-right">
+          <h2 class="panel-label">${isSplit ? '2. SPLIT-SCREEN SETUP' : `2. SELECT MACHINE (${visibleCars.length})`}</h2>
+          ${!isSplit ? `${classFilterBar}<div class="car-grid car-scroll">${carCards}</div>` : ''}
+          ${modeConfigHtml}
+          <button type="button" class="btn btn-start" data-start-race>${startBtnLabel}</button>
+        </section>
+      </div>
+    </div>
+  `;
+
+  container.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => callbacks.onSelectMode(btn.dataset.mode as GameMode));
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-cup-id]').forEach((btn) => {
+    btn.addEventListener('click', () => callbacks.onSelectCup(btn.dataset.cupId!));
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-track-id]').forEach((btn) => {
+    btn.addEventListener('click', () => callbacks.onSelectTrack(btn.dataset.trackId!));
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-car-id]').forEach((btn) => {
+    btn.addEventListener('click', () => callbacks.onSelectCar(btn.dataset.carId!));
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-class-filter]').forEach((btn) => {
+    btn.addEventListener('click', () =>
+      callbacks.onSelectCarClassFilter(btn.dataset.classFilter as CarClass | 'ALL'),
+    );
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-roster-mode]').forEach((btn) => {
+    btn.addEventListener('click', () =>
+      callbacks.onToggleAllVariants(btn.dataset.rosterMode === 'all'),
+    );
+  });
+  container.querySelector('[data-start-race]')!.addEventListener('click', () => callbacks.onStartRace());
+  container.querySelector('[data-open-settings]')!.addEventListener('click', () => callbacks.onOpenSettings());
+  container.querySelector('[data-open-auth]')?.addEventListener('click', () => callbacks.onOpenAuthDialog());
+  container.querySelectorAll('[data-open-ghost]').forEach((el) => {
+    el.addEventListener('click', () => callbacks.onOpenGhostDialog());
+  });
+  container.querySelector('[data-enter-vr]')?.addEventListener('click', () => callbacks.onEnterVR());
+  container.querySelector('[data-retro-quick]')!.addEventListener('click', () => {
+    callbacks.onUpdateSettings({ retroFilter: !settings.retroFilter });
+  });
+  container.querySelector<HTMLSelectElement>('[data-diff]')?.addEventListener('change', (e) => {
+    callbacks.onUpdateSettings({ difficulty: (e.target as HTMLSelectElement).value as Difficulty });
+  });
+  container.querySelector<HTMLSelectElement>('[data-grid]')?.addEventListener('change', (e) => {
+    callbacks.onUpdateSettings({ aiCount: Number((e.target as HTMLSelectElement).value) });
+  });
+  container.querySelector<HTMLSelectElement>('[data-cam]')?.addEventListener('change', (e) => {
+    callbacks.onUpdateSettings({ cameraMode: (e.target as HTMLSelectElement).value as CameraMode });
+  });
+  container.querySelector<HTMLInputElement>('[data-player-tag]')?.addEventListener('change', (e) => {
+    if (atprotoSession) return;
+    const val = (e.target as HTMLInputElement).value.trim().toUpperCase() || 'YOU';
+    callbacks.onUpdateSettings({ playerTag: val.slice(0, 12) });
+  });
+  container.querySelector<HTMLSelectElement>('[data-ghost-target]')?.addEventListener('change', (e) => {
+    callbacks.onSelectGhostTarget((e.target as HTMLSelectElement).value as GhostTargetKind);
+  });
+  container.querySelector<HTMLSelectElement>('[data-split-layout]')?.addEventListener('change', (e) => {
+    callbacks.onUpdateSettings({ splitLayout: (e.target as HTMLSelectElement).value as SplitScreenLayout });
+  });
+  container.querySelector<HTMLSelectElement>('[data-split-ai]')?.addEventListener('change', (e) => {
+    callbacks.onChangeSplitAi(Number((e.target as HTMLSelectElement).value));
+  });
+  container.querySelectorAll<HTMLSelectElement>('[data-split-car]').forEach((sel) => {
+    sel.addEventListener('change', (e) => {
+      callbacks.onSelectSplitCar(Number(sel.dataset.splitCar), (e.target as HTMLSelectElement).value);
+    });
+  });
+  container.querySelector<HTMLSelectElement>('[data-p2p-ai]')?.addEventListener('change', (e) => {
+    callbacks.onChangeP2PAi(Number((e.target as HTMLSelectElement).value));
+  });
+  container.querySelector<HTMLSelectElement>('[data-p2p-laps]')?.addEventListener('change', (e) => {
+    callbacks.onChangeP2PLaps(Number((e.target as HTMLSelectElement).value));
+  });
+  container.querySelector('[data-host-p2p-atproto]')?.addEventListener('click', () => callbacks.onHostP2PAtproto());
+  container.querySelector('[data-host-p2p-manual]')?.addEventListener('click', () => callbacks.onHostP2PManual());
+  container.querySelector('[data-open-p2p-lobby]')?.addEventListener('click', () => callbacks.onOpenP2PDialog());
+  const p2pJoinBtn = container.querySelector<HTMLButtonElement>('[data-p2p-join-btn]');
+  const p2pJoinInput = container.querySelector<HTMLInputElement>('[data-p2p-join-input]');
+  const p2pJoinStatus = container.querySelector<HTMLElement>('[data-p2p-join-status]');
+  if (p2pJoinBtn && p2pJoinInput && p2pJoinStatus) {
+    p2pJoinBtn.addEventListener('click', async () => {
+      const val = p2pJoinInput.value.trim();
+      if (!val) {
+        p2pJoinStatus.textContent = 'Paste a #race=at://... invite URL or BSCR1:... code first.';
+        p2pJoinStatus.dataset.state = 'err';
+        return;
+      }
+      p2pJoinBtn.disabled = true;
+      p2pJoinStatus.textContent = 'Connecting P2P...';
+      p2pJoinStatus.dataset.state = 'ok';
+      const res = await callbacks.onJoinP2PInput(val);
+      p2pJoinBtn.disabled = false;
+      p2pJoinStatus.textContent = res.message;
+      p2pJoinStatus.dataset.state = res.ok ? 'ok' : 'err';
+      if (res.ok) p2pJoinInput.value = '';
+    });
+  }
+}
+
+export function renderP2PLobbyDialog(
+  body: HTMLElement,
+  params: {
+    snapshot: P2PSessionSnapshot;
+    tracks: TrackDefinition[];
+    cars: CarSpec[];
+    atprotoSession: AtprotoSessionInfo | null;
+    localCarId: string;
+  },
+  callbacks: {
+    onCreateManualSlot: () => Promise<void>;
+    onAcceptManualAnswer: (code: string) => Promise<{ ok: boolean; message: string }>;
+    onPostInviteToBluesky: (inviteUrl: string) => Promise<{ ok: boolean; message: string; bskyUrl?: string }>;
+    onChangeLocalCar: (carId: string) => void;
+    onToggleReady: () => void;
+    onStartLiveRace: () => void;
+    onLeaveLobby: () => Promise<void>;
+  },
+): void {
+  const { snapshot, tracks, cars, atprotoSession, localCarId } = params;
+  const track = tracks.find((t) => t.id === snapshot.config.trackId) ?? tracks[0];
+  const carName = (id: string) => cars.find((c) => c.id === id)?.name ?? id;
+  const isHost = snapshot.role === 'host';
+  const isGuest = snapshot.role === 'guest';
+  const connectedOthers = snapshot.connectedPeerCount;
+
+  const carOptions = (['A', 'B', 'C', 'D'] as const)
+    .map((cls) => {
+      const grp = cars.filter((c) => c.carClass === cls);
+      return `<optgroup label="CLASS ${cls}">${grp
+        .map(
+          (c) =>
+            `<option value="${escapeAttr(c.id)}" ${c.id === localCarId ? 'selected' : ''}>${escapeHtml(c.name)}</option>`,
+        )
+        .join('')}</optgroup>`;
+    })
+    .join('');
+
+  const peerRows = snapshot.peers
+    .map((p) => {
+      const isMe = p.slot === snapshot.localSlot;
+      const handleLabel = p.did && !p.handle.startsWith('@') ? `@${p.handle}` : p.handle;
+      return `
+        <tr class="${isMe ? 'is-player' : ''}">
+          <th>P${p.slot + 1}</th>
+          <td>
+            <span class="lb-driver">
+              <span>${escapeHtml(handleLabel)}</span>
+              ${p.isHost ? '<span class="pds-badge">HOST</span>' : ''}
+              ${isMe ? '<span class="pill">YOU</span>' : ''}
+            </span>
+          </td>
+          <td>${escapeHtml(carName(p.carId))}</td>
+          <td class="mono">${p.isHost && isMe ? 'LOCAL' : p.connected ? `${p.rttMs || 1} ms` : '...'}</td>
+          <td><span class="pill ${p.connected && p.ready ? 'pill-live' : ''}">${p.connected ? (p.ready ? 'READY' : 'WAIT') : 'LINKING'}</span></td>
+        </tr>`;
+    })
+    .join('');
+
+  const hostAtprotoBox =
+    isHost && snapshot.lobbyUri && snapshot.inviteUrl
+      ? `
+        <div class="ghost-section">
+          <div class="ghost-label">1-CLICK ATPROTO LIVE INVITE LINK (ZERO SERVER · JETSTREAM)</div>
+          <div class="copy-row">
+            <input id="p2p-atproto-url" type="text" readonly value="${escapeAttr(snapshot.inviteUrl)}" aria-label="Live race invite link" />
+            <span class="copy">
+              <button type="button" class="btn copy-button" command="--copy" commandfor="p2p-atproto-url">COPY LINK</button>
+              <span class="tip" role="status"></span>
+            </span>
+          </div>
+          <div class="challenge-row">
+            <button type="button" class="btn btn-bsky" data-p2p-post-invite>
+              ${atprotoSession ? 'POST LIVE INVITE TO BLUESKY' : 'COMPOSE INVITE ON BLUESKY'}
+            </button>
+            <span class="import-feedback" role="status" data-p2p-post-status></span>
+          </div>
+        </div>
+      `
+      : '';
+
+  const hostManualBox = isHost
+    ? `
+      <div class="ghost-section">
+        <div class="ghost-toolbar">
+          <span class="ghost-label">DIRECT INVITE CODE (WORKS WITHOUT BLUESKY LOGIN)</span>
+          <button type="button" class="hud-chip-btn" data-p2p-gen-offer>
+            ${snapshot.manualOfferCode ? 'REGENERATE OFFER' : '+ GENERATE BSCR1 CODE'}
+          </button>
+        </div>
+        ${
+          snapshot.manualOfferCode
+            ? `
+          <div class="copy-row">
+            <input id="p2p-offer-code" type="text" readonly value="${escapeAttr(snapshot.manualOfferCode)}" aria-label="Host WebRTC Offer Code" />
+            <span class="copy">
+              <button type="button" class="btn copy-button" command="--copy" commandfor="p2p-offer-code">COPY OFFER</button>
+              <span class="tip" role="status"></span>
+            </span>
+          </div>
+          <div class="import-row">
+            <input type="text" placeholder="Paste friend's BSCA1:... Answer code here" data-p2p-answer-input autocomplete="off" data-bwignore="true" />
+            <button type="button" class="btn btn-primary" data-p2p-accept-answer>CONNECT</button>
+          </div>
+          <div class="import-feedback" role="status" data-p2p-answer-status></div>
+        `
+            : ''
+        }
+      </div>
+    `
+    : '';
+
+  const guestManualAnswerBox =
+    isGuest && snapshot.manualAnswerCode && connectedOthers === 0
+      ? `
+        <div class="ghost-section">
+          <div class="ghost-label">SEND THIS ANSWER CODE BACK TO THE HOST TO OPEN WEBRTC</div>
+          <div class="copy-row">
+            <input id="p2p-guest-answer" type="text" readonly value="${escapeAttr(snapshot.manualAnswerCode)}" aria-label="Guest WebRTC Answer Code" />
+            <span class="copy">
+              <button type="button" class="btn copy-button" command="--copy" commandfor="p2p-guest-answer">COPY ANSWER</button>
+              <span class="tip" role="status"></span>
+            </span>
+          </div>
+        </div>
+      `
+      : '';
+
+  body.innerHTML = `
+    <div class="p2p-room-head">
+      <div>
+        <strong>ROOM ${escapeHtml(snapshot.roomId || '---')}</strong>
+        <span class="pill">${isHost ? 'HOST' : isGuest ? 'GUEST' : 'IDLE'}</span>
+        <span class="pill ${connectedOthers > 0 ? 'pill-live' : ''}">${connectedOthers > 0 ? `P2P CONNECTED · ${snapshot.averageRttMs || 1}ms RTT` : 'AWAITING PEERS'}</span>
+      </div>
+      <div class="p2p-room-meta">
+        ${escapeHtml(track.name)} · ${snapshot.config.laps} LAPS · ${snapshot.config.aiCount > 0 ? `+${snapshot.config.aiCount} AI` : 'HUMANS ONLY'}
+      </div>
+    </div>
+
+    <div class="lb-publish-notice" data-kind="${snapshot.iceWarning ? 'err' : connectedOthers > 0 ? 'ok' : 'info'}" role="status">
+      ${escapeHtml(snapshot.iceWarning ?? snapshot.signalingState)}
+    </div>
+
+    ${hostAtprotoBox}
+    ${hostManualBox}
+    ${guestManualAnswerBox}
+
+    <div class="ghost-section">
+      <div class="ghost-toolbar">
+        <span class="ghost-label">LIVE GRID ROSTER (${snapshot.peers.length}/${snapshot.config.maxPlayers})</span>
+        <label class="p2p-car-inline">
+          <span>MY CAR</span>
+          <select data-p2p-my-car>${carOptions}</select>
+        </label>
+      </div>
+      <div tabindex="0" role="region" aria-label="P2P Lobby Drivers" class="table-wrapper compact-table">
+        <table class="lb-table">
+          <thead>
+            <tr><th>SLOT</th><th>DRIVER</th><th>MACHINE</th><th>PING</th><th>STATUS</th></tr>
+          </thead>
+          <tbody>${peerRows}</tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="p2p-footer-actions">
+      ${
+        isHost
+          ? `<button type="button" class="btn btn-primary" data-p2p-start-race ${connectedOthers === 0 ? 'disabled' : ''}>
+              ${connectedOthers > 0 ? `START LIVE RACE (${connectedOthers + 1} DRIVERS)` : 'WAITING FOR AN OPPONENT TO CONNECT...'}
+            </button>`
+          : `<button type="button" class="btn btn-primary" data-p2p-toggle-ready>TOGGLE READY</button>`
+      }
+      <button type="button" class="btn btn-danger" data-p2p-leave>LEAVE LOBBY</button>
+    </div>
+  `;
+
+  body.querySelector<HTMLSelectElement>('[data-p2p-my-car]')?.addEventListener('change', (e) => {
+    callbacks.onChangeLocalCar((e.target as HTMLSelectElement).value);
+  });
+
+  body.querySelector<HTMLButtonElement>('[data-p2p-gen-offer]')?.addEventListener('click', () => {
+    void callbacks.onCreateManualSlot();
+  });
+
+  const ansBtn = body.querySelector<HTMLButtonElement>('[data-p2p-accept-answer]');
+  const ansInput = body.querySelector<HTMLInputElement>('[data-p2p-answer-input]');
+  const ansStatus = body.querySelector<HTMLElement>('[data-p2p-answer-status]');
+  if (ansBtn && ansInput && ansStatus) {
+    ansBtn.addEventListener('click', async () => {
+      const code = ansInput.value.trim();
+      if (!code) {
+        ansStatus.textContent = 'Paste your friend’s BSCA1:... Answer code first.';
+        ansStatus.dataset.state = 'err';
+        return;
+      }
+      ansBtn.disabled = true;
+      ansStatus.textContent = 'Completing WebRTC handshake...';
+      ansStatus.dataset.state = 'ok';
+      const res = await callbacks.onAcceptManualAnswer(code);
+      ansBtn.disabled = false;
+      ansStatus.textContent = res.message;
+      ansStatus.dataset.state = res.ok ? 'ok' : 'err';
+      if (res.ok) ansInput.value = '';
+    });
+  }
+
+  body.querySelector<HTMLButtonElement>('[data-p2p-post-invite]')?.addEventListener('click', async () => {
+    const postStatus = body.querySelector<HTMLElement>('[data-p2p-post-status]')!;
+    if (!snapshot.inviteUrl) return;
+    if (!atprotoSession) {
+      const { text } = buildBlueskyRaceInvitePost({
+        trackName: track.name,
+        laps: snapshot.config.laps,
+        inviteUrl: snapshot.inviteUrl,
+      });
+      window.open(buildBlueskyIntentUrl(text), '_blank', 'noopener,noreferrer');
+      postStatus.textContent = 'Opened Bluesky post composer!';
+      postStatus.dataset.state = 'ok';
+      return;
+    }
+    postStatus.textContent = 'Posting live race invite to Bluesky...';
+    postStatus.dataset.state = 'ok';
+    const res = await callbacks.onPostInviteToBluesky(snapshot.inviteUrl);
+    if (res.ok && res.bskyUrl) {
+      postStatus.innerHTML = `Posted! <a href="${escapeAttr(res.bskyUrl)}" target="_blank" rel="noopener noreferrer">View on Bluesky</a>`;
+      postStatus.dataset.state = 'ok';
+    } else {
+      postStatus.textContent = res.message;
+      postStatus.dataset.state = res.ok ? 'ok' : 'err';
+    }
+  });
+
+  body.querySelector('[data-p2p-start-race]')?.addEventListener('click', () => callbacks.onStartLiveRace());
+  body.querySelector('[data-p2p-toggle-ready]')?.addEventListener('click', () => callbacks.onToggleReady());
+  body.querySelector('[data-p2p-leave]')?.addEventListener('click', () => void callbacks.onLeaveLobby());
+}
+
+export function renderAuthDialog(
+  body: HTMLElement,
+  params: {
+    session: AtprotoSessionInfo | null;
+    oauthAvail: { ok: boolean; mode: 'https' | 'loopback' | 'unsupported'; reason?: string };
+    autoPublishLaps: boolean;
+  },
+  callbacks: {
+    onOAuthSignIn: (handle: string) => Promise<void>;
+    onAppPassSignIn: (handle: string, appPassword: string, remember: boolean) => Promise<void>;
+    onSignOut: () => Promise<void>;
+    onToggleAutoPublish: (val: boolean) => void;
+  },
+): void {
+  const { session, oauthAvail, autoPublishLaps } = params;
+
+  if (session) {
+    body.innerHTML = `
+      <div class="auth-profile-card">
+        ${session.avatar ? `<img class="auth-avatar-lg" src="${escapeAttr(session.avatar)}" alt="" />` : '<div class="auth-avatar-fallback">@</div>'}
+        <div class="auth-profile-meta">
+          <div class="auth-display">${escapeHtml(session.displayName || session.handle)}</div>
+          <div class="auth-handle">@${escapeHtml(session.handle)}</div>
+          <div class="auth-pds">PDS: <code>${escapeHtml(session.pdsUrl)}</code> · <span class="pill">${session.authMethod === 'oauth' ? 'OAUTH 2.1 DPOP' : 'DIRECT PDS'}</span></div>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <label for="auth-auto-pub">Auto-Publish Time Attack PBs to PDS &amp; Global Board</label>
+        <input id="auth-auto-pub" type="checkbox" ${autoPublishLaps ? 'checked' : ''} />
+      </div>
+
+      <p class="auth-note">
+        100% client-side with zero backend server! Your lap records &amp; 20 Hz ghosts live directly inside your own
+        ATProto PDS repository (<code>com.mike10010100.blueskycircuit.lap</code>), discovered directly via Bluesky's public Relay &amp; Jetstream.
+      </p>
+
+      <button type="button" class="btn btn-danger" data-auth-signout>SIGN OUT</button>
+    `;
+
+    body.querySelector<HTMLInputElement>('#auth-auto-pub')!.addEventListener('change', (e) => {
+      callbacks.onToggleAutoPublish((e.target as HTMLInputElement).checked);
+    });
+    body.querySelector<HTMLButtonElement>('[data-auth-signout]')!.addEventListener('click', () => {
+      void callbacks.onSignOut();
+    });
+    return;
+  }
+
+  body.innerHTML = `
+    <p class="auth-note">
+      100% client-side — zero game server required! Sign in with your Bluesky / ATProto handle to store lap times &amp; 20 Hz ghosts
+      in your own PDS, race the global &amp; following leaderboards, and post playable Bluesky ghost challenges.
+    </p>
+
+    <div class="auth-section">
+      <label class="ghost-label" for="auth-handle">BLUESKY HANDLE OR CUSTOM DOMAIN</label>
+      <input id="auth-handle" type="text" placeholder="alice.bsky.social or mike10010100.com" autocomplete="off" spellcheck="false" autocapitalize="none" data-bwignore="true" data-1p-ignore="true" data-lpignore="true" data-auth-handle />
+      <button type="button" class="btn btn-bsky" data-auth-oauth ${!oauthAvail.ok ? 'disabled' : ''}>
+        SIGN IN WITH BLUESKY (OAUTH 2.1 + DPOP)
+      </button>
+      ${
+        !oauthAvail.ok
+          ? `<div class="auth-hint">${escapeHtml(oauthAvail.reason ?? '')}</div>`
+          : `<div class="auth-hint">Zero-custody OAuth 2.1 (${oauthAvail.mode === 'loopback' ? '127.0.0.1 loopback' : 'HTTPS'}) — DPoP keys stay in your browser.</div>`
+      }
+    </div>
+
+    <details class="auth-fallback" data-auth-fallback ${!oauthAvail.ok ? 'open' : ''}>
+      <summary>Direct PDS Sign-In (App Password — LAN / Custom PDS)</summary>
+      <div class="auth-fallback-body" data-auth-fallback-body></div>
+    </details>
+
+    <div class="import-feedback" role="status" data-auth-status></div>
+  `;
+
+  const handleInput = body.querySelector<HTMLInputElement>('[data-auth-handle]')!;
+  const statusEl = body.querySelector<HTMLElement>('[data-auth-status]')!;
+  const fallbackDetails = body.querySelector<HTMLDetailsElement>('[data-auth-fallback]')!;
+  const fallbackBody = body.querySelector<HTMLElement>('[data-auth-fallback-body]')!;
+
+  const mountFallbackFields = () => {
+    if (fallbackBody.childElementCount > 0) return;
+    fallbackBody.innerHTML = `
+      <p class="auth-hint">
+        Connects straight from your browser to your resolved PDS (zero server custody). Create a revocable App Password at
+        <a href="https://bsky.app/settings/app-passwords" target="_blank" rel="noopener noreferrer">bsky.app/settings/app-passwords</a>.
+      </p>
+      <input type="password" placeholder="xxxx-xxxx-xxxx-xxxx (App Password)" autocomplete="off" data-bwignore="true" data-1p-ignore="true" data-lpignore="true" data-auth-apppass />
+      <label class="auth-remember">
+        <input type="checkbox" checked data-auth-remember />
+        <span>Remember PDS session on this browser</span>
+      </label>
+      <button type="button" class="btn btn-primary" data-auth-apppass-btn>SIGN IN DIRECT TO MY PDS</button>
+    `;
+    fallbackBody.querySelector<HTMLButtonElement>('[data-auth-apppass-btn]')?.addEventListener('click', async () => {
+      const h = handleInput.value.trim();
+      const pass = fallbackBody.querySelector<HTMLInputElement>('[data-auth-apppass]')!.value.trim();
+      const remember = fallbackBody.querySelector<HTMLInputElement>('[data-auth-remember]')!.checked;
+      if (!h || !pass) {
+        statusEl.textContent = 'Enter both your Bluesky handle and an App Password.';
+        statusEl.dataset.state = 'err';
+        return;
+      }
+      statusEl.textContent = 'Resolving your PDS & signing in...';
+      statusEl.dataset.state = 'ok';
+      try {
+        await callbacks.onAppPassSignIn(h, pass, remember);
+      } catch (err) {
+        statusEl.textContent = err instanceof Error ? err.message : 'PDS sign-in failed';
+        statusEl.dataset.state = 'err';
+      }
+    });
+  };
+
+  if (fallbackDetails.open) mountFallbackFields();
+  fallbackDetails.addEventListener('toggle', () => {
+    if (fallbackDetails.open) {
+      mountFallbackFields();
+    } else {
+      fallbackBody.innerHTML = '';
+    }
+  });
+
+  body.querySelector<HTMLButtonElement>('[data-auth-oauth]')?.addEventListener('click', async () => {
+    const h = handleInput.value.trim();
+    if (!h) {
+      statusEl.textContent = 'Enter your Bluesky handle first.';
+      statusEl.dataset.state = 'err';
+      return;
+    }
+    statusEl.textContent = 'Redirecting to your ATProto authorization server...';
+    statusEl.dataset.state = 'ok';
+    try {
+      await callbacks.onOAuthSignIn(h);
+    } catch (err) {
+      statusEl.textContent = err instanceof Error ? err.message : 'OAuth sign-in failed';
+      statusEl.dataset.state = 'err';
+    }
+  });
+}
+
+export function renderSettingsForm(
+  body: HTMLElement,
+  settings: GameSettings,
+  vrSupported: boolean,
+  onChange: (patch: Partial<GameSettings>) => void,
+): void {
+  const hapticPct = Math.round((settings.hapticsIntensity ?? 0.85) * 100);
+  body.innerHTML = `
+    <div class="setting-row">
+      <label for="set-tag">Racer Tag (Offline / Local)</label>
+      <input id="set-tag" type="text" maxlength="12" value="${escapeAttr(settings.playerTag)}" />
+    </div>
+    <div class="setting-row">
+      <label for="set-retro">Retro '94 / CRT Filter</label>
+      <input id="set-retro" type="checkbox" ${settings.retroFilter ? 'checked' : ''} />
+    </div>
+    <div class="setting-row">
+      <label for="set-aspect">Aspect Ratio Frame</label>
+      <select id="set-aspect">
+        <option value="auto" ${settings.aspectPreset === 'auto' ? 'selected' : ''}>Full Window (Auto)</option>
+        <option value="4:3" ${settings.aspectPreset === '4:3' ? 'selected' : ''}>4:3 Arcade Cabinet</option>
+        <option value="16:9" ${settings.aspectPreset === '16:9' ? 'selected' : ''}>16:9 Widescreen</option>
+        <option value="21:9" ${settings.aspectPreset === '21:9' ? 'selected' : ''}>21:9 Ultrawide</option>
+        <option value="32:9" ${settings.aspectPreset === '32:9' ? 'selected' : ''}>32:9 Super-Ultrawide</option>
+      </select>
+    </div>
+    <div class="setting-row">
+      <label for="set-cam">Default Camera</label>
+      <select id="set-cam">
+        <option value="chase-far" ${settings.cameraMode === 'chase-far' ? 'selected' : ''}>Chase Far</option>
+        <option value="chase-close" ${settings.cameraMode === 'chase-close' ? 'selected' : ''}>Chase Close</option>
+        <option value="hood" ${settings.cameraMode === 'hood' ? 'selected' : ''}>Hood / Bumper</option>
+        <option value="cockpit" ${settings.cameraMode === 'cockpit' ? 'selected' : ''}>Cockpit</option>
+      </select>
+    </div>
+    <div class="setting-row">
+      <label for="set-manual">Manual Gears (Q / E or LB / RB)</label>
+      <input id="set-manual" type="checkbox" ${settings.manualTransmission ? 'checked' : ''} />
+    </div>
+    <div class="setting-row">
+      <label for="set-unit">Speed Units</label>
+      <select id="set-unit">
+        <option value="kmh" ${settings.speedUnit === 'kmh' ? 'selected' : ''}>KM/H</option>
+        <option value="mph" ${settings.speedUnit === 'mph' ? 'selected' : ''}>MPH</option>
+      </select>
+    </div>
+    <div class="setting-row">
+      <label for="set-shake">Camera Shake</label>
+      <input id="set-shake" type="checkbox" ${settings.cameraShake ? 'checked' : ''} />
+    </div>
+    <div class="setting-row">
+      <label for="set-haptics">Controller Haptics (DualSense / Gamepad)</label>
+      <input id="set-haptics" type="checkbox" ${settings.hapticsEnabled ? 'checked' : ''} />
+    </div>
+    <div class="setting-row">
+      <label for="set-haptics-str">Haptics Strength (<span data-haptics-pct>${hapticPct}%</span>)</label>
+      <input id="set-haptics-str" type="range" min="0" max="1" step="0.05" value="${settings.hapticsIntensity}" />
+    </div>
+    <div class="setting-row">
+      <label for="set-autopub">Auto-Publish Time Attack PBs to PDS</label>
+      <input id="set-autopub" type="checkbox" ${settings.autoPublishLaps ? 'checked' : ''} />
+    </div>
+    <div class="setting-row">
+      <label for="set-relay">ATProto Relay URL (Global Discovery)</label>
+      <input id="set-relay" type="text" placeholder="https://relay1.us-east.bsky.network" value="${escapeAttr(settings.atprotoRelayUrl)}" />
+    </div>
+    <div class="setting-row">
+      <label for="set-vr-lock">VR Cockpit Horizon Lock (${vrSupported ? 'WebXR Ready' : 'No Headset Detected'})</label>
+      <input id="set-vr-lock" type="checkbox" ${settings.vrHorizonLock ? 'checked' : ''} />
+    </div>
+    <div class="setting-row">
+      <label for="set-sfx">SFX Volume</label>
+      <input id="set-sfx" type="range" min="0" max="1" step="0.05" value="${settings.sfxVolume}" />
+    </div>
+    <div class="setting-row">
+      <label for="set-music">Music Volume</label>
+      <input id="set-music" type="range" min="0" max="1" step="0.05" value="${settings.musicVolume}" />
+    </div>
+    <div class="setting-row">
+      <label for="set-mute">Mute All Audio</label>
+      <input id="set-mute" type="checkbox" ${settings.muted ? 'checked' : ''} />
+    </div>
+  `;
+
+  body.querySelector<HTMLInputElement>('#set-tag')!.addEventListener('change', (e) => {
+    const val = (e.target as HTMLInputElement).value.trim().toUpperCase() || 'YOU';
+    onChange({ playerTag: val.slice(0, 12) });
+  });
+  body.querySelector<HTMLInputElement>('#set-retro')!.addEventListener('change', (e) => {
+    onChange({ retroFilter: (e.target as HTMLInputElement).checked });
+  });
+  body.querySelector<HTMLSelectElement>('#set-aspect')!.addEventListener('change', (e) => {
+    onChange({ aspectPreset: (e.target as HTMLSelectElement).value as AspectPreset });
+  });
+  body.querySelector<HTMLSelectElement>('#set-cam')!.addEventListener('change', (e) => {
+    onChange({ cameraMode: (e.target as HTMLSelectElement).value as CameraMode });
+  });
+  body.querySelector<HTMLInputElement>('#set-manual')!.addEventListener('change', (e) => {
+    onChange({ manualTransmission: (e.target as HTMLInputElement).checked });
+  });
+  body.querySelector<HTMLSelectElement>('#set-unit')!.addEventListener('change', (e) => {
+    onChange({ speedUnit: (e.target as HTMLSelectElement).value as 'kmh' | 'mph' });
+  });
+  body.querySelector<HTMLInputElement>('#set-shake')!.addEventListener('change', (e) => {
+    onChange({ cameraShake: (e.target as HTMLInputElement).checked });
+  });
+  body.querySelector<HTMLInputElement>('#set-haptics')!.addEventListener('change', (e) => {
+    onChange({ hapticsEnabled: (e.target as HTMLInputElement).checked });
+  });
+  const pctSpan = body.querySelector<HTMLElement>('[data-haptics-pct]')!;
+  body.querySelector<HTMLInputElement>('#set-haptics-str')!.addEventListener('input', (e) => {
+    const val = Number((e.target as HTMLInputElement).value);
+    pctSpan.textContent = `${Math.round(val * 100)}%`;
+    onChange({ hapticsIntensity: val });
+  });
+  body.querySelector<HTMLInputElement>('#set-autopub')!.addEventListener('change', (e) => {
+    onChange({ autoPublishLaps: (e.target as HTMLInputElement).checked });
+  });
+  body.querySelector<HTMLInputElement>('#set-relay')!.addEventListener('change', (e) => {
+    onChange({ atprotoRelayUrl: (e.target as HTMLInputElement).value.trim() || 'https://relay1.us-east.bsky.network' });
+  });
+  body.querySelector<HTMLInputElement>('#set-vr-lock')!.addEventListener('change', (e) => {
+    onChange({ vrHorizonLock: (e.target as HTMLInputElement).checked });
+  });
+  body.querySelector<HTMLInputElement>('#set-sfx')!.addEventListener('input', (e) => {
+    onChange({ sfxVolume: Number((e.target as HTMLInputElement).value) });
+  });
+  body.querySelector<HTMLInputElement>('#set-music')!.addEventListener('input', (e) => {
+    onChange({ musicVolume: Number((e.target as HTMLInputElement).value) });
+  });
+  body.querySelector<HTMLInputElement>('#set-mute')!.addEventListener('change', (e) => {
+    onChange({ muted: (e.target as HTMLInputElement).checked });
+  });
+}
+
+export type LeaderboardScope = 'global' | 'following' | 'local';
+
+export interface GhostDialogCallbacks {
+  onSelectScope: (scope: LeaderboardScope) => void;
+  onSelectTrackFilter: (trackId: string) => void;
+  onSyncMore: (force: boolean) => void;
+  onImportGhostOrUri: (rawInput: string) => Promise<{ ok: boolean; message: string }>;
+  onRaceLeaderboardGhost: (record: LapRecord) => void;
+  onPublishLocalRun: (record: LapRecord) => Promise<{ ok: boolean; message: string }>;
+  onPostChallenge: (record: LapRecord, shareUrl: string) => Promise<{ ok: boolean; message: string; bskyUrl?: string }>;
+  onOpenAuthDialog: () => void;
+}
+
+/**
+ * Render the native <dialog> 100% Client-Side Global (ATProto), Following & Local Leaderboard panel.
+ */
+export function renderGhostLeaderboardDialog(
+  body: HTMLElement,
+  params: {
+    scope: LeaderboardScope;
+    cups: TrackCupDefinition[];
+    tracks: TrackDefinition[];
+    cars: CarSpec[];
+    activeTrackId: string;
+    records: LapRecord[];
+    latestGhostCode: string | null;
+    syncStatus: AtprotoSyncStatus;
+    atprotoSession: AtprotoSessionInfo | null;
+    publishNotice?: { text: string; kind: 'info' | 'ok' | 'err' } | null;
+    recordedLocalTrackIds?: string[];
+  },
+  callbacks: GhostDialogCallbacks,
+): void {
+  const {
+    scope,
+    cups,
+    tracks,
+    cars,
+    activeTrackId,
+    records,
+    latestGhostCode,
+    syncStatus,
+    atprotoSession,
+    publishNotice,
+    recordedLocalTrackIds = [],
+  } = params;
+  const activeTrack = tracks.find((t) => t.id === activeTrackId) ?? tracks[0];
+  const carName = (id: string) => cars.find((c) => c.id === id)?.name ?? id;
+  const recordedSet = new Set(recordedLocalTrackIds);
+
+  const myShareRecord =
+    records.find((r) => atprotoSession && r.did === atprotoSession.did && (r.uri || r.ghostCode)) ??
+    records.find((r) => r.ghostCode);
+  const shareCode = latestGhostCode ?? myShareRecord?.ghostCode ?? '';
+  const shareAtUri = myShareRecord?.uri?.startsWith('at://') ? myShareRecord.uri : '';
+  const shareUrl = shareAtUri
+    ? buildAtUriGhostShareUrl(shareAtUri)
+    : shareCode
+      ? buildGhostShareUrl(shareCode)
+      : '';
+
+  const trackSelectGroups = cups
+    .map((cup) => {
+      const cTracks = tracks.filter((t) => t.cupId === cup.id);
+      if (cTracks.length === 0) return '';
+      return `<optgroup label="${escapeAttr(cup.name)}">${cTracks
+        .map(
+          (t) =>
+            `<option value="${t.id}" ${t.id === activeTrack.id ? 'selected' : ''}>${recordedSet.has(t.id) ? '★ ' : ''}${escapeHtml(t.name)}</option>`,
+        )
+        .join('')}</optgroup>`;
+    })
+    .join('');
+
+  const repoCountLabel =
+    syncStatus.discoveredRepos > 0
+      ? `${syncStatus.syncedRepos}/${syncStatus.discoveredRepos} REPOS`
+      : `${syncStatus.syncedRepos} CACHED`;
+
+  const statusPill =
+    scope === 'local'
+      ? `<span class="pill">LOCAL INDEXEDDB · ATPROTO SCHEMA</span>`
+      : syncStatus.syncing
+        ? `<span class="pill">SYNCING ATPROTO PDS...</span>`
+        : syncStatus.rateLimited
+          ? `<span class="pill pill-offline">PDS RATE-LIMITED · CACHED (${repoCountLabel})</span>`
+          : syncStatus.jetstreamConnected
+            ? `<span class="pill pill-live">ATPROTO LIVE · JETSTREAM · ${repoCountLabel}</span>`
+            : `<span class="pill">CLIENT-SIDE ATPROTO · ${repoCountLabel}</span>`;
+
+  const syncActionBtn =
+    scope !== 'local'
+      ? `<button type="button" class="hud-chip-btn" data-sync-more ${syncStatus.syncing ? 'disabled' : ''}>${
+          syncStatus.hasMoreRepos ? 'LOAD MORE' : 'SYNC'
+        }</button>`
+      : '';
+
+  const emptyMsg =
+    scope === 'following'
+      ? !atprotoSession
+        ? `Sign in with Bluesky above to see laps from drivers you follow (scales O(friends) even at 100k+ global players!).`
+        : `None of your Bluesky follows have posted a lap on ${escapeHtml(activeTrack.name)} yet. Post a challenge below to invite them!`
+      : scope === 'global'
+        ? syncStatus.syncing
+          ? `Discovering ATProto laps on ${escapeHtml(activeTrack.name)} directly from Bluesky's public Relay...`
+          : `No global ATProto laps discovered yet on ${escapeHtml(activeTrack.name)}. Sign in with Bluesky and set the first world record!`
+        : `No local runs recorded yet on ${escapeHtml(activeTrack.name)}. Complete a Time Attack lap or import a BSC1:... / at://... ghost below!`;
+
+  const otherLocalTracks = recordedLocalTrackIds
+    .filter((tid) => tid !== activeTrack.id)
+    .map((tid) => tracks.find((t) => t.id === tid))
+    .filter((t): t is TrackDefinition => Boolean(t));
+
+  const otherTracksHint =
+    records.length === 0 && otherLocalTracks.length > 0
+      ? `<div class="lb-other-tracks">Saved runs on other circuits: ${otherLocalTracks
+          .slice(0, 5)
+          .map(
+            (t) =>
+              `<button type="button" class="hud-chip-btn" data-jump-track="${escapeAttr(t.id)}">${escapeHtml(t.name)}</button>`,
+          )
+          .join(' ')}</div>`
+      : '';
+
+  const publishNoticeHtml = publishNotice
+    ? `<div class="lb-publish-notice" data-kind="${escapeAttr(publishNotice.kind)}" role="status">${escapeHtml(publishNotice.text)}</div>`
+    : '';
+
+  const tableRows =
+    records.length === 0
+      ? `<tr><td colspan="5" class="lb-empty">${emptyMsg}${otherTracksHint}</td></tr>`
+      : records
+          .map((r, i) => {
+            const isAtproto = Boolean(r.uri && r.uri.startsWith('at://'));
+            const canPublish = scope === 'local' && !isAtproto && Boolean(atprotoSession) && Boolean(r.ghostCode);
+            const driverHtml = `
+              <span class="lb-driver">
+                ${r.avatar ? `<img class="lb-avatar" src="${escapeAttr(r.avatar)}" alt="" />` : ''}
+                <span>${isAtproto && !r.handle.startsWith('@') ? `@${escapeHtml(r.handle)}` : escapeHtml(r.handle)}</span>
+                ${isAtproto ? '<span class="pds-badge" title="Verified sovereign ATProto PDS record">PDS</span>' : ''}
+              </span>
+            `;
+            const actionsHtml = [
+              r.ghostCode || isAtproto
+                ? `<button type="button" class="hud-chip-btn" data-race-lb-idx="${i}">RACE GHOST</button>`
+                : '<span class="muted-small">NO GHOST</span>',
+              canPublish
+                ? `<button type="button" class="hud-chip-btn btn-pub-mini" data-publish-lb-idx="${i}">PUBLISH</button>`
+                : '',
+            ].join(' ');
+            return `
+              <tr>
+                <th>#${i + 1}</th>
+                <td>${driverHtml}</td>
+                <td>${escapeHtml(carName(r.carId))}</td>
+                <td class="mono">${formatLapTime(r.lapMs)}</td>
+                <td>${actionsHtml}</td>
+              </tr>`;
+          })
+          .join('');
+
+  body.innerHTML = `
+    <div class="lb-scope-tabs" role="tablist" aria-label="Leaderboard source">
+      <button type="button" class="filter-chip ${scope === 'global' ? 'active' : ''}" data-lb-scope="global">GLOBAL (ATPROTO)</button>
+      <button type="button" class="filter-chip ${scope === 'following' ? 'active' : ''}" data-lb-scope="following">FOLLOWING</button>
+      <button type="button" class="filter-chip ${scope === 'local' ? 'active' : ''}" data-lb-scope="local">LOCAL (DEVICE)</button>
+      ${
+        !atprotoSession
+          ? '<button type="button" class="hud-chip-btn lb-signin-nudge" data-lb-open-auth>SIGN IN WITH BLUESKY</button>'
+          : `<span class="lb-signed-tag">@${escapeHtml(atprotoSession.handle)}</span>`
+      }
+    </div>
+
+    <div class="ghost-section">
+      ${publishNoticeHtml}
+      <div class="ghost-toolbar">
+        <label for="lb-track-select" class="sr-only">Filter circuit</label>
+        <select id="lb-track-select" data-lb-track>
+          ${trackSelectGroups}
+        </select>
+        <div class="ghost-toolbar-right">
+          ${statusPill}
+          ${syncActionBtn}
+        </div>
+      </div>
+
+      <div tabindex="0" role="region" aria-label="${escapeAttr(activeTrack.name)} leaderboard" class="table-wrapper">
+        <table class="lb-table">
+          <thead>
+            <tr><th>RK</th><th>RACER</th><th>CAR</th><th>BEST LAP</th><th>ACTION</th></tr>
+          </thead>
+          <tbody>${tableRows}</tbody>
+        </table>
+      </div>
+    </div>
+
+    ${
+      shareUrl
+        ? `
+      <div class="ghost-section">
+        <div class="ghost-label">SHARE &amp; CHALLENGE ON BLUESKY (${escapeHtml(activeTrack.name)})</div>
+        <div class="copy-row">
+          <input id="ghost-url-out" type="text" readonly value="${escapeAttr(shareUrl)}" aria-label="Shareable ghost link" />
+          <span class="copy">
+            <button type="button" class="btn copy-button" command="--copy" commandfor="ghost-url-out">COPY LINK</button>
+            <span class="tip" role="status"></span>
+          </span>
+        </div>
+        ${
+          shareCode
+            ? `
+          <div class="copy-row">
+            <input id="ghost-code-out" type="text" readonly value="${escapeAttr(shareCode)}" aria-label="Shareable ghost code" />
+            <span class="copy">
+              <button type="button" class="btn copy-button" command="--copy" commandfor="ghost-code-out">COPY CODE</button>
+              <span class="tip" role="status"></span>
+            </span>
+          </div>
+        `
+            : ''
+        }
+        <div class="challenge-row">
+          <button type="button" class="btn btn-bsky" data-post-challenge>
+            ${atprotoSession ? 'POST CHALLENGE DIRECT TO BLUESKY' : 'COMPOSE CHALLENGE ON BLUESKY'}
+          </button>
+          <span class="import-feedback" role="status" data-challenge-status></span>
+        </div>
+      </div>
+    `
+        : ''
+    }
+
+    <div class="ghost-section">
+      <label class="ghost-label" for="ghost-import-input">IMPORT GHOST CODE (BSC1:...), AT-URI (at://...) OR #GHOST=... LINK</label>
+      <div class="import-row">
+        <input id="ghost-import-input" type="text" placeholder="Paste BSC1:... code, at://did/... URI, or share URL" data-ghost-import-input />
+        <button type="button" class="btn btn-primary" data-ghost-import-btn>IMPORT</button>
+      </div>
+      <div class="import-feedback" role="status" data-ghost-import-status></div>
+    </div>
+  `;
+
+  body.querySelectorAll<HTMLButtonElement>('[data-lb-scope]').forEach((btn) => {
+    btn.addEventListener('click', () =>
+      callbacks.onSelectScope(btn.dataset.lbScope as LeaderboardScope),
+    );
+  });
+
+  body.querySelector<HTMLButtonElement>('[data-sync-more]')?.addEventListener('click', () => {
+    callbacks.onSyncMore(!syncStatus.hasMoreRepos);
+  });
+
+  body.querySelector('[data-lb-open-auth]')?.addEventListener('click', () => {
+    callbacks.onOpenAuthDialog();
+  });
+
+  body.querySelector<HTMLSelectElement>('[data-lb-track]')!.addEventListener('change', (e) => {
+    callbacks.onSelectTrackFilter((e.target as HTMLSelectElement).value);
+  });
+
+  body.querySelectorAll<HTMLButtonElement>('[data-jump-track]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.jumpTrack) callbacks.onSelectTrackFilter(btn.dataset.jumpTrack);
+    });
+  });
+
+  body.querySelectorAll<HTMLButtonElement>('[data-race-lb-idx]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const rec = records[Number(btn.dataset.raceLbIdx)];
+      if (rec) callbacks.onRaceLeaderboardGhost(rec);
+    });
+  });
+
+  const statusEl = body.querySelector<HTMLElement>('[data-ghost-import-status]')!;
+  body.querySelectorAll<HTMLButtonElement>('[data-publish-lb-idx]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const rec = records[Number(btn.dataset.publishLbIdx)];
+      if (!rec) return;
+      btn.disabled = true;
+      btn.textContent = 'PUBLISHING...';
+      const res = await callbacks.onPublishLocalRun(rec);
+      statusEl.textContent = res.message;
+      statusEl.dataset.state = res.ok ? 'ok' : 'err';
+    });
+  });
+
+  body.querySelector<HTMLButtonElement>('[data-post-challenge]')?.addEventListener('click', async () => {
+    const chStatus = body.querySelector<HTMLElement>('[data-challenge-status]')!;
+    if (!myShareRecord || !shareUrl) return;
+    if (!atprotoSession) {
+      const { text } = buildBlueskyChallengePost({
+        trackName: activeTrack.name,
+        carName: carName(myShareRecord.carId),
+        lapTimeStr: formatLapTime(myShareRecord.lapMs),
+        shareUrl,
+      });
+      window.open(buildBlueskyIntentUrl(text), '_blank', 'noopener,noreferrer');
+      chStatus.textContent = 'Opened Bluesky post composer!';
+      chStatus.dataset.state = 'ok';
+      return;
+    }
+    chStatus.textContent = 'Posting challenge to your Bluesky PDS...';
+    chStatus.dataset.state = 'ok';
+    const res = await callbacks.onPostChallenge(myShareRecord, shareUrl);
+    if (res.ok && res.bskyUrl) {
+      chStatus.innerHTML = `Posted! <a href="${escapeAttr(res.bskyUrl)}" target="_blank" rel="noopener noreferrer">View on Bluesky</a>`;
+      chStatus.dataset.state = 'ok';
+    } else {
+      chStatus.textContent = res.message;
+      chStatus.dataset.state = res.ok ? 'ok' : 'err';
+    }
+  });
+
+  const inputEl = body.querySelector<HTMLInputElement>('[data-ghost-import-input]')!;
+  body.querySelector<HTMLButtonElement>('[data-ghost-import-btn]')!.addEventListener('click', async () => {
+    const raw = inputEl.value.trim();
+    if (!raw) {
+      statusEl.textContent = 'Paste a BSC1:... ghost code or at://... URI first.';
+      statusEl.dataset.state = 'err';
+      return;
+    }
+    const res = await callbacks.onImportGhostOrUri(raw);
+    statusEl.textContent = res.message;
+    statusEl.dataset.state = res.ok ? 'ok' : 'err';
+    if (res.ok) inputEl.value = '';
+  });
+}
+
+// ---- Modern-Web-Guidance Copy Button wiring (Invoker Commands + click fallback + HTTP legacy fallback) ----
+let copyHandlerInstalled = false;
+const copyTimers = new WeakMap<Element, number>();
+let lastCopyAnnounce = '';
+
+function legacyCopyText(text: string): boolean {
+  const prevFocus = document.activeElement as HTMLElement | null;
+  const field = document.createElement('textarea');
+  field.value = text;
+  field.setAttribute('readonly', '');
+  field.style.cssText = 'position:fixed;inset-block-start:0;opacity:0';
+  document.body.append(field);
+  field.select();
+  try {
+    return document.execCommand('copy');
+  } finally {
+    field.remove();
+    prevFocus?.focus({ preventScroll: true });
+  }
+}
+
+function reportCopy(button: Element, ok: boolean): void {
+  const tip = button.nextElementSibling as HTMLElement | null;
+  const prevTimer = copyTimers.get(button);
+  if (prevTimer) window.clearTimeout(prevTimer);
+  button.removeAttribute('data-copied');
+  button.removeAttribute('data-failed');
+  let message = ok ? 'Copied' : 'Copy failed';
+  if (message === lastCopyAnnounce) message += '\u00A0';
+  lastCopyAnnounce = message;
+  if (tip) tip.textContent = '';
+  button.setAttribute(ok ? 'data-copied' : 'data-failed', '');
+  requestAnimationFrame(() => {
+    if (tip) tip.textContent = message;
+  });
+  copyTimers.set(
+    button,
+    window.setTimeout(() => {
+      button.removeAttribute('data-copied');
+      button.removeAttribute('data-failed');
+      if (tip) tip.textContent = '';
+    }, 2000),
+  );
+}
+
+async function performCopy(button: Element, target: Element): Promise<void> {
+  const text =
+    target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
+      ? target.value
+      : (target.textContent ?? '').trim();
+  if (!text) return;
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+    } else if (!legacyCopyText(text)) {
+      throw new Error('Copy failed');
+    }
+    reportCopy(button, true);
+  } catch {
+    const ok = legacyCopyText(text);
+    reportCopy(button, ok);
+  }
+}
+
+export function installCopyCommandHandlers(): void {
+  if (copyHandlerInstalled) return;
+  copyHandlerInstalled = true;
+
+  if ('CommandEvent' in window) {
+    document.addEventListener(
+      'command',
+      (event: Event) => {
+        const ce = event as Event & { command?: string; source?: Element | null };
+        if (ce.command === '--copy' && ce.source && event.target instanceof Element) {
+          void performCopy(ce.source, event.target);
+        }
+      },
+      true,
+    );
+  } else {
+    document.addEventListener('click', (event) => {
+      if (event.defaultPrevented) return;
+      const targetEl = event.target as Element | null;
+      const button = targetEl?.closest('button[command="--copy"]');
+      if (!button) return;
+      const targetId = button.getAttribute('commandfor');
+      const target = targetId ? document.getElementById(targetId) : null;
+      if (target) void performCopy(button, target);
+    });
+  }
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function escapeAttr(s: string): string {
+  return escapeHtml(s).replace(/"/g, '&quot;');
+}

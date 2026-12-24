@@ -1,0 +1,727 @@
+import { TrackSpline } from './spline';
+import type { CarState, DriverInput } from './types';
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function approach(current: number, target: number, rate: number, dt: number): number {
+  const diff = target - current;
+  const maxStep = rate * dt;
+  if (Math.abs(diff) <= maxStep) return target;
+  return current + Math.sign(diff) * maxStep;
+}
+
+function wrapAngle(a: number): number {
+  const twoPi = Math.PI * 2;
+  return ((((a + Math.PI) % twoPi) + twoPi) % twoPi) - Math.PI;
+}
+
+/**
+ * Step a single car's Weighty Arcade 2D rigid-body vehicle dynamics:
+ * - True 2D body-frame velocity (vLong, vLat) with exact rotating-frame momentum coupling
+ * - Unclamped 360° physical heading `psi` so genuine lever-arm PIT torque can break rear tires loose
+ *   past peak slip (~38°-45°) into an emergent, non-scripted physical spinout — and half-slides can be caught!
+ * - Soft-peak Pacejka lateral tire curve + friction circle + induced tire-scrub drag
+ * - Dynamic longitudinal weight transfer, elevation load & v^2 aero downforce
+ * - Heroic Sega-Rally / OutRun 2 controllable power-drifting + spring-damped G-force suspension
+ */
+export function stepCarPhysics(
+  car: CarState,
+  input: DriverInput,
+  spline: TrackSpline,
+  dt: number,
+  raceTimeSec: number,
+  totalLaps: number,
+  manualTransmission: boolean,
+): void {
+  const spec = car.spec;
+  const sample = spline.sampleAtS(car.s);
+  const absD = Math.abs(car.d);
+
+  // Sync body-frame velocity if an external caller/test overwrote car.speed directly
+  const prevMag = Math.hypot(car.vLong, car.vLat);
+  const signedPrevMag = car.vLong >= 0 ? prevMag : -prevMag;
+  if (Math.abs(car.speed - signedPrevMag) > 0.75 && Math.abs(car.psi) < 1.3) {
+    car.vLong = car.speed;
+    car.vLat = 0;
+  }
+
+  // Surface classification
+  const curbOuter = sample.halfWidth + 1.8;
+  const wallLimit = sample.halfWidth + spline.def.wallOffset;
+  car.onCurb = absD > sample.halfWidth - 0.35 && absD <= curbOuter;
+  car.offTrack = absD > curbOuter;
+
+  // Slipstream & drift boost bonuses
+  const draftSpeedBonus = car.draftAmount * 6.4;
+  const boostSpeedBonus = car.boostTimer > 0 ? 7.4 : 0;
+  const boostAccelBonus = car.boostTimer > 0 ? spec.driftBoostPower : 0;
+  if (car.boostTimer > 0) {
+    car.boostTimer = Math.max(0, car.boostTimer - dt);
+  }
+
+  // ---- 1. NORMAL LOAD, ELEVATION COMPRESSION & AERO DOWNFORCE ----
+  const airborne = car.yOffset > 0.04;
+  const groundSpeedPrev = Math.hypot(car.vLong, car.vLat);
+  const aheadSample = spline.sampleAtS(car.s + 6.5);
+  const slopeRate = ((aheadSample.slope - sample.slope) / 6.5) * Math.max(0, car.vLong);
+  const vertLoad = airborne ? 0.06 : clamp(1.0 + slopeRate * 0.055, 0.56, 1.35);
+  const bankCompression = 1.0 + Math.abs(Math.sin(sample.bank)) * 0.24;
+  const targetNormalLoad = airborne ? 0.06 : vertLoad * bankCompression;
+  car.normalLoad = approach(car.normalLoad, targetNormalLoad, 14.0, dt);
+
+  const vNorm = Math.max(0, car.vLong) / 80.0;
+  const aeroLoad = airborne ? 0 : spec.downforce * vNorm * vNorm * 0.54;
+  const totalTireLoad = car.normalLoad + aeroLoad;
+
+  // Dynamic front/rear weight transfer driven by actual longitudinal G-force
+  const weightTransfer = clamp(-car.longG * 0.042, -0.09, 0.15);
+  car.frontLoadBias = clamp(spec.frontBias + weightTransfer, 0.34, 0.68);
+
+  // ---- 2. FULL-360° SLIP ANGLE & EMERGENT TRACTION BREAKAWAY (`spinFactor`) ----
+  const steer = clamp(input.steer, -1, 1);
+  // True full-360° angle between car nose and velocity vector (0=forward, ±90°=broadside, ±180°=backwards)
+  const fullSlip = groundSpeedPrev > 3.5 ? Math.atan2(car.vLat, car.vLong) : 0;
+  const slipAngle = Math.atan2(car.vLat, Math.max(7.5, Math.abs(car.vLong)));
+  car.slipAngle = fullSlip;
+
+  // Genuine physical spinout emerges naturally when real rotational momentum pushes slip past ~38° (0.66 rad)
+  // OR when car is spinning backwards at speed — zero scripted timer, fully counter-steer-saveable before ~45°!
+  const rawSpinFactor =
+    groundSpeedPrev > 9.0
+      ? clamp((Math.abs(fullSlip) - 0.66) / 0.34, 0, 1)
+      : Math.abs(car.psi) > 1.45 && groundSpeedPrev > 2.5
+        ? 0.5
+        : 0;
+  // Slight hysteresis on recovery so tires hook back smoothly once angular speed & slip drop
+  const spinRate = rawSpinFactor > car.spinFactor ? 16.0 : 5.5;
+  car.spinFactor += (rawSpinFactor - car.spinFactor) * Math.min(1, dt * spinRate);
+  const spinF = car.spinFactor;
+  const gripControl = 1.0 - spinF;
+
+  const surfaceLatGrip = car.offTrack
+    ? 0.44 + spec.offroadGrip * 0.52
+    : car.onCurb
+      ? 0.93
+      : 1.0;
+
+  const brakeFrictionCircle = 1.0 - input.brake * 0.15;
+  const maxLatAccel = 56.0 * spec.grip * surfaceLatGrip * totalTireLoad * brakeFrictionCircle;
+
+  // ---- 3. POWER-DRIFT ENGAGEMENT, NATURAL MOMENTUM BREAKAWAY & ARC CONTROL ----
+  const minDriftSpeed = 24.0;
+  const canStartDrift = !car.offTrack || spec.offroadGrip >= 0.80;
+  const canKeepDrift = absD <= sample.halfWidth + 3.4 || spec.offroadGrip >= 0.80;
+  const counterSteerExit = car.isDrifting && !input.drift && steer * car.driftDir < -0.52;
+
+  const naturalBreakaway =
+    !car.isDrifting &&
+    spinF < 0.2 &&
+    spec.driftFactor >= 1.08 &&
+    Math.abs(slipAngle) > 0.20 &&
+    Math.abs(steer) > 0.55 &&
+    Math.sign(steer) === Math.sign(slipAngle);
+
+  const wantsDrift =
+    spinF < 0.35 &&
+    !airborne &&
+    car.vLong >= minDriftSpeed &&
+    !counterSteerExit &&
+    (car.isDrifting ? canKeepDrift : canStartDrift) &&
+    ((input.drift && Math.abs(steer) > 0.12) ||
+      (car.isDrifting && input.drift && Math.abs(steer) > 0.04) ||
+      (car.isDrifting && steer * car.driftDir > 0.14) ||
+      (input.brake > 0.35 && Math.abs(steer) > 0.58) ||
+      naturalBreakaway);
+
+  if (wantsDrift) {
+    if (!car.isDrifting) {
+      car.isDrifting = true;
+      car.driftDir = Math.sign(steer) || Math.sign(slipAngle) || 1;
+      car.driftTime = 0;
+    }
+    car.driftTime += dt;
+    const insideBias = steer * car.driftDir;
+    const targetDriftSlip = car.driftDir * (0.22 + clamp(insideBias, -0.65, 1.0) * 0.18) * spec.driftFactor;
+    car.driftAngle = approach(car.driftAngle, clamp(targetDriftSlip, -0.54, 0.54), 4.2, dt);
+  } else {
+    if (car.isDrifting) {
+      if (spinF < 0.3 && car.driftTime >= 0.42 && canKeepDrift && car.wallScraping < 0.2) {
+        car.boostTimer = clamp(0.52 + car.driftTime * 0.25, 0.55, 1.2);
+      }
+      car.isDrifting = false;
+      car.driftDir = 0;
+      car.driftTime = 0;
+    }
+    car.driftAngle = approach(car.driftAngle, clamp(slipAngle, -0.6, 0.6), 6.5, dt);
+  }
+
+  // ---- 4. PACEJKA LATERAL TIRE FORCE & REAL ROTATIONAL INERTIA YAW DYNAMICS ----
+  const peakSlip = car.isDrifting ? 0.28 * spec.driftFactor : 0.135;
+  const normSlip = slipAngle / Math.max(0.06, peakSlip);
+  const pacejka = Math.sin(1.26 * Math.atan(1.38 * normSlip));
+  const driftLatMult = car.isDrifting ? 0.88 : 1.0;
+  // As spinF rises (tires skidding broadside/backwards), directional lateral grip falls off into isotropic sliding scrub
+  let aLatTire = -maxLatAccel * driftLatMult * pacejka * (1.0 - spinF * 0.78);
+
+  if (!airborne && groundSpeedPrev < 8.5 && spinF < 0.2) {
+    const blend = clamp(groundSpeedPrev / 8.5, 0, 1);
+    const staticDamp = clamp(-car.vLat * 15.0, -maxLatAccel, maxLatAccel);
+    aLatTire = staticDamp * (1 - blend) + aLatTire * blend;
+  }
+
+  const massNorm = spec.massKg / 1100.0;
+  const inertiaResponse = 1.0 / Math.pow(massNorm, 0.42);
+  const lowSpeedScale = clamp(groundSpeedPrev / 11.0, 0, 1);
+  const dirSign = car.vLong >= -0.2 ? 1 : -1;
+
+  const frontGripShare = 0.56 + car.frontLoadBias * 0.92;
+  const frontLatCap = maxLatAccel * frontGripShare;
+  const gripLimitedYaw = (frontLatCap / Math.max(17.0, Math.abs(car.vLong))) * 1.08;
+  const kinematicYawCap = Math.min(2.35, Math.abs(car.vLong) * 0.145);
+  const maxTurnYaw = Math.min(kinematicYawCap, gripLimitedYaw);
+
+  if (airborne) {
+    car.yawVel *= 1.0 - 0.5 * dt;
+  } else if (spinF > 0.05) {
+    // EMERGENT SPINOUT PHYSICS:
+    // Rotational inertia carries the car through 90°/180°/360° naturally without artificial yaw killing!
+    // Counter-steering against yawVel still exerts partial front-tire catch torque (so skilled drivers can catch early slides!).
+    const counterAuthority = steer * Math.sign(car.yawVel) < 0 ? 1.0 : 0.35;
+    const frontCatchTorque = steer * 4.8 * counterAuthority * (1.0 - spinF * 0.55);
+    // Natural tire sliding angular drag slows the spin gradually as speed bleeds off
+    const spinAngularDamp = 1.05 + (1.0 - spinF) * 4.5 + (groundSpeedPrev < 16 ? 2.8 : 0);
+    // Once nearly straight again or slow, blend back smoothly toward normal steering target
+    const targetNormalYaw = steer * maxTurnYaw * lowSpeedScale * dirSign - slipAngle * 2.2 * lowSpeedScale;
+    const normalBlend = (1.0 - spinF) * 6.0 * inertiaResponse;
+    car.yawVel +=
+      ((targetNormalYaw - car.yawVel) * normalBlend + frontCatchTorque - car.yawVel * spinAngularDamp * spinF) * dt;
+    car.yawVel = clamp(car.yawVel, -10.5, 10.5);
+  } else {
+    let targetYawVel = 0;
+    if (car.isDrifting) {
+      const insideBias = steer * car.driftDir;
+      const physicalTurnRate = (-aLatTire / Math.max(16.0, Math.abs(car.vLong))) * (1.02 + insideBias * 0.16);
+      const baseArcYaw =
+        Math.abs(physicalTurnRate) > 0.25
+          ? physicalTurnRate
+          : car.driftDir * Math.min(1.45, gripLimitedYaw * (0.68 + insideBias * 0.25));
+      const slipGovernor = clamp((car.driftAngle - slipAngle) * 4.4, -1.4, 1.4);
+      targetYawVel = clamp(baseArcYaw + slipGovernor, -2.15, 2.15) * lowSpeedScale * dirSign;
+    } else {
+      const steerYaw = steer * maxTurnYaw * lowSpeedScale * dirSign;
+      const weathervaneStrength = Math.abs(steer) < 0.05 ? 3.2 : 1.05;
+      const rearStabilize = -slipAngle * weathervaneStrength * lowSpeedScale;
+      targetYawVel = steerYaw + rearStabilize;
+    }
+
+    // Notice: if an external collision/PIT just imparted high |yawVel| > 2.4 rad/s, tire resistance builds
+    // progressively instead of instantly deleting angular momentum on tick 1!
+    const excessSpin = clamp((Math.abs(car.yawVel - targetYawVel) - 1.6) / 3.2, 0, 1);
+    const yawResponse = (car.isDrifting ? 9.5 : 13.5) * inertiaResponse * (1.0 - excessSpin * 0.62);
+    car.yawVel += (targetYawVel - car.yawVel) * Math.min(1, dt * yawResponse);
+  }
+
+  // Prevent lateral tire force from overshooting vLat=0 in a single step during low-speed grip driving
+  if (spinF < 0.1 && Math.abs(car.vLat) > 1e-4 && Math.sign(aLatTire) === -Math.sign(car.vLat)) {
+    const maxStopAccel = Math.abs(car.vLat) / dt;
+    if (Math.abs(aLatTire) > maxStopAccel && Math.abs(car.yawVel * car.vLong) < maxStopAccel * 0.5) {
+      aLatTire = -Math.sign(car.vLat) * maxStopAccel;
+    }
+  }
+
+  // Physical tire slip/scrub intensity (0..1) for audio howl & tire smoke
+  const steerDemandRatio =
+    Math.abs(steer) > 0.15 && gripLimitedYaw < 1.35
+      ? clamp((Math.abs(steer) * 1.35 - gripLimitedYaw) * 0.75, 0, 0.85)
+      : 0;
+  const rawTireSlip = airborne
+    ? 0
+    : clamp(
+        Math.max(
+          spinF > 0.15 ? 0.65 + spinF * 0.35 : 0,
+          Math.abs(normSlip) * 0.65,
+          steerDemandRatio,
+          car.isDrifting ? 0.55 + Math.abs(slipAngle) : 0,
+        ),
+        0,
+        1,
+      );
+  car.tireSlip += (rawTireSlip - car.tireSlip) * Math.min(1, dt * 12.0);
+
+  // ---- 5. LONGITUDINAL POWERTRAIN, BRAKING & ISOTROPIC SPIN FRICTION ----
+  const surfaceCap = car.offTrack ? spec.offroadGrip : 1.0;
+  const slopeGravity = -sample.slope * 9.81 * 0.88 * Math.cos(car.psi);
+  const effectiveTopSpeed = (spec.topSpeed + draftSpeedBonus + boostSpeedBonus) * surfaceCap;
+
+  const speedRatio = clamp(Math.max(0, car.vLong) / Math.max(1, effectiveTopSpeed), 0, 1.2);
+  const torqueCurve = Math.max(0.32, 1.18 - 0.72 * speedRatio * speedRatio);
+  const draftAccelBonus = car.draftAmount * 5.2;
+
+  let accelForce = 0;
+  if (!airborne && input.throttle > 0.01) {
+    const driveTraction = (car.isDrifting ? 0.90 + (spec.offroadGrip - 0.5) * 0.18 : 1.0) * (1.0 - spinF * 0.75);
+    accelForce += input.throttle * (spec.accel * torqueCurve * driveTraction + draftAccelBonus + boostAccelBonus);
+  }
+
+  car.braking = input.brake > 0.08 && car.vLong > 2 && spinF < 0.4;
+  if (!airborne && input.brake > 0.01) {
+    if (car.vLong > 1.0) {
+      const driftBrakeScale = car.isDrifting ? 0.42 : 1.0;
+      accelForce -= input.brake * spec.brakePower * driftBrakeScale * gripControl;
+    } else if (groundSpeedPrev < 5.0 && Math.abs(car.psi) < 1.25) {
+      accelForce -= input.brake * 13.0;
+    }
+  }
+
+  const aeroDrag = 0.00125 * car.vLong * Math.abs(car.vLong);
+  const rollingDrag = car.vLong > 0.1 ? 1.4 : car.vLong < -0.1 ? -1.4 : 0;
+  const coastDrag = input.throttle < 0.05 && car.vLong > 1.0 && spinF < 0.3 ? 5.0 : 0;
+  const offroadDrag = car.offTrack && groundSpeedPrev > 14 ? (1.0 - spec.offroadGrip) * 24.0 * Math.sign(car.vLong || 1) : 0;
+  const slipMag = Math.abs(slipAngle);
+  const overcookScrub = !car.isDrifting && spinF < 0.2 && Math.abs(normSlip) > 0.9 ? (Math.abs(normSlip) - 0.9) * 3.8 : 0;
+  const tireScrubDrag =
+    (Math.abs(aLatTire) * Math.sin(slipMag) * (car.isDrifting ? 0.11 : 0.17) + overcookScrub) *
+    (car.vLong >= 0 ? 1 : -1);
+
+  // Isotropic 4-wheel sliding friction when spinning out (opposes total 2D velocity cleanly in all 360°!)
+  let isoSlideLong = 0;
+  let isoSlideLat = 0;
+  if (!airborne && spinF > 0.05 && groundSpeedPrev > 0.5) {
+    const slideDecel = (15.5 + input.brake * 12.0) * spinF * surfaceLatGrip;
+    isoSlideLong = -(car.vLong / groundSpeedPrev) * slideDecel;
+    isoSlideLat = -(car.vLat / groundSpeedPrev) * slideDecel;
+  }
+
+  const rawLongAccel =
+    accelForce + slopeGravity - aeroDrag - rollingDrag - coastDrag - offroadDrag - tireScrubDrag + isoSlideLong;
+
+  // ---- 6. EXACT ENERGY-CONSERVING 2D ROTATING-FRAME VELOCITY UPDATE ----
+  const dTheta = car.yawVel * dt;
+  const cosT = Math.cos(dTheta);
+  const sinT = Math.sin(dTheta);
+  let nextVLong = car.vLong * cosT - car.vLat * sinT + rawLongAccel * dt;
+  let nextVLat = car.vLong * sinT + car.vLat * cosT + (aLatTire + isoSlideLat) * dt;
+
+  // Smooth top-speed governor when pointing forward
+  if (spinF < 0.2 && nextVLong > effectiveTopSpeed) {
+    nextVLong = approach(nextVLong, effectiveTopSpeed, car.offTrack ? 26 : 16, dt);
+  }
+  const nextSpeedMag = Math.hypot(nextVLong, nextVLat);
+  const maxAllowedSpeed = spec.topSpeed * 1.22;
+  if (nextSpeedMag > maxAllowedSpeed) {
+    const scale = maxAllowedSpeed / nextSpeedMag;
+    nextVLong *= scale;
+    nextVLat *= scale;
+  }
+  if (spinF < 0.1 && nextVLong < -12) {
+    nextVLong = -12;
+  }
+
+  // Note: NO artificial 38° vLat clamp during real spins — only keep low-speed reverse clean
+  if (Math.hypot(nextVLong, nextVLat) < 0.08 && input.throttle < 0.02 && input.brake < 0.02) {
+    nextVLong = 0;
+    nextVLat = 0;
+  }
+
+  car.vLong = nextVLong;
+  car.vLat = nextVLat;
+  const groundSpeed = Math.hypot(car.vLong, car.vLat);
+  car.speed = car.vLong >= -0.05 || spinF > 0.2 ? groundSpeed : -groundSpeed;
+  car.slipAngle = groundSpeed > 3.5 ? Math.atan2(car.vLat, car.vLong) : 0;
+  car.throttleVisual = approach(car.throttleVisual, input.throttle * (1.0 - spinF * 0.6), 10.0, dt);
+
+  // ---- 7. ADVANCE UNCLAMPED 360° HEADING `psi` & SPLINE COORDINATES (s, d) ----
+  const cosP = Math.cos(car.psi);
+  const sinP = Math.sin(car.psi);
+  const vAlongTrack = car.vLong * cosP + car.vLat * sinP;
+  const vAcrossTrack = -car.vLong * sinP + car.vLat * cosP;
+  const curvatureDenom = Math.max(0.4, 1.0 + sample.curvature * car.d);
+  const dsDt = vAlongTrack / curvatureDenom;
+
+  // True world-space heading integration wrapped cleanly in [-PI, PI] (zero artificial ±70° clamp!)
+  car.psi = wrapAngle(car.psi + (car.yawVel - sample.curvature * dsDt) * dt);
+
+  // Tiny straight-line deadzone trim ONLY on dead-straight tarmac with nearly zero slip & zero spin
+  if (
+    spinF < 0.05 &&
+    Math.abs(steer) < 0.04 &&
+    !car.isDrifting &&
+    Math.abs(sample.curvature) < 0.0006 &&
+    Math.abs(car.psi) < 0.035 &&
+    Math.abs(car.vLat) < 0.6 &&
+    Math.abs(car.yawVel) < 0.15
+  ) {
+    car.psi = approach(car.psi, 0, 0.3, dt);
+  }
+
+  const prevS = car.s;
+  car.s = spline.wrapS(car.s + dsDt * dt);
+  car.d += vAcrossTrack * dt;
+
+  // ---- 8. REAL MOMENTUM-DEFLECTING BARRIER COLLISION (WORKS AT ALL 360° ANGLES!) ----
+  car.wallScraping = Math.max(0, car.wallScraping - dt * 4.0);
+  car.collisionImpulse = Math.max(0, car.collisionImpulse - dt * 6.0);
+  if (Math.abs(car.d) > wallLimit) {
+    const wallSide = Math.sign(car.d); // +1 right wall, -1 left wall
+    car.d = wallSide * wallLimit;
+
+    const impactSpeed = vAcrossTrack * wallSide;
+    const noseIntoWall = -Math.sin(car.psi) * wallSide > 0.35;
+    if (impactSpeed > 0.4) {
+      const impactRatio = clamp(impactSpeed / Math.max(15, groundSpeed), 0.04, 0.72);
+      const keepFactor = 1.0 - clamp(0.08 + impactRatio * 0.36, 0.08, 0.42);
+      const newVAlong = vAlongTrack * keepFactor;
+      const newVAcross = -wallSide * Math.min(4.2, impactSpeed * 0.22); // crisp elastic wall bounce
+
+      if (spinF > 0.25 || (Math.abs(car.psi) > 1.2 && groundSpeed > 18)) {
+        // Spinning car bounces off barrier naturally in world velocity while wall friction nudges spin!
+        const cP = Math.cos(car.psi);
+        const sP = Math.sin(car.psi);
+        car.vLong = newVAlong * cP - newVAcross * sP;
+        car.vLat = newVAlong * sP + newVAcross * cP;
+        car.yawVel = clamp(car.yawVel * 0.65 - wallSide * impactRatio * 2.2, -9.5, 9.5);
+      } else {
+        // Normal angled wall scrape glides smoothly along barrier without ever nose-wedging
+        car.psi *= 0.28;
+        car.yawVel *= 0.35;
+        const cP = Math.cos(car.psi);
+        const sP = Math.sin(car.psi);
+        car.vLong = newVAlong * cP - newVAcross * sP;
+        car.vLat = newVAlong * sP + newVAcross * cP;
+      }
+      car.speed = Math.hypot(car.vLong, car.vLat);
+      car.wallScraping = 1.0;
+      car.collisionImpulse = Math.max(car.collisionImpulse, clamp(impactRatio * 2.2, 0.22, 1.0));
+      if (car.isDrifting) car.driftTime = 0;
+    } else {
+      // Prevent low-speed nose-first wedging into a barrier (bumper slides smoothly parallel to wall!)
+      if (noseIntoWall && groundSpeed < 16) {
+        car.psi = approach(car.psi, 0, 2.8, dt);
+      }
+      car.wallScraping = Math.max(car.wallScraping, 0.45);
+      car.vLong *= 1.0 - 0.35 * dt;
+      car.vLat *= 0.88;
+      car.speed = Math.hypot(car.vLong, car.vLat);
+    }
+  }
+
+  // ---- 9. CREST JUMP PHYSICS & LANDING SQUAT ----
+  const nextSample = spline.sampleAtS(car.s);
+  const slopeDrop = (sample.slope - nextSample.slope) * Math.max(0, vAlongTrack) * 0.68;
+  if (car.yOffset <= 0.001 && slopeDrop > 3.1 && vAlongTrack > 54) {
+    car.vy = Math.min(4.4, (slopeDrop - 2.7) * 0.58);
+  }
+  if (car.yOffset > 0 || car.vy > 0) {
+    car.vy -= 22.0 * dt;
+    car.yOffset += car.vy * dt;
+    if (car.yOffset <= 0) {
+      const landImpact = clamp(-car.vy * 0.06, 0, 0.25);
+      car.bodyPitchVel += landImpact * 2.4;
+      car.normalLoad = Math.min(1.45, 1.0 + landImpact * 1.8);
+      car.yOffset = 0;
+      car.vy = 0;
+    }
+  }
+
+  // ---- 10. REAL G-FORCE TELEMETRY & SPRING-DAMPED SUSPENSION ROLL / PITCH ----
+  const rawLatG = clamp(-aLatTire / 9.81, -11.0, 11.0);
+  const rawLongG = clamp(rawLongAccel / 9.81, -5.5, 4.0);
+  car.latG += (rawLatG - car.latG) * Math.min(1, dt * 11.5);
+  car.longG += (rawLongG - car.longG) * Math.min(1, dt * 10.5);
+
+  const springOmega = 11.5 * Math.sqrt(spec.suspensionStiffness);
+  const springDamp = 2.0 * 0.68 * springOmega;
+
+  const targetRoll = clamp((-car.latG * 0.022) / spec.suspensionStiffness, -0.15, 0.15);
+  const rollAcc = (targetRoll - car.bodyRoll) * springOmega * springOmega - car.bodyRollVel * springDamp;
+  car.bodyRollVel += rollAcc * dt;
+  car.bodyRoll = clamp(car.bodyRoll + car.bodyRollVel * dt, -0.17, 0.17);
+
+  const targetPitch = clamp((-car.longG * 0.017) / spec.suspensionStiffness, -0.055, 0.075);
+  const pitchAcc = (targetPitch - car.bodyPitch) * springOmega * springOmega - car.bodyPitchVel * springDamp;
+  car.bodyPitchVel += pitchAcc * dt;
+  car.bodyPitch = clamp(car.bodyPitch + car.bodyPitchVel * dt, -0.07, 0.09);
+
+  // Powertrain gears, RPM & wheel visuals
+  updatePowertrain(car, input, dt, manualTransmission);
+  car.steerVisual = approach(car.steerVisual, steer, 11.0, dt);
+  car.wheelSpin += (car.vLong / 0.36) * dt;
+
+  // Lap & checkpoint progression
+  updateLapProgress(car, prevS, spline.totalLength, raceTimeSec, totalLaps);
+
+  // Sync world-space transform (car nose = true physical `psi`; travelForward = true velocity trajectory)
+  const travelPsi =
+    spinF > 0.05
+      ? wrapAngle(car.psi - car.slipAngle * (0.82 + 0.18 * spinF))
+      : car.psi - car.slipAngle * 0.82;
+  const visualPose = spline.toWorldPose(car.s, car.d, car.yOffset, car.psi);
+  const travelPose = spline.toWorldPose(car.s, car.d, car.yOffset, travelPsi);
+  car.worldPos = visualPose.pos;
+  car.worldForward = visualPose.forward;
+  car.travelForward = travelPose.forward;
+  car.worldRight = visualPose.right;
+  car.worldUp = visualPose.up;
+}
+
+function updatePowertrain(
+  car: CarState,
+  input: DriverInput,
+  dt: number,
+  manualTransmission: boolean,
+): void {
+  const gears = car.spec.gears;
+  const maxSpeed = car.spec.topSpeed;
+  const maxRpm = car.spec.maxRpm;
+  const idleRpm = 2100;
+  const fwdSpeed = Math.max(0, car.vLong);
+
+  const gearMaxSpeed = (g: number): number => {
+    const t = g / gears;
+    return maxSpeed * Math.pow(t, 0.86);
+  };
+
+  if (manualTransmission) {
+    if (input.shiftUp && car.gear < gears) car.gear++;
+    if (input.shiftDown && car.gear > 1) car.gear--;
+  } else {
+    if (car.gear < gears && fwdSpeed > gearMaxSpeed(car.gear) * 0.96) {
+      car.gear++;
+    } else if (car.gear > 1 && fwdSpeed < gearMaxSpeed(car.gear - 1) * 0.80) {
+      car.gear--;
+    }
+  }
+
+  const gTop = gearMaxSpeed(car.gear);
+  const gFloor = car.gear === 1 ? 0 : gearMaxSpeed(car.gear - 1) * 0.62;
+  const inGearRatio = clamp((fwdSpeed - gFloor) / Math.max(4, gTop - gFloor), 0, 1.03);
+  const minInGearRpm = car.gear === 1 ? idleRpm : idleRpm + (maxRpm - idleRpm) * 0.42;
+  const targetRpm =
+    minInGearRpm +
+    inGearRatio * (maxRpm - minInGearRpm) +
+    (car.isDrifting ? 520 : 0) +
+    (fwdSpeed < 2 && input.throttle > 0.1 ? input.throttle * 3800 : 0);
+
+  car.rpm = approach(car.rpm, clamp(targetRpm, idleRpm, maxRpm * 1.03), 32000, dt);
+}
+
+function updateLapProgress(
+  car: CarState,
+  prevS: number,
+  trackLength: number,
+  raceTimeSec: number,
+  totalLaps: number,
+): void {
+  const normPrev = prevS / trackLength;
+  const normCurr = car.s / trackLength;
+
+  // Only flag wrong-way when actually driving backwards (not mid-360° spinout!)
+  car.wrongWay =
+    (Math.abs(car.psi) > 1.45 && car.spinFactor < 0.25 && Math.abs(car.yawVel) < 1.2) ||
+    (car.vLong < -3.0 && car.spinFactor < 0.25);
+
+  const cp1 = 0.25;
+  const cp2 = 0.5;
+  const cp3 = 0.75;
+  if (normPrev < cp1 && normCurr >= cp1 && normCurr < 0.45) {
+    car.checkpointMask |= 1;
+    car.sectorTimesMs[0] = Math.round((raceTimeSec - car.lapStartTime) * 1000);
+  }
+  if (normPrev < cp2 && normCurr >= cp2 && normCurr < 0.7) {
+    car.checkpointMask |= 2;
+    car.sectorTimesMs[1] = Math.round((raceTimeSec - car.lapStartTime) * 1000);
+  }
+  if (normPrev < cp3 && normCurr >= cp3 && normCurr < 0.95) {
+    car.checkpointMask |= 4;
+    car.sectorTimesMs[2] = Math.round((raceTimeSec - car.lapStartTime) * 1000);
+  }
+
+  const crossedForward = normPrev > 0.85 && normCurr < 0.15;
+  if (crossedForward) {
+    if (car.lap === 0) {
+      car.lap = 1;
+      car.lapStartTime = raceTimeSec;
+      car.checkpointMask = 0;
+    } else if (car.checkpointMask === 7) {
+      const lapMs = Math.round((raceTimeSec - car.lapStartTime) * 1000);
+      car.lastLapMs = lapMs;
+      if (car.bestLapMs === null || lapMs < car.bestLapMs) {
+        car.bestLapMs = lapMs;
+      }
+      car.lapStartTime = raceTimeSec;
+      car.checkpointMask = 0;
+
+      if (!car.finished && car.lap >= totalLaps) {
+        car.finished = true;
+        car.finishTimeMs = Math.round(raceTimeSec * 1000);
+      } else {
+        car.lap++;
+      }
+    }
+  }
+
+  car.currentLapMs = car.lap >= 1 ? Math.max(0, Math.round((raceTimeSec - car.lapStartTime) * 1000)) : 0;
+
+  const effectiveLap = car.lap === 0 ? (normCurr > 0.5 ? normCurr - 1 : normCurr) : car.lap - 1 + normCurr;
+  car.totalProgress =
+    car.finished && car.finishTimeMs !== null
+      ? (totalLaps + 10) * trackLength - car.finishTimeMs * 0.001
+      : effectiveLap * trackLength;
+}
+
+/**
+ * Resolve continuous rigid-body pairwise collisions with REAL lever-arm torque (tau = r x F / Iz)
+ * and slipstream drafting.
+ * - Light taps on a rear quarter give a realistic 10-15° wiggle that the rival catches.
+ * - Sustained firm pressure pushing through a rival's rear quarter continuously applies torque
+ *   until their rear tires break past peak slip (~40°), causing an authentic physics-driven spinout!
+ */
+export function resolveCarInteractions(cars: CarState[], spline: TrackSpline, dt: number): void {
+  const carLength = 4.45;
+  const carWidth = 2.1;
+  const n = cars.length;
+
+  for (let i = 0; i < n; i++) {
+    const car = cars[i];
+    let bestDraft = 0;
+
+    for (let j = 0; j < n; j++) {
+      if (i === j) continue;
+      const other = cars[j];
+      const ds = spline.deltaS(car.s, other.s);
+      if (ds > 3.5 && ds < 32.0 && car.vLong > 32 && car.spinFactor < 0.2) {
+        const dd = Math.abs(car.d - other.d);
+        if (dd < 2.2) {
+          const distFactor = 1.0 - Math.abs(ds - 14.0) / 18.0;
+          const latFactor = 1.0 - dd / 2.2;
+          bestDraft = Math.max(bestDraft, clamp(distFactor * latFactor * 1.25, 0, 1));
+        }
+      }
+    }
+
+    const rate = bestDraft > car.draftAmount ? 1.8 : 2.6;
+    car.draftAmount = approach(car.draftAmount, bestDraft, rate, dt);
+  }
+
+  const getTrackVel = (c: CarState): { va: number; vr: number } => {
+    const cp = Math.cos(c.psi);
+    const sp = Math.sin(c.psi);
+    return {
+      va: c.vLong * cp + c.vLat * sp,
+      vr: -c.vLong * sp + c.vLat * cp,
+    };
+  };
+
+  const applyTrackVelDelta = (c: CarState, dVa: number, dVr: number): void => {
+    const cp = Math.cos(c.psi);
+    const sp = Math.sin(c.psi);
+    c.vLong += dVa * cp - dVr * sp;
+    c.vLat += dVa * sp + dVr * cp;
+    c.speed = Math.hypot(c.vLong, c.vLat);
+  };
+
+  // Mass-weighted rigid-body contact with real moment-arm torque (zero canned spin triggers!)
+  for (let i = 0; i < n; i++) {
+    const a = cars[i];
+    for (let j = i + 1; j < n; j++) {
+      const b = cars[j];
+      const ds = spline.deltaS(a.s, b.s); // >0 means b is ahead of a
+      if (Math.abs(ds) >= carLength) continue;
+      const dd = b.d - a.d; // >0 means b is to the right of a
+      if (Math.abs(dd) >= carWidth) continue;
+
+      const invA = 1 / a.spec.massKg;
+      const invB = 1 / b.spec.massKg;
+      const invSum = invA + invB;
+      const shareA = invA / invSum;
+      const shareB = invB / invSum;
+
+      const overlapS = carLength - Math.abs(ds);
+      const overlapD = carWidth - Math.abs(dd);
+      const velA = getTrackVel(a);
+      const velB = getTrackVel(b);
+
+      if (overlapD < overlapS) {
+        // Side / quarter-panel contact
+        const pushDir = dd >= 0 ? 1 : -1; // points from A -> B (+1 right, -1 left)
+
+        // Elastic positional separation: soft enough that fenders press together during a committed PIT push
+        const sep = Math.min(0.24, overlapD * 0.48);
+        a.d -= pushDir * sep * shareA * 2.0;
+        b.d += pushDir * sep * shareB * 2.0;
+
+        // Real continuous rigid-body contact impulse:
+        // - closingLat term absorbs relative impact velocity once
+        // - penetrationForce (N * dt) scales properly with dt so sustained fender pressure builds torque progressively!
+        const closingLat = Math.max(0, (velA.vr - velB.vr) * pushDir);
+        const impactImpulse = closingLat * 0.22;
+        const sustainedPushImpulse = Math.min(0.65, overlapD) * 26.0 * dt;
+        const contactImpulse = clamp(impactImpulse + sustainedPushImpulse, 0.01, 2.8);
+
+        applyTrackVelDelta(a, 0, -pushDir * contactImpulse * shareA * 1.45);
+        applyTrackVelDelta(b, 0, +pushDir * contactImpulse * shareB * 1.45);
+
+        // REAL LEVER-ARM ROTATIONAL TORQUE: d(omega) = (r x F / Iz) * dt
+        // Lever arm is 0 on door-to-door rubs (|ds| < 0.85m), rising smoothly to 1.0 on the rear quarter panel!
+        const absDs = Math.abs(ds);
+        const lever = clamp((absDs - 0.85) / 2.25, 0, 1.0);
+        if (lever > 0.05) {
+          const signDs = ds >= 0 ? 1 : -1;
+          const bIsVictim = ds > 0;
+          const victim = bIsVictim ? b : a;
+          const attacker = bIsVictim ? a : b;
+          const victimShare = (bIsVictim ? shareB : shareA) * 2.0;
+          const attackerShare = (bIsVictim ? shareA : shareB) * 2.0;
+
+          // Only apply sustained PIT torque when attacker is genuinely pushing into victim's rear quarter
+          // (either closing speed or steering/pressing through the rear bumper)
+          const torqueImpulse =
+            lever * (closingLat * 0.14 + Math.min(0.7, overlapD) * 24.0 * dt);
+
+          // Victim's rear tires fight torque until slip breaks past ~38° (spinFactor rises!);
+          // attacker's front tires feel a smaller counter-resistance nudge.
+          const victimYawDelta = pushDir * signDs * torqueImpulse * 1.15 * victimShare;
+          const attackerYawDelta = pushDir * signDs * torqueImpulse * 0.22 * attackerShare;
+
+          victim.yawVel = clamp(victim.yawVel + victimYawDelta, -9.5, 9.5);
+          attacker.yawVel = clamp(attacker.yawVel + attackerYawDelta, -9.5, 9.5);
+        }
+
+        const hitMag = clamp(0.14 + closingLat * 0.07 + overlapD * 0.18, 0.14, 0.88);
+        a.collisionImpulse = Math.max(a.collisionImpulse, hitMag);
+        b.collisionImpulse = Math.max(b.collisionImpulse, hitMag);
+      } else {
+        // Rear-end / glancing rear-corner bump
+        const pushDir = ds >= 0 ? 1 : -1;
+        const sep = Math.min(0.45, overlapS * 0.65);
+        a.s = spline.wrapS(a.s - pushDir * sep * shareA * 2.0);
+        b.s = spline.wrapS(b.s + pushDir * sep * shareB * 2.0);
+
+        const relLong = (velA.va - velB.va) * pushDir;
+        if (relLong > 0) {
+          const impulse = relLong * 0.78;
+          applyTrackVelDelta(a, -pushDir * impulse * shareA * 1.15, 0);
+          applyTrackVelDelta(b, +pushDir * impulse * shareB * 0.92, 0);
+
+          // Glancing offset rear-corner tap (|dd| > 0.65m) imparts realistic off-center yaw nudge on the leading car!
+          if (Math.abs(dd) > 0.65 && relLong > 3.5) {
+            const latOffset = clamp((Math.abs(dd) - 0.55) / 1.35, 0, 1);
+            const sideSign = dd >= 0 ? 1 : -1;
+            const cornerTorque = latOffset * clamp(relLong * 0.14, 0, 2.2);
+            if (ds > 0) {
+              // A hit B's left-rear corner (dd > 0) -> pushes B's left-rear forward -> turns B's nose RIGHT (-1)!
+              b.yawVel = clamp(b.yawVel - sideSign * cornerTorque * shareB * 2.0, -10.5, 10.5);
+            } else {
+              a.yawVel = clamp(a.yawVel + sideSign * cornerTorque * shareA * 2.0, -10.5, 10.5);
+            }
+          }
+        }
+        const hitMag = clamp(0.24 + Math.max(0, relLong) * 0.05, 0.24, 0.95);
+        a.collisionImpulse = Math.max(a.collisionImpulse, hitMag);
+        b.collisionImpulse = Math.max(b.collisionImpulse, hitMag);
+      }
+    }
+  }
+}

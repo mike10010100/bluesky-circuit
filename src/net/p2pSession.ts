@@ -1,0 +1,1156 @@
+import type { Difficulty } from '../sim/types';
+import {
+  ATPROTO_LOBBY_NSID,
+  ATPROTO_SIGNAL_NSID,
+  AtprotoAuthManager,
+  DEFAULT_JETSTREAM_URL,
+  fetchAtUriRecord,
+  type AtprotoEndpoints,
+} from '../storage/atprotoAuth';
+import {
+  buildAtUriRaceInviteUrl,
+  buildCodeRaceInviteUrl,
+  decodeManualSignalCode,
+  decodeTelemetryPacket,
+  encodeManualSignalCode,
+  encodeTelemetryPacket,
+  type ManualSignalEnvelope,
+  type P2PControlMessage,
+  type P2PLobbyConfig,
+  type P2PPeerSummary,
+  type P2PRaceStartPayload,
+  type TelemetryPacket,
+} from './protocol';
+
+export type P2PRole = 'idle' | 'host' | 'guest';
+
+export interface P2PSessionSnapshot {
+  role: P2PRole;
+  roomId: string;
+  config: P2PLobbyConfig;
+  localSlot: number;
+  peers: P2PPeerSummary[];
+  lobbyUri: string | null;
+  inviteUrl: string | null;
+  manualOfferCode: string | null;
+  manualAnswerCode: string | null;
+  signalingState: string;
+  iceWarning: string | null;
+  connectedPeerCount: number;
+  averageRttMs: number;
+}
+
+export interface P2PSessionCallbacks {
+  onStateChange: (snapshot: P2PSessionSnapshot) => void;
+  onRaceStart: (payload: P2PRaceStartPayload, localSlot: number) => void;
+  onTelemetry: (packet: TelemetryPacket) => void;
+  onFinishReport: (slot: number, finishTimeMs: number, bestLapMs: number | null) => void;
+  onPeerDisconnected: (peer: P2PPeerSummary) => void;
+  onReturnLobby: () => void;
+}
+
+interface PeerLink {
+  peerId: string;
+  slot: number;
+  did?: string;
+  handle: string;
+  carId: string;
+  ready: boolean;
+  isHost: boolean;
+  pc: RTCPeerConnection;
+  controlDc: RTCDataChannel | null;
+  telemetryDc: RTCDataChannel | null;
+  connected: boolean;
+  rttMs: number;
+  pendingSignalRkey?: string;
+}
+
+const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+];
+
+function makeRoomId(): string {
+  return `BSC-${Math.random().toString(36).slice(2, 6).toUpperCase()}${Math.random().toString(36).slice(2, 4).toUpperCase()}`;
+}
+
+function makePeerId(): string {
+  return `peer-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * Wait until WebRTC ICE gathering completes (trickle-free full SDP) with a bounded deadline
+ * so offline / strict-NAT environments never stall indefinitely.
+ */
+async function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 2800): Promise<void> {
+  if (pc.iceGatheringState === 'complete') return;
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      pc.removeEventListener('icegatheringstatechange', onChange);
+      resolve();
+    };
+    const onChange = () => {
+      if (pc.iceGatheringState === 'complete') finish();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    pc.addEventListener('icegatheringstatechange', onChange);
+  });
+}
+
+/**
+ * 100% Pure Client-Side Live P2P WebRTC Multiplayer Session (ZERO custom game server!):
+ * - Signaling Path A (ATProto Sovereign PDS + Jetstream): Host advertises ephemeral `lobby` record + `#race=at://...`
+ *   link; Guests write ephemeral `signal` SDP offer -> Host replies via Jetstream in ~150ms -> direct WebRTC DataChannel!
+ * - Signaling Path B (Direct Invite Codes `BSCR1:`/`BSCA1:`): Zero Bluesky account required! Works over any chat/DM
+ *   or between two local tabs.
+ * - Star mesh supporting 2–8 simultaneous human drivers with 20 Hz unreliable binary telemetry (`ArrayBuffer`)
+ *   + reliable control channel (RTT clock sync, locked grid countdown, finish sync).
+ */
+export class P2PRaceSession {
+  private readonly auth: AtprotoAuthManager;
+  private readonly endpoints: AtprotoEndpoints;
+  private readonly iceServers: RTCIceServer[];
+  private readonly callbacks: P2PSessionCallbacks;
+
+  private role: P2PRole = 'idle';
+  private localPeerId = makePeerId();
+  private localSlot = 0;
+  private localHandle = 'YOU';
+  private localDid: string | undefined;
+  private localCarId = 'vectra-f94';
+  private localReady = true;
+
+  private config: P2PLobbyConfig = {
+    roomId: '',
+    trackId: 'riviera-sunway',
+    laps: 3,
+    aiCount: 10,
+    difficulty: 'pro',
+    maxPlayers: 8,
+  };
+
+  private lobbyUri: string | null = null;
+  private lobbyRkey: string | null = null;
+  private inviteUrl: string | null = null;
+  private manualOfferCode: string | null = null;
+  private manualAnswerCode: string | null = null;
+  private signalingState = 'Ready to host or join a live P2P race';
+  private iceWarning: string | null = null;
+
+  private links = new Map<string, PeerLink>(); // keyed by peerId
+  private pendingManualLink: PeerLink | null = null;
+  private guestRemotePeers: P2PPeerSummary[] = [];
+  private signalWs: WebSocket | null = null;
+  private ownedSignalRkeys: string[] = [];
+  private processedSignalUris = new Set<string>();
+  private pingTimer: number | null = null;
+  private nextSlotCounter = 1;
+  private telemetrySeq = 0;
+
+  constructor(
+    auth: AtprotoAuthManager,
+    callbacks: P2PSessionCallbacks,
+    opts?: { endpoints?: AtprotoEndpoints; iceServers?: RTCIceServer[] },
+  ) {
+    this.auth = auth;
+    this.callbacks = callbacks;
+    this.endpoints = opts?.endpoints ?? {};
+    this.iceServers = opts?.iceServers ?? DEFAULT_ICE_SERVERS;
+  }
+
+  getRole(): P2PRole {
+    return this.role;
+  }
+
+  getLocalSlot(): number {
+    return this.localSlot;
+  }
+
+  isActive(): boolean {
+    return this.role !== 'idle';
+  }
+
+  getSnapshot(): P2PSessionSnapshot {
+    const peers = this.buildPeerList();
+    const remoteConnected = peers.filter((p) => p.slot !== this.localSlot && p.connected);
+    const myEntry = peers.find((p) => p.slot === this.localSlot);
+    const avgRtt =
+      this.role === 'guest' && myEntry && myEntry.rttMs > 0
+        ? myEntry.rttMs
+        : remoteConnected.length > 0
+          ? Math.round(remoteConnected.reduce((acc, p) => acc + p.rttMs, 0) / remoteConnected.length)
+          : 0;
+    return {
+      role: this.role,
+      roomId: this.config.roomId,
+      config: { ...this.config },
+      localSlot: this.localSlot,
+      peers,
+      lobbyUri: this.lobbyUri,
+      inviteUrl: this.inviteUrl,
+      manualOfferCode: this.manualOfferCode,
+      manualAnswerCode: this.manualAnswerCode,
+      signalingState: this.signalingState,
+      iceWarning: this.iceWarning,
+      connectedPeerCount: remoteConnected.length,
+      averageRttMs: avgRtt,
+    };
+  }
+
+  private emitState(): void {
+    this.callbacks.onStateChange(this.getSnapshot());
+  }
+
+  private refreshIdentity(handleFallback: string, carId: string): void {
+    const sess = this.auth.getSession();
+    this.localHandle = sess?.handle ?? (handleFallback || 'YOU');
+    this.localDid = sess?.did;
+    this.localCarId = carId;
+  }
+
+  private buildPeerList(): P2PPeerSummary[] {
+    if (this.role === 'guest' && this.guestRemotePeers.length > 0) {
+      return this.guestRemotePeers.map((p) => ({ ...p }));
+    }
+    const list: P2PPeerSummary[] = [
+      {
+        peerId: this.localPeerId,
+        slot: this.localSlot,
+        handle: this.localHandle,
+        did: this.localDid,
+        carId: this.localCarId,
+        ready: this.localReady,
+        rttMs: 0,
+        isHost: this.role === 'host',
+        connected: true,
+      },
+    ];
+    for (const link of this.links.values()) {
+      list.push({
+        peerId: link.peerId,
+        slot: link.slot,
+        handle: link.handle,
+        did: link.did,
+        carId: link.carId,
+        ready: link.ready,
+        rttMs: link.rttMs,
+        isHost: link.isHost,
+        connected: link.connected,
+      });
+    }
+    list.sort((a, b) => a.slot - b.slot);
+    return list;
+  }
+
+  // ==================== HOSTING ====================
+
+  /**
+   * Host a live P2P race using zero-server ATProto PDS + Jetstream signaling!
+   * Creates an ephemeral `com.mike10010100.blueskycircuit.lobby` record on the Host's PDS
+   * and opens a Jetstream WebSocket listening for guests' SDP join offers.
+   */
+  async hostAtprotoLobby(params: {
+    trackId: string;
+    laps: number;
+    aiCount: number;
+    difficulty: Difficulty;
+    carId: string;
+    handleFallback: string;
+  }): Promise<P2PSessionSnapshot> {
+    await this.leave();
+    this.refreshIdentity(params.handleFallback, params.carId);
+    const session = this.auth.getSession();
+    if (!session) {
+      throw new Error('Sign in with Bluesky to host a zero-server ATProto Live Link (or use Direct Invite Code below)');
+    }
+
+    this.role = 'host';
+    this.localSlot = 0;
+    this.localReady = true;
+    this.nextSlotCounter = 1;
+    this.config = {
+      roomId: makeRoomId(),
+      trackId: params.trackId,
+      laps: params.laps,
+      aiCount: params.aiCount,
+      difficulty: params.difficulty,
+      maxPlayers: 8,
+    };
+    this.signalingState = 'Publishing live lobby to your Bluesky PDS...';
+    this.emitState();
+
+    const nowIso = new Date().toISOString();
+    const expiresIso = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+    const created = await this.auth.createCustomRecord(ATPROTO_LOBBY_NSID, {
+      roomId: this.config.roomId,
+      hostHandle: session.handle,
+      trackId: this.config.trackId,
+      hostCarId: this.localCarId,
+      laps: this.config.laps,
+      aiCount: this.config.aiCount,
+      difficulty: this.config.difficulty,
+      maxPlayers: this.config.maxPlayers,
+      createdAt: nowIso,
+      expiresAt: expiresIso,
+    });
+
+    this.lobbyUri = created.uri;
+    this.lobbyRkey = created.rkey;
+    this.inviteUrl = buildAtUriRaceInviteUrl(created.uri);
+    this.signalingState = 'Live on ATProto Jetstream! Share invite link — guests connect automatically.';
+    this.openSignalingJetstream();
+    this.startPingLoop();
+    this.emitState();
+    return this.getSnapshot();
+  }
+
+  /**
+   * Host a live P2P race (or generate an additional guest slot) using a compact `BSCR1:...` Direct Invite Code.
+   * Requires ZERO server and ZERO Bluesky login!
+   */
+  async createManualInviteCode(params: {
+    trackId: string;
+    laps: number;
+    aiCount: number;
+    difficulty: Difficulty;
+    carId: string;
+    handleFallback: string;
+  }): Promise<string> {
+    if (this.role !== 'host') {
+      await this.leave();
+      this.refreshIdentity(params.handleFallback, params.carId);
+      this.role = 'host';
+      this.localSlot = 0;
+      this.localReady = true;
+      this.nextSlotCounter = 1;
+      this.config = {
+        roomId: makeRoomId(),
+        trackId: params.trackId,
+        laps: params.laps,
+        aiCount: params.aiCount,
+        difficulty: params.difficulty,
+        maxPlayers: 8,
+      };
+      this.startPingLoop();
+    }
+
+    // Close any unaccepted prior manual invite offer
+    if (this.pendingManualLink && !this.pendingManualLink.connected) {
+      try {
+        this.pendingManualLink.pc.close();
+      } catch {
+        // ignore
+      }
+      this.pendingManualLink = null;
+    }
+
+    this.signalingState = 'Gathering WebRTC ICE candidates for direct invite code...';
+    this.emitState();
+
+    const slot = this.nextSlotCounter++;
+    const peerId = makePeerId();
+    const pc = this.createPeerConnection(peerId);
+    const controlDc = pc.createDataChannel('control', { ordered: true });
+    const telemetryDc = pc.createDataChannel('telemetry', { ordered: false, maxRetransmits: 0 });
+
+    const link: PeerLink = {
+      peerId,
+      slot,
+      handle: `GUEST ${slot}`,
+      carId: 'corsa-stratos',
+      ready: false,
+      isHost: false,
+      pc,
+      controlDc,
+      telemetryDc,
+      connected: false,
+      rttMs: 0,
+    };
+    this.wireDataChannels(link, controlDc, telemetryDc);
+    this.pendingManualLink = link;
+
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await waitForIceGathering(pc);
+
+    const sdp = pc.localDescription?.sdp ?? offer.sdp ?? '';
+    const code = await encodeManualSignalCode({
+      v: 1,
+      kind: 'offer',
+      roomId: this.config.roomId,
+      handle: this.localHandle,
+      did: this.localDid,
+      carId: this.localCarId,
+      trackId: this.config.trackId,
+      laps: this.config.laps,
+      aiCount: this.config.aiCount,
+      difficulty: this.config.difficulty,
+      sdp,
+    });
+
+    this.manualOfferCode = code;
+    if (!this.lobbyUri) {
+      this.inviteUrl = buildCodeRaceInviteUrl(code);
+    }
+    this.signalingState = 'Direct Offer ready! Send code to friend, then paste their BSCA1:... Answer.';
+    this.emitState();
+    return code;
+  }
+
+  /**
+   * Host accepts a Guest's `BSCA1:...` Answer code to complete the direct WebRTC P2P link.
+   */
+  async acceptManualAnswerCode(rawAnswerCode: string): Promise<void> {
+    if (this.role !== 'host' || !this.pendingManualLink) {
+      throw new Error('Create a Direct Invite Code first before pasting a guest answer');
+    }
+    const env = await decodeManualSignalCode(rawAnswerCode);
+    if (env.kind !== 'answer') {
+      throw new Error('Expected a guest Answer code starting with BSCA1:');
+    }
+    const link = this.pendingManualLink;
+    link.handle = env.handle;
+    link.did = env.did;
+    link.carId = env.carId;
+    this.links.set(link.peerId, link);
+    this.pendingManualLink = null;
+    this.manualOfferCode = null;
+    this.signalingState = `Connecting direct WebRTC channel to ${env.handle}...`;
+    this.emitState();
+
+    await link.pc.setRemoteDescription({ type: 'answer', sdp: env.sdp });
+  }
+
+  // ==================== JOINING ====================
+
+  /**
+   * Join a Host's live ATProto lobby (`at://hostDid/com.mike10010100.blueskycircuit.lobby/rkey`)
+   * using 100% zero-server PDS + Jetstream SDP signaling!
+   */
+  async joinAtprotoLobby(
+    lobbyUri: string,
+    params: { carId: string; handleFallback: string },
+  ): Promise<P2PSessionSnapshot> {
+    await this.leave();
+    this.refreshIdentity(params.handleFallback, params.carId);
+    const session = this.auth.getSession();
+    if (!session) {
+      throw new Error('Sign in with Bluesky to join an ATProto at:// live race link');
+    }
+
+    this.role = 'guest';
+    this.localSlot = 1;
+    this.localReady = true;
+    this.lobbyUri = lobbyUri;
+    this.signalingState = 'Fetching live lobby metadata from Host PDS...';
+    this.emitState();
+
+    const fetched = await fetchAtUriRecord(lobbyUri, this.endpoints);
+    if (fetched.collection !== ATPROTO_LOBBY_NSID) {
+      throw new Error(`Expected ${ATPROTO_LOBBY_NSID} URI, got ${fetched.collection}`);
+    }
+    const val = fetched.value;
+    const hostDid = fetched.did;
+    const hostHandle = typeof val.hostHandle === 'string' ? val.hostHandle : hostDid;
+    this.config = {
+      roomId: typeof val.roomId === 'string' ? val.roomId : 'LIVE',
+      trackId: typeof val.trackId === 'string' ? val.trackId : 'riviera-sunway',
+      laps: typeof val.laps === 'number' ? val.laps : 3,
+      aiCount: typeof val.aiCount === 'number' ? val.aiCount : 10,
+      difficulty:
+        val.difficulty === 'novice' || val.difficulty === 'ace' ? val.difficulty : 'pro',
+      maxPlayers: typeof val.maxPlayers === 'number' ? val.maxPlayers : 8,
+    };
+
+    // Prepare WebRTC PeerConnection + channels BEFORE publishing offer
+    const hostPeerId = `host-${hostDid}`;
+    const pc = this.createPeerConnection(hostPeerId);
+    const controlDc = pc.createDataChannel('control', { ordered: true });
+    const telemetryDc = pc.createDataChannel('telemetry', { ordered: false, maxRetransmits: 0 });
+    const hostLink: PeerLink = {
+      peerId: hostPeerId,
+      slot: 0,
+      did: hostDid,
+      handle: hostHandle,
+      carId: typeof val.hostCarId === 'string' ? val.hostCarId : 'vectra-f94',
+      ready: true,
+      isHost: true,
+      pc,
+      controlDc,
+      telemetryDc,
+      connected: false,
+      rttMs: 0,
+    };
+    this.wireDataChannels(hostLink, controlDc, telemetryDc);
+    this.links.set(hostPeerId, hostLink);
+
+    // Open Jetstream listener BEFORE publishing offer so we never miss a fast Host answer!
+    this.openSignalingJetstream();
+
+    this.signalingState = `Gathering ICE candidates to connect to @${hostHandle}...`;
+    this.emitState();
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await waitForIceGathering(pc);
+
+    const sdp = pc.localDescription?.sdp ?? offer.sdp ?? '';
+    this.signalingState = `Sending WebRTC offer via your Bluesky PDS -> @${hostHandle}...`;
+    this.emitState();
+
+    const sig = await this.auth.createCustomRecord(ATPROTO_SIGNAL_NSID, {
+      lobbyUri,
+      targetDid: hostDid,
+      kind: 'join_offer',
+      senderHandle: session.handle,
+      carId: this.localCarId,
+      sdp,
+      createdAt: new Date().toISOString(),
+    });
+    this.ownedSignalRkeys.push(sig.rkey);
+    hostLink.pendingSignalRkey = sig.rkey;
+
+    this.signalingState = `Waiting for @${hostHandle} WebRTC answer over Jetstream...`;
+    this.emitState();
+    return this.getSnapshot();
+  }
+
+  /**
+   * Join a Host's Direct Invite Code (`BSCR1:...`) — works with ZERO server and ZERO login!
+   * Returns a compact `BSCA1:...` Answer code for the Guest to send back to the Host.
+   */
+  async joinManualOfferCode(
+    rawOfferCode: string,
+    params: { carId: string; handleFallback: string },
+  ): Promise<string> {
+    await this.leave();
+    this.refreshIdentity(params.handleFallback, params.carId);
+
+    const env: ManualSignalEnvelope = await decodeManualSignalCode(rawOfferCode);
+    if (env.kind !== 'offer') {
+      throw new Error('Expected a host Offer code starting with BSCR1:');
+    }
+
+    this.role = 'guest';
+    this.localSlot = 1;
+    this.localReady = true;
+    this.config = {
+      roomId: env.roomId,
+      trackId: env.trackId ?? 'riviera-sunway',
+      laps: env.laps ?? 3,
+      aiCount: env.aiCount ?? 10,
+      difficulty: env.difficulty ?? 'pro',
+      maxPlayers: 8,
+    };
+
+    const hostPeerId = `host-${env.roomId}`;
+    const pc = this.createPeerConnection(hostPeerId);
+    const hostLink: PeerLink = {
+      peerId: hostPeerId,
+      slot: 0,
+      did: env.did,
+      handle: env.handle,
+      carId: env.carId,
+      ready: true,
+      isHost: true,
+      pc,
+      controlDc: null,
+      telemetryDc: null,
+      connected: false,
+      rttMs: 0,
+    };
+    pc.addEventListener('datachannel', (ev) => {
+      const ch = ev.channel;
+      if (ch.label === 'control') {
+        hostLink.controlDc = ch;
+        this.bindControlChannel(hostLink, ch);
+      } else if (ch.label === 'telemetry') {
+        hostLink.telemetryDc = ch;
+        this.bindTelemetryChannel(hostLink, ch);
+      }
+    });
+    this.links.set(hostPeerId, hostLink);
+
+    this.signalingState = `Building WebRTC Answer for ${env.handle}...`;
+    this.emitState();
+
+    await pc.setRemoteDescription({ type: 'offer', sdp: env.sdp });
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    await waitForIceGathering(pc);
+
+    const answerCode = await encodeManualSignalCode({
+      v: 1,
+      kind: 'answer',
+      roomId: env.roomId,
+      handle: this.localHandle,
+      did: this.localDid,
+      carId: this.localCarId,
+      sdp: pc.localDescription?.sdp ?? answer.sdp ?? '',
+    });
+
+    this.manualAnswerCode = answerCode;
+    this.signalingState = `Send this BSCA1:... Answer code back to ${env.handle} to connect!`;
+    this.emitState();
+    return answerCode;
+  }
+
+  // ==================== LOBBY CONTROLS & LIVE RACE SYNC ====================
+
+  updateLobbyConfig(patch: Partial<Pick<P2PLobbyConfig, 'trackId' | 'laps' | 'aiCount' | 'difficulty'>>): void {
+    if (this.role !== 'host') return;
+    this.config = { ...this.config, ...patch };
+    this.broadcastLobbyState();
+    this.emitState();
+  }
+
+  updateLocalCar(carId: string): void {
+    this.localCarId = carId;
+    if (this.role === 'host') {
+      this.broadcastLobbyState();
+    } else if (this.role === 'guest') {
+      this.sendControlToHost({
+        type: 'peer_update',
+        carId: this.localCarId,
+        ready: this.localReady,
+        handle: this.localHandle,
+      });
+    }
+    this.emitState();
+  }
+
+  toggleLocalReady(): void {
+    this.localReady = !this.localReady;
+    if (this.role === 'host') {
+      this.broadcastLobbyState();
+    } else if (this.role === 'guest') {
+      this.sendControlToHost({
+        type: 'peer_update',
+        carId: this.localCarId,
+        ready: this.localReady,
+        handle: this.localHandle,
+      });
+    }
+    this.emitState();
+  }
+
+  /**
+   * Host launches the synchronized live P2P race for all connected drivers!
+   */
+  startLiveRace(): P2PRaceStartPayload {
+    if (this.role !== 'host') {
+      throw new Error('Only the room host can start the live race');
+    }
+    const connectedPeers = this.buildPeerList().filter((p) => p.connected);
+    const rngSeed = Math.floor(Math.random() * 0x7fffffff) + 1;
+    const basePayload: P2PRaceStartPayload = {
+      roomId: this.config.roomId,
+      trackId: this.config.trackId,
+      laps: this.config.laps,
+      aiCount: this.config.aiCount,
+      difficulty: this.config.difficulty,
+      rngSeed,
+      countdownDelayMs: 600,
+      peers: connectedPeers.map((p) => ({
+        peerId: p.peerId,
+        slot: p.slot,
+        handle: p.handle,
+        did: p.did,
+        carId: p.carId,
+        isHost: p.isHost,
+      })),
+    };
+
+    // Compensate each peer's start delay by half their measured RTT so countdowns stay locked!
+    for (const link of this.links.values()) {
+      if (!link.connected) continue;
+      const halfRtt = Math.min(250, Math.round(link.rttMs * 0.5));
+      this.sendControl(link, {
+        type: 'start_race',
+        payload: {
+          ...basePayload,
+          countdownDelayMs: Math.max(100, basePayload.countdownDelayMs - halfRtt),
+        },
+      });
+    }
+
+    this.callbacks.onRaceStart(basePayload, this.localSlot);
+    return basePayload;
+  }
+
+  broadcastReturnLobby(): void {
+    if (this.role !== 'host') return;
+    for (const link of this.links.values()) {
+      this.sendControl(link, { type: 'return_lobby' });
+    }
+    this.callbacks.onReturnLobby();
+  }
+
+  /**
+   * Send local car's 48-byte binary telemetry frame over the unreliable WebRTC DataChannel (20 Hz).
+   */
+  sendLocalTelemetry(packet: Omit<TelemetryPacket, 'slot' | 'seq'>): void {
+    if (this.role === 'idle') return;
+    this.telemetrySeq = (this.telemetrySeq + 1) & 0xffff;
+    const buf = encodeTelemetryPacket({
+      ...packet,
+      slot: this.localSlot,
+      seq: this.telemetrySeq,
+    });
+    for (const link of this.links.values()) {
+      if (link.telemetryDc && link.telemetryDc.readyState === 'open') {
+        try {
+          link.telemetryDc.send(buf);
+        } catch {
+          // Drop frame cleanly if SCTP send buffer saturated
+        }
+      }
+    }
+  }
+
+  sendFinishReport(finishTimeMs: number, bestLapMs: number | null): void {
+    const msg: P2PControlMessage = {
+      type: 'finish_report',
+      slot: this.localSlot,
+      finishTimeMs,
+      bestLapMs,
+    };
+    for (const link of this.links.values()) {
+      this.sendControl(link, msg);
+    }
+  }
+
+  async leave(): Promise<void> {
+    if (this.pingTimer !== null) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.signalWs) {
+      try {
+        this.signalWs.close();
+      } catch {
+        // ignore
+      }
+      this.signalWs = null;
+    }
+    if (this.pendingManualLink) {
+      try {
+        this.pendingManualLink.pc.close();
+      } catch {
+        // ignore
+      }
+      this.pendingManualLink = null;
+    }
+    for (const link of this.links.values()) {
+      try {
+        link.controlDc?.close();
+        link.telemetryDc?.close();
+        link.pc.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.links.clear();
+    this.guestRemotePeers = [];
+    this.processedSignalUris.clear();
+
+    // Clean up ephemeral PDS lobby & SDP signal records asynchronously
+    const rkeysToDelete = [...this.ownedSignalRkeys];
+    this.ownedSignalRkeys = [];
+    const lobbyKey = this.lobbyRkey;
+    this.lobbyRkey = null;
+
+    this.role = 'idle';
+    this.lobbyUri = null;
+    this.inviteUrl = null;
+    this.manualOfferCode = null;
+    this.manualAnswerCode = null;
+    this.iceWarning = null;
+    this.signalingState = 'Ready to host or join a live P2P race';
+    this.emitState();
+
+    if (lobbyKey) {
+      void this.auth.deleteCustomRecord(ATPROTO_LOBBY_NSID, lobbyKey);
+    }
+    for (const rk of rkeysToDelete) {
+      void this.auth.deleteCustomRecord(ATPROTO_SIGNAL_NSID, rk);
+    }
+  }
+
+  // ==================== WEBRTC & DATACHANNEL INTERNALS ====================
+
+  private createPeerConnection(peerId: string): RTCPeerConnection {
+    const pc = new RTCPeerConnection({ iceServers: this.iceServers });
+    pc.addEventListener('iceconnectionstatechange', () => {
+      const state = pc.iceConnectionState;
+      const link = this.links.get(peerId);
+      if (state === 'failed') {
+        this.iceWarning =
+          'WebRTC ICE connection failed (strict corporate/symmetric NAT may block direct P2P without a relay).';
+        this.emitState();
+      } else if (state === 'disconnected' || state === 'closed') {
+        if (link && link.connected) {
+          link.connected = false;
+          const summary: P2PPeerSummary = {
+            peerId: link.peerId,
+            slot: link.slot,
+            handle: link.handle,
+            did: link.did,
+            carId: link.carId,
+            ready: false,
+            rttMs: link.rttMs,
+            isHost: link.isHost,
+            connected: false,
+          };
+          this.links.delete(peerId);
+          this.callbacks.onPeerDisconnected(summary);
+          if (this.role === 'host') this.broadcastLobbyState();
+          this.emitState();
+        }
+      }
+    });
+    return pc;
+  }
+
+  private wireDataChannels(link: PeerLink, controlDc: RTCDataChannel, telemetryDc: RTCDataChannel): void {
+    this.bindControlChannel(link, controlDc);
+    this.bindTelemetryChannel(link, telemetryDc);
+  }
+
+  private bindControlChannel(link: PeerLink, ch: RTCDataChannel): void {
+    ch.addEventListener('open', () => {
+      link.connected = true;
+      this.iceWarning = null;
+      this.signalingState =
+        this.role === 'host'
+          ? `Connected! ${this.getSnapshot().connectedPeerCount + 1} drivers in live room ${this.config.roomId}.`
+          : `Connected live to @${link.handle}! Waiting for host to start race.`;
+
+      // Delete temporary PDS SDP signal record as soon as WebRTC DataChannel opens!
+      if (link.pendingSignalRkey) {
+        const rk = link.pendingSignalRkey;
+        link.pendingSignalRkey = undefined;
+        void this.auth.deleteCustomRecord(ATPROTO_SIGNAL_NSID, rk);
+      }
+
+      if (this.role === 'guest') {
+        this.sendControl(link, {
+          type: 'hello',
+          peerId: this.localPeerId,
+          handle: this.localHandle,
+          did: this.localDid,
+          carId: this.localCarId,
+        });
+      } else {
+        this.broadcastLobbyState();
+      }
+      this.emitState();
+    });
+
+    ch.addEventListener('message', (ev) => {
+      if (typeof ev.data !== 'string') return;
+      let msg: P2PControlMessage;
+      try {
+        msg = JSON.parse(ev.data) as P2PControlMessage;
+      } catch {
+        return;
+      }
+      this.handleControlMessage(link, msg);
+    });
+
+    ch.addEventListener('close', () => {
+      if (!link.connected) return;
+      link.connected = false;
+      const summary: P2PPeerSummary = {
+        peerId: link.peerId,
+        slot: link.slot,
+        handle: link.handle,
+        did: link.did,
+        carId: link.carId,
+        ready: false,
+        rttMs: link.rttMs,
+        isHost: link.isHost,
+        connected: false,
+      };
+      this.links.delete(link.peerId);
+      this.callbacks.onPeerDisconnected(summary);
+      if (this.role === 'host') this.broadcastLobbyState();
+      this.emitState();
+    });
+  }
+
+  private bindTelemetryChannel(link: PeerLink, ch: RTCDataChannel): void {
+    ch.binaryType = 'arraybuffer';
+    ch.addEventListener('message', (ev) => {
+      if (!(ev.data instanceof ArrayBuffer)) return;
+      const decoded = decodeTelemetryPacket(ev.data);
+      if (!decoded) return;
+      this.callbacks.onTelemetry(decoded);
+
+      // Host relays each guest's telemetry packet to all OTHER guests in star topology!
+      if (this.role === 'host') {
+        for (const other of this.links.values()) {
+          if (other.peerId === link.peerId) continue;
+          if (other.telemetryDc && other.telemetryDc.readyState === 'open') {
+            try {
+              other.telemetryDc.send(ev.data);
+            } catch {
+              // ignore transient backpressure
+            }
+          }
+        }
+      }
+    });
+  }
+
+  private handleControlMessage(link: PeerLink, msg: P2PControlMessage): void {
+    if (msg.type === 'hello' && this.role === 'host') {
+      link.handle = msg.handle.slice(0, 48);
+      link.did = msg.did;
+      link.carId = msg.carId;
+      link.ready = true;
+      this.broadcastLobbyState();
+      this.emitState();
+      return;
+    }
+
+    if (msg.type === 'peer_update' && this.role === 'host') {
+      link.carId = msg.carId;
+      link.ready = msg.ready;
+      if (msg.handle) link.handle = msg.handle.slice(0, 48);
+      this.broadcastLobbyState();
+      this.emitState();
+      return;
+    }
+
+    if (msg.type === 'lobby_state' && this.role === 'guest') {
+      this.config = { ...msg.config };
+      this.localSlot = msg.yourSlot;
+      this.guestRemotePeers = msg.peers;
+      this.emitState();
+      return;
+    }
+
+    if (msg.type === 'ping') {
+      this.sendControl(link, {
+        type: 'pong',
+        t0: msg.t0,
+        peerNow: performance.now(),
+      });
+      return;
+    }
+
+    if (msg.type === 'pong') {
+      const rtt = Math.max(1, Math.round(performance.now() - msg.t0));
+      link.rttMs = link.rttMs > 0 ? Math.round(link.rttMs * 0.65 + rtt * 0.35) : rtt;
+      if (this.role === 'host') {
+        this.broadcastLobbyState();
+      }
+      this.emitState();
+      return;
+    }
+
+    if (msg.type === 'start_race' && this.role === 'guest') {
+      this.callbacks.onRaceStart(msg.payload, this.localSlot);
+      return;
+    }
+
+    if (msg.type === 'finish_report') {
+      this.callbacks.onFinishReport(msg.slot, msg.finishTimeMs, msg.bestLapMs);
+      if (this.role === 'host') {
+        for (const other of this.links.values()) {
+          if (other.peerId !== link.peerId) this.sendControl(other, msg);
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'return_lobby' && this.role === 'guest') {
+      this.callbacks.onReturnLobby();
+    }
+  }
+
+  private sendControl(link: PeerLink, msg: P2PControlMessage): void {
+    if (!link.controlDc || link.controlDc.readyState !== 'open') return;
+    try {
+      link.controlDc.send(JSON.stringify(msg));
+    } catch {
+      // Ignore closed channel race
+    }
+  }
+
+  private sendControlToHost(msg: P2PControlMessage): void {
+    for (const link of this.links.values()) {
+      if (link.isHost) this.sendControl(link, msg);
+    }
+  }
+
+  private broadcastLobbyState(): void {
+    if (this.role !== 'host') return;
+    const peers = this.buildPeerList();
+    for (const link of this.links.values()) {
+      this.sendControl(link, {
+        type: 'lobby_state',
+        config: this.config,
+        peers,
+        yourSlot: link.slot,
+      });
+    }
+  }
+
+  private startPingLoop(): void {
+    if (this.pingTimer !== null) clearInterval(this.pingTimer);
+    this.pingTimer = setInterval(() => {
+      const now = performance.now();
+      for (const link of this.links.values()) {
+        if (link.connected) {
+          this.sendControl(link, { type: 'ping', t0: now, hostNow: now });
+        }
+      }
+    }, 1500) as unknown as number;
+  }
+
+  // ==================== ZERO-SERVER ATPROTO JETSTREAM SIGNALING ====================
+
+  private openSignalingJetstream(): void {
+    if (typeof WebSocket === 'undefined') return;
+    if (this.signalWs) {
+      try {
+        this.signalWs.close();
+      } catch {
+        // ignore
+      }
+      this.signalWs = null;
+    }
+    const base = this.endpoints.jetstreamUrl || DEFAULT_JETSTREAM_URL;
+    if (!base) return;
+    const sep = base.includes('?') ? '&' : '?';
+    const wsUrl = `${base}${sep}wantedCollections=${encodeURIComponent(ATPROTO_SIGNAL_NSID)}`;
+
+    const ws = new WebSocket(wsUrl);
+    this.signalWs = ws;
+    ws.addEventListener('message', (ev) => {
+      void this.handleSignalingJetstreamFrame(String(ev.data));
+    });
+  }
+
+  private async handleSignalingJetstreamFrame(rawText: string): Promise<void> {
+    let frame: {
+      did?: string;
+      kind?: string;
+      commit?: {
+        collection?: string;
+        rkey?: string;
+        operation?: string;
+        record?: Record<string, unknown>;
+      };
+    };
+    try {
+      frame = JSON.parse(rawText);
+    } catch {
+      return;
+    }
+
+    if (frame.kind !== 'commit' || !frame.did || !frame.commit) return;
+    const { collection, rkey, operation, record } = frame.commit;
+    if (collection !== ATPROTO_SIGNAL_NSID || operation !== 'create' || !rkey || !record) return;
+
+    const signalUri = `at://${frame.did}/${collection}/${rkey}`;
+    if (this.processedSignalUris.has(signalUri)) return;
+
+    const recLobbyUri = typeof record.lobbyUri === 'string' ? record.lobbyUri : '';
+    const targetDid = typeof record.targetDid === 'string' ? record.targetDid : '';
+    const kind = typeof record.kind === 'string' ? record.kind : '';
+    const sdp = typeof record.sdp === 'string' ? record.sdp : '';
+    const senderHandle = typeof record.senderHandle === 'string' ? record.senderHandle : frame.did;
+    const carId = typeof record.carId === 'string' ? record.carId : 'corsa-stratos';
+
+    if (!this.lobbyUri || recLobbyUri !== this.lobbyUri || !sdp.includes('v=0')) return;
+    if (!this.localDid || targetDid !== this.localDid) return;
+    this.processedSignalUris.add(signalUri);
+
+    // Host receives Guest's join_offer -> create per-guest RTCPeerConnection & publish host_answer!
+    if (this.role === 'host' && kind === 'join_offer') {
+      if (this.links.size + 1 >= this.config.maxPlayers) return;
+      const guestDid = frame.did;
+      const peerId = `guest-${guestDid}`;
+      if (this.links.has(peerId)) return;
+
+      const slot = this.nextSlotCounter++;
+      const pc = this.createPeerConnection(peerId);
+      const link: PeerLink = {
+        peerId,
+        slot,
+        did: guestDid,
+        handle: senderHandle,
+        carId,
+        ready: true,
+        isHost: false,
+        pc,
+        controlDc: null,
+        telemetryDc: null,
+        connected: false,
+        rttMs: 0,
+      };
+      pc.addEventListener('datachannel', (ev) => {
+        const ch = ev.channel;
+        if (ch.label === 'control') {
+          link.controlDc = ch;
+          this.bindControlChannel(link, ch);
+        } else if (ch.label === 'telemetry') {
+          link.telemetryDc = ch;
+          this.bindTelemetryChannel(link, ch);
+        }
+      });
+      this.links.set(peerId, link);
+      this.signalingState = `Received ATProto join offer from @${senderHandle} — establishing WebRTC...`;
+      this.emitState();
+
+      try {
+        await pc.setRemoteDescription({ type: 'offer', sdp });
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        await waitForIceGathering(pc);
+
+        const ansSdp = pc.localDescription?.sdp ?? answer.sdp ?? '';
+        const ansRec = await this.auth.createCustomRecord(ATPROTO_SIGNAL_NSID, {
+          lobbyUri: this.lobbyUri,
+          targetDid: guestDid,
+          kind: 'host_answer',
+          senderHandle: this.localHandle,
+          carId: this.localCarId,
+          sdp: ansSdp,
+          createdAt: new Date().toISOString(),
+        });
+        this.ownedSignalRkeys.push(ansRec.rkey);
+        link.pendingSignalRkey = ansRec.rkey;
+      } catch (err) {
+        console.warn('[BlueSkyCircuit P2P] Failed answering guest offer:', err);
+        this.links.delete(peerId);
+        try {
+          pc.close();
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+
+    // Guest receives Host's host_answer -> apply remote SDP answer to complete WebRTC ICE!
+    if (this.role === 'guest' && kind === 'host_answer') {
+      const hostLink = Array.from(this.links.values()).find((l) => l.isHost);
+      if (!hostLink || hostLink.pc.signalingState !== 'have-local-offer') return;
+      this.signalingState = `Received @${senderHandle} WebRTC answer — completing P2P handshake...`;
+      this.emitState();
+      try {
+        await hostLink.pc.setRemoteDescription({ type: 'answer', sdp });
+      } catch (err) {
+        console.warn('[BlueSkyCircuit P2P] Failed setting remote answer:', err);
+      }
+    }
+  }
+}

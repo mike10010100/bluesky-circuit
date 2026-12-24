@@ -1,0 +1,844 @@
+import type { GhostReplayData, LapRecord } from '../sim/types';
+import {
+  AtprotoAuthManager,
+  DEFAULT_JETSTREAM_URL,
+  DEFAULT_PUBLIC_APPVIEW,
+  DEFAULT_RELAY_URL,
+  DEFAULT_SLINGSHOT_URL,
+  fetchAtUriLapRecord,
+  fetchPublicProfile,
+  fetchUserFollowDids,
+  listGlobalPlayerDids,
+  listRepoLapRecords,
+  resolveMiniDoc,
+  validateAtprotoLapValue,
+  type AtprotoEndpoints,
+} from './atprotoAuth';
+import { decodeGhostCode } from './ghostCodec';
+import { ATPROTO_LAP_NSID, LocalLeaderboardProvider, type LeaderboardProvider } from './leaderboard';
+
+const CACHE_DB_NAME = 'bluesky_circuit_atproto_cache_v1';
+const CACHE_DB_VERSION = 2;
+const STORE_RECORDS = 'global_records';
+const STORE_REPOS = 'synced_repos';
+
+/**
+ * 10k-Player Client-Side Overload Protection Limits:
+ * - Strict concurrency worker pool (max 6 parallel PDS fetches)
+ * - Bounded per-sync repo budget (default 48 uncached/stale repos per pass)
+ * - 10-minute per-DID stale-while-revalidate cache in IndexedDB
+ * - Top-100 unique drivers per track LRU/ranking pruning so IndexedDB stays tiny even at 10k+ players
+ * - Automatic HTTP 429 rate-limit circuit breaker
+ * - Following-first priority ordering (your own DID + your Bluesky follows sync FIRST!)
+ */
+export const DEFAULT_MAX_CONCURRENT_FETCHES = 6;
+export const DEFAULT_MAX_REPOS_PER_SYNC = 48;
+export const DEFAULT_REPO_CACHE_TTL_MS = 10 * 60 * 1000;
+export const DEFAULT_MAX_ENTRIES_PER_TRACK = 100;
+
+export interface SyncedRepoMeta {
+  did: string;
+  handle: string;
+  pdsUrl: string;
+  avatar?: string;
+  lastSyncedMs: number;
+}
+
+export interface AtprotoSyncStatus {
+  jetstreamConnected: boolean;
+  discoveredRepos: number;
+  syncedRepos: number;
+  hasMoreRepos: boolean;
+  rateLimited: boolean;
+  syncing: boolean;
+  lastSyncMs: number | null;
+  error: string | null;
+}
+
+export interface LiveJetstreamEvent {
+  type: 'connected' | 'disconnected' | 'lap_upsert' | 'lap_delete';
+  trackId?: string;
+  uri?: string;
+  entry?: LapRecord;
+}
+
+export interface SubmitRunDetailedResult {
+  record: LapRecord;
+  savedLocally: boolean;
+  publishedToPds: boolean;
+  publishError: string | null;
+}
+
+export interface ClientAtprotoOptions extends AtprotoEndpoints {
+  maxConcurrentFetches?: number;
+  maxReposPerSync?: number;
+  repoCacheTtlMs?: number;
+  maxEntriesPerTrack?: number;
+}
+
+/**
+ * 100% Pure Client-Side Serverless ATProto Global LeaderboardProvider:
+ * - ZERO backend server required (deploys as pure static HTML/JS/CSS anywhere!)
+ * - Discovers players directly via Bluesky's public Relay (`com.atproto.sync.listReposByCollection`, CORS `*`)
+ * - Fetches & strictly validates records directly from sovereign PDSes with bounded concurrency & batch budgets
+ * - Prioritizes signed-in user & Bluesky follows (`app.bsky.graph.getFollows`) so FOLLOWING boards stay O(friends) even at 100k global players
+ * - Persists Top-100-per-track + resolved DID mini-docs in IndexedDB for instant <5ms loads
+ * - Streams live network-wide laps directly in-browser via edge-filtered Bluesky Jetstream WebSocket!
+ */
+export class AtprotoLeaderboardProvider implements LeaderboardProvider {
+  readonly mode = 'atproto' as const;
+  readonly local: LocalLeaderboardProvider;
+  readonly auth: AtprotoAuthManager;
+
+  private endpoints: AtprotoEndpoints;
+  private maxConcurrentFetches: number;
+  private maxReposPerSync: number;
+  private repoCacheTtlMs: number;
+  private maxEntriesPerTrack: number;
+
+  private dbPromise: Promise<IDBDatabase | null> | null = null;
+  private memRecords = new Map<string, LapRecord>(); // keyed by AT-URI
+  private memRepos = new Map<string, SyncedRepoMeta>(); // keyed by DID
+
+  private relayDids: string[] = [];
+  private relayCursor: string | undefined;
+  private relayExhausted = false;
+  private followDidSet: Set<string> | null = null;
+  private followActorCached = '';
+
+  private status: AtprotoSyncStatus = {
+    jetstreamConnected: false,
+    discoveredRepos: 0,
+    syncedRepos: 0,
+    hasMoreRepos: false,
+    rateLimited: false,
+    syncing: false,
+    lastSyncMs: null,
+    error: null,
+  };
+
+  private jetstreamWs: WebSocket | null = null;
+  private jetstreamEnabled = false;
+  private reconnectTimer: number | null = null;
+  private reconnectAttempt = 0;
+  private liveListeners = new Set<(ev: LiveJetstreamEvent) => void>();
+
+  constructor(
+    auth: AtprotoAuthManager,
+    local = new LocalLeaderboardProvider(),
+    opts?: ClientAtprotoOptions,
+  ) {
+    this.auth = auth;
+    this.local = local;
+    this.endpoints = {
+      relayUrl: opts?.relayUrl ?? DEFAULT_RELAY_URL,
+      slingshotUrl: opts?.slingshotUrl ?? DEFAULT_SLINGSHOT_URL,
+      jetstreamUrl: opts?.jetstreamUrl ?? DEFAULT_JETSTREAM_URL,
+      publicAppViewUrl: opts?.publicAppViewUrl ?? DEFAULT_PUBLIC_APPVIEW,
+      plcDirectoryUrl: opts?.plcDirectoryUrl,
+      pdsOverrideUrl: opts?.pdsOverrideUrl,
+    };
+    this.maxConcurrentFetches = opts?.maxConcurrentFetches ?? DEFAULT_MAX_CONCURRENT_FETCHES;
+    this.maxReposPerSync = opts?.maxReposPerSync ?? DEFAULT_MAX_REPOS_PER_SYNC;
+    this.repoCacheTtlMs = opts?.repoCacheTtlMs ?? DEFAULT_REPO_CACHE_TTL_MS;
+    this.maxEntriesPerTrack = opts?.maxEntriesPerTrack ?? DEFAULT_MAX_ENTRIES_PER_TRACK;
+  }
+
+  setRelayUrl(url: string): void {
+    const clean = url.trim().replace(/\/+$/, '') || DEFAULT_RELAY_URL;
+    if (clean === this.endpoints.relayUrl) return;
+    this.endpoints.relayUrl = clean;
+    this.relayDids = [];
+    this.relayCursor = undefined;
+    this.relayExhausted = false;
+  }
+
+  getSyncStatus(): AtprotoSyncStatus {
+    return { ...this.status };
+  }
+
+  // ==================== INDEXEDDB CACHE LAYER ====================
+
+  private openCacheDb(): Promise<IDBDatabase | null> {
+    if (this.dbPromise) return this.dbPromise;
+    if (typeof indexedDB === 'undefined') {
+      this.dbPromise = Promise.resolve(null);
+      return this.dbPromise;
+    }
+
+    this.dbPromise = new Promise<IDBDatabase | null>((resolve) => {
+      try {
+        const req = indexedDB.open(CACHE_DB_NAME, CACHE_DB_VERSION);
+        req.onupgradeneeded = (ev) => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(STORE_RECORDS)) {
+            const store = db.createObjectStore(STORE_RECORDS, { keyPath: 'id' });
+            store.createIndex('by_track', 'trackId', { unique: false });
+            store.createIndex('by_did', 'did', { unique: false });
+          }
+          if (!db.objectStoreNames.contains(STORE_REPOS)) {
+            db.createObjectStore(STORE_REPOS, { keyPath: 'did' });
+          } else if (ev.oldVersion < 2) {
+            // Flush stale non-playing follow cache entries from v1 so repo counts only reflect real players
+            req.transaction?.objectStore(STORE_REPOS).clear();
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+    return this.dbPromise;
+  }
+
+  private async putCachedRecord(record: LapRecord): Promise<void> {
+    const key = record.uri ?? record.id;
+    if (!key) return;
+    const normalized: LapRecord = { ...record, id: key };
+    this.memRecords.set(key, normalized);
+
+    const db = await this.openCacheDb();
+    if (db) {
+      await new Promise<void>((resolve) => {
+        try {
+          const tx = db.transaction(STORE_RECORDS, 'readwrite');
+          tx.objectStore(STORE_RECORDS).put(normalized);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+        } catch {
+          resolve();
+        }
+      });
+    }
+    await this.pruneTrackCache(normalized.trackId);
+  }
+
+  private async deleteCachedRecord(uri: string): Promise<void> {
+    this.memRecords.delete(uri);
+    const db = await this.openCacheDb();
+    if (!db) return;
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(STORE_RECORDS, 'readwrite');
+        tx.objectStore(STORE_RECORDS).delete(uri);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  private async getCachedRecordsForTrack(trackId: string): Promise<LapRecord[]> {
+    const db = await this.openCacheDb();
+    if (!db) {
+      return Array.from(this.memRecords.values()).filter((r) => r.trackId === trackId);
+    }
+    return new Promise<LapRecord[]>((resolve) => {
+      try {
+        const tx = db.transaction(STORE_RECORDS, 'readonly');
+        const idx = tx.objectStore(STORE_RECORDS).index('by_track');
+        const req = idx.getAll(IDBKeyRange.only(trackId));
+        req.onsuccess = () => resolve((req.result as LapRecord[]) ?? []);
+        req.onerror = () => resolve([]);
+      } catch {
+        resolve([]);
+      }
+    });
+  }
+
+  /**
+   * Overload protection: keeps at most `maxEntriesPerTrack` unique drivers (fastest PB per DID)
+   * per track in IndexedDB so client storage remains bounded even if 10,000+ players stream through!
+   */
+  private async pruneTrackCache(trackId: string): Promise<void> {
+    const all = await this.getCachedRecordsForTrack(trackId);
+    if (all.length <= this.maxEntriesPerTrack) return;
+
+    all.sort((a, b) => a.lapMs - b.lapMs || a.createdAt.localeCompare(b.createdAt));
+    const keepIds = new Set<string>();
+    const seenDids = new Set<string>();
+    for (const r of all) {
+      const driverKey = r.did || r.handle;
+      if (seenDids.has(driverKey)) continue;
+      seenDids.add(driverKey);
+      if (r.id) keepIds.add(r.id);
+      if (keepIds.size >= this.maxEntriesPerTrack) break;
+    }
+
+    const toDrop = all.filter((r) => r.id && !keepIds.has(r.id));
+    if (toDrop.length === 0) return;
+
+    for (const d of toDrop) {
+      if (d.id) this.memRecords.delete(d.id);
+    }
+
+    const db = await this.openCacheDb();
+    if (!db) return;
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(STORE_RECORDS, 'readwrite');
+        const store = tx.objectStore(STORE_RECORDS);
+        for (const d of toDrop) {
+          if (d.id) store.delete(d.id);
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  private async getRepoMeta(did: string): Promise<SyncedRepoMeta | null> {
+    const mem = this.memRepos.get(did);
+    if (mem) return mem;
+    const db = await this.openCacheDb();
+    if (!db) return null;
+    const row = await new Promise<SyncedRepoMeta | null>((resolve) => {
+      try {
+        const tx = db.transaction(STORE_REPOS, 'readonly');
+        const req = tx.objectStore(STORE_REPOS).get(did);
+        req.onsuccess = () => resolve((req.result as SyncedRepoMeta) ?? null);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+    if (row) this.memRepos.set(did, row);
+    return row;
+  }
+
+  private async putRepoMeta(meta: SyncedRepoMeta): Promise<void> {
+    this.memRepos.set(meta.did, meta);
+    const db = await this.openCacheDb();
+    if (!db) return;
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(STORE_REPOS, 'readwrite');
+        tx.objectStore(STORE_REPOS).put(meta);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  private async countSyncedRepos(): Promise<number> {
+    const db = await this.openCacheDb();
+    if (!db) return this.memRepos.size;
+    return new Promise<number>((resolve) => {
+      try {
+        const tx = db.transaction(STORE_REPOS, 'readonly');
+        const req = tx.objectStore(STORE_REPOS).count();
+        req.onsuccess = () => resolve(req.result ?? this.memRepos.size);
+        req.onerror = () => resolve(this.memRepos.size);
+      } catch {
+        resolve(this.memRepos.size);
+      }
+    });
+  }
+
+  // ==================== BOUNDED CLIENT-SIDE SYNC ENGINE ====================
+
+  async getFollowDidSet(forceRefresh = false): Promise<Set<string>> {
+    const session = this.auth.getSession();
+    if (!session) return new Set();
+    if (!forceRefresh && this.followDidSet && this.followActorCached === session.did) {
+      return this.followDidSet;
+    }
+    const followed = await fetchUserFollowDids(
+      session.did,
+      200,
+      this.endpoints.publicAppViewUrl ?? DEFAULT_PUBLIC_APPVIEW,
+    );
+    const set = new Set<string>([session.did, ...followed]);
+    this.followDidSet = set;
+    this.followActorCached = session.did;
+    return set;
+  }
+
+  /**
+   * Synchronize a bounded batch of ATProto player repositories directly in the browser:
+   * - Calls Bluesky Relay `listReposByCollection` (1 page of up to 200 DIDs)
+   * - Orders DIDs by priority: [signed-in user] -> [followed friends] -> [other global players]
+   * - Skips any DID synced within `repoCacheTtlMs` (unless `force = true`)
+   * - Fetches AT MOST `maxReposPerSync` repos using a strict `maxConcurrentFetches` worker pool
+   * - Halts gracefully if any PDS returns HTTP 429 (rate-limit circuit breaker)
+   */
+  async syncGlobalBatch(opts?: {
+    loadMore?: boolean;
+    force?: boolean;
+    followingOnly?: boolean;
+  }): Promise<AtprotoSyncStatus> {
+    if (this.status.syncing) return this.getSyncStatus();
+    this.status.syncing = true;
+    this.status.error = null;
+    this.status.rateLimited = false;
+
+    try {
+      const now = Date.now();
+      const session = this.auth.getSession();
+      const follows = session ? await this.getFollowDidSet(opts?.force) : new Set<string>();
+
+      // 1. Discover player DIDs from Bluesky's public Relay (bounded page of 200 at a time)
+      const shouldFetchRelayPage =
+        this.relayDids.length === 0 || (Boolean(opts?.loadMore) && !this.relayExhausted);
+      if (shouldFetchRelayPage) {
+        try {
+          const page = await listGlobalPlayerDids({
+            relayUrl: this.endpoints.relayUrl,
+            cursor: opts?.loadMore ? this.relayCursor : undefined,
+            limit: 200,
+          });
+          const existingSet = new Set(this.relayDids);
+          for (const did of page.dids) {
+            if (!existingSet.has(did)) {
+              existingSet.add(did);
+              this.relayDids.push(did);
+            }
+          }
+          this.relayCursor = page.cursor;
+          if (!page.cursor || page.dids.length === 0) {
+            this.relayExhausted = true;
+          }
+        } catch (err) {
+          this.status.error =
+            err instanceof Error ? err.message : 'Could not reach ATProto Relay';
+        }
+      }
+
+      // 2. Build priority-ordered candidate DID list (own DID -> friends -> remaining global DIDs)
+      const priorityDids: string[] = [];
+      const seen = new Set<string>();
+      const pushUnique = (did: string) => {
+        if (!seen.has(did)) {
+          seen.add(did);
+          priorityDids.push(did);
+        }
+      };
+
+      if (session) pushUnique(session.did);
+
+      const relaySet = new Set(this.relayDids);
+      for (const fDid of follows) {
+        // ONLY query followed accounts who actually hold Blue Sky Circuit records in the Relay!
+        // Never fan out to hundreds of non-playing Bluesky follows when the Relay has 0 players.
+        if (relaySet.has(fDid)) {
+          pushUnique(fDid);
+        }
+      }
+      if (!opts?.followingOnly) {
+        for (const rDid of this.relayDids) {
+          pushUnique(rDid);
+        }
+      }
+
+      // 3. Filter to stale/uncached DIDs & enforce strict per-sync budget (`maxReposPerSync`)
+      const staleDids: string[] = [];
+      for (const did of priorityDids) {
+        const meta = await this.getRepoMeta(did);
+        const isFresh = meta !== null && now - meta.lastSyncedMs < this.repoCacheTtlMs;
+        if (!isFresh || opts?.force) {
+          staleDids.push(did);
+        }
+      }
+
+      const batch = staleDids.slice(0, this.maxReposPerSync);
+      const remainingUnsynced = staleDids.length - batch.length;
+
+      // 4. Bounded worker pool (`maxConcurrentFetches`) with HTTP 429 circuit breaker
+      let cursorIdx = 0;
+      let tripped429 = false;
+      const worker = async () => {
+        while (!tripped429) {
+          const i = cursorIdx++;
+          if (i >= batch.length) break;
+          const did = batch[i];
+          try {
+            const existingMeta = await this.getRepoMeta(did);
+            let handle = existingMeta?.handle ?? did;
+            let pdsUrl = existingMeta?.pdsUrl ?? '';
+            let avatar = existingMeta?.avatar;
+
+            if (!pdsUrl) {
+              const mini = await resolveMiniDoc(did, this.endpoints);
+              handle = mini.handle;
+              pdsUrl = mini.pdsUrl;
+            }
+
+            const { records, rateLimited } = await listRepoLapRecords(did, pdsUrl, handle, 60);
+            if (rateLimited) {
+              tripped429 = true;
+              break;
+            }
+
+            // Enrich avatar lazily only if this player actually has valid laps
+            if (records.length > 0 && !avatar && this.endpoints.publicAppViewUrl) {
+              const prof = await fetchPublicProfile(did, this.endpoints.publicAppViewUrl);
+              if (prof) {
+                handle = prof.handle || handle;
+                avatar = prof.avatar;
+              }
+            }
+
+            for (const rec of records) {
+              const enriched: LapRecord = {
+                ...rec,
+                handle: rec.handle.startsWith('did:') ? handle : rec.handle,
+                avatar: avatar ?? rec.avatar,
+              };
+              await this.putCachedRecord(enriched);
+            }
+
+            await this.putRepoMeta({
+              did,
+              handle,
+              pdsUrl,
+              avatar,
+              lastSyncedMs: Date.now(),
+            });
+          } catch {
+            // Skip unreachable individual PDS cleanly so one offline host never stalls the leaderboard
+          }
+        }
+      };
+
+      const workerCount = Math.min(this.maxConcurrentFetches, batch.length);
+      if (workerCount > 0) {
+        await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      }
+
+      this.status.rateLimited = tripped429;
+      const relevantCount = Math.max(this.relayDids.length, priorityDids.length);
+      this.status.discoveredRepos = relevantCount;
+      const cachedTotal = await this.countSyncedRepos();
+      this.status.syncedRepos = Math.min(cachedTotal, Math.max(relevantCount, cachedTotal > 0 && relevantCount === 0 ? cachedTotal : relevantCount));
+      this.status.hasMoreRepos = remainingUnsynced > 0 || !this.relayExhausted;
+      this.status.lastSyncMs = Date.now();
+    } finally {
+      this.status.syncing = false;
+    }
+
+    return this.getSyncStatus();
+  }
+
+  // ==================== LEADERBOARD QUERIES ====================
+
+  async fetchCachedTrackLeaderboard(
+    trackId: string,
+    opts?: { limit?: number; followingOnly?: boolean; uniqueDrivers?: boolean },
+  ): Promise<LapRecord[]> {
+    const limit = opts?.limit ?? 50;
+    const uniqueDrivers = opts?.uniqueDrivers ?? true;
+    let rows = await this.getCachedRecordsForTrack(trackId);
+
+    if (opts?.followingOnly) {
+      const follows = await this.getFollowDidSet();
+      rows = rows.filter((r) => Boolean(r.did && follows.has(r.did)));
+    }
+
+    rows.sort((a, b) => a.lapMs - b.lapMs || a.createdAt.localeCompare(b.createdAt));
+
+    if (!uniqueDrivers) return rows.slice(0, limit);
+
+    const seenDids = new Set<string>();
+    const deduped: LapRecord[] = [];
+    for (const r of rows) {
+      const key = r.did || r.handle;
+      if (seenDids.has(key)) continue;
+      seenDids.add(key);
+      deduped.push(r);
+      if (deduped.length >= limit) break;
+    }
+    return deduped;
+  }
+
+  async fetchTopRuns(trackId: string, limit = 25): Promise<LapRecord[]> {
+    const cached = await this.fetchCachedTrackLeaderboard(trackId, { limit });
+    if (cached.length > 0) return cached;
+    return this.local.fetchTopRuns(trackId, limit);
+  }
+
+  async fetchPersonalBest(trackId: string): Promise<LapRecord | null> {
+    return this.local.fetchPersonalBest(trackId);
+  }
+
+  /**
+   * Saves locally to IndexedDB IMMEDIATELY (<5ms, never blocked by network!), then when signed in
+   * + `autoPublish` is enabled, publishes the sovereign `com.mike10010100.blueskycircuit.lap`
+   * record straight to the user's PDS, upgrades the local row with its AT-URI, and upserts it
+   * immediately into the client's global cache.
+   */
+  async submitRunDetailed(
+    entry: Omit<LapRecord, 'uri' | 'createdAt'>,
+    opts?: { autoPublish?: boolean; replayBytes?: Uint8Array },
+  ): Promise<SubmitRunDetailedResult> {
+    const autoPublish = opts?.autoPublish ?? true;
+    const session = this.auth.getSession();
+
+    // 1. Always save to LOCAL (DEVICE) IndexedDB FIRST so the run is instant & never lost
+    const localSaved = await this.local.submitRun({
+      ...entry,
+      handle: session?.handle ?? entry.handle,
+      did: session?.did ?? entry.did,
+    });
+
+    if (!session || !autoPublish) {
+      return {
+        record: localSaved,
+        savedLocally: true,
+        publishedToPds: false,
+        publishError: null,
+      };
+    }
+
+    // 2. Publish sovereign record directly to the signed-in user's PDS
+    try {
+      const published = await this.auth.publishLapRecord({
+        trackId: entry.trackId,
+        carId: entry.carId,
+        lapMs: entry.lapMs,
+        sectorMs: entry.sectorMs,
+        simVersion: entry.simVersion,
+        ghostCode: entry.ghostCode,
+        replayBytes: opts?.replayBytes,
+      });
+
+      // Upgrade local IndexedDB entry to the canonical AT-URI (without leaving a duplicate local row)
+      if (localSaved.id && localSaved.id !== published.uri) {
+        await this.local.deleteRun(localSaved.id);
+      }
+      await this.local.submitRun({ ...published.record, id: published.uri });
+      await this.putCachedRecord(published.record);
+      return {
+        record: published.record,
+        savedLocally: true,
+        publishedToPds: true,
+        publishError: null,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn('[BlueSkyCircuit] ATProto PDS lap publish failed (kept in LOCAL storage):', err);
+      return {
+        record: localSaved,
+        savedLocally: true,
+        publishedToPds: false,
+        publishError: msg,
+      };
+    }
+  }
+
+  async submitRun(
+    entry: Omit<LapRecord, 'uri' | 'createdAt'>,
+    opts?: { autoPublish?: boolean; replayBytes?: Uint8Array },
+  ): Promise<LapRecord> {
+    const res = await this.submitRunDetailed(entry, opts);
+    return res.record;
+  }
+
+  async publishExistingLocalRun(
+    record: LapRecord,
+  ): Promise<{ uri: string; cid: string; record: LapRecord }> {
+    const published = await this.auth.publishLapRecord({
+      trackId: record.trackId,
+      carId: record.carId,
+      lapMs: record.lapMs,
+      sectorMs: record.sectorMs,
+      simVersion: record.simVersion,
+      ghostCode: record.ghostCode,
+    });
+    if (record.id && record.id !== published.uri) {
+      await this.local.deleteRun(record.id);
+    }
+    await this.local.submitRun({ ...published.record, id: published.uri });
+    await this.putCachedRecord(published.record);
+    return published;
+  }
+
+  async importGhostCode(rawCode: string): Promise<{ record: LapRecord; ghost: GhostReplayData }> {
+    return this.local.importGhostCode(rawCode);
+  }
+
+  /**
+   * Resolve an AT-URI (`at://did:.../com.mike10010100.blueskycircuit.lap/...`) 100% client-side
+   * (IndexedDB cache -> Slingshot -> Author's sovereign PDS), decode its 20 Hz `BSC1:` ghost, and cache it!
+   */
+  async importAtUriGhost(atUri: string): Promise<{ record: LapRecord; ghost: GhostReplayData }> {
+    const record = await fetchAtUriLapRecord(atUri, this.endpoints);
+    if (!record.ghostCode) {
+      throw new Error('This ATProto lap record does not include an inline BSC1 ghost trajectory');
+    }
+    const ghost = await decodeGhostCode(record.ghostCode);
+    ghost.handle = record.handle || ghost.handle;
+    await this.local.submitRun({ ...record, id: record.uri ?? record.id });
+    await this.putCachedRecord(record);
+    return { record, ghost };
+  }
+
+  // ==================== DIRECT BROWSER JETSTREAM WEBSOCKET ====================
+
+  subscribeLive(listener: (ev: LiveJetstreamEvent) => void): () => void {
+    this.liveListeners.add(listener);
+    if (!this.jetstreamEnabled) {
+      this.jetstreamEnabled = true;
+      this.connectJetstream();
+    }
+    return () => {
+      this.liveListeners.delete(listener);
+      if (this.liveListeners.size === 0) {
+        this.jetstreamEnabled = false;
+        this.disconnectJetstream();
+      }
+    };
+  }
+
+  private emitLive(ev: LiveJetstreamEvent): void {
+    for (const cb of this.liveListeners) {
+      try {
+        cb(ev);
+      } catch {
+        // Isolate subscriber errors
+      }
+    }
+  }
+
+  private connectJetstream(): void {
+    if (typeof WebSocket === 'undefined' || this.jetstreamWs) return;
+    const base = this.endpoints.jetstreamUrl || DEFAULT_JETSTREAM_URL;
+    if (!base) return;
+    const sep = base.includes('?') ? '&' : '?';
+    const wsUrl = `${base}${sep}wantedCollections=${encodeURIComponent(ATPROTO_LAP_NSID)}`;
+
+    try {
+      const ws = new WebSocket(wsUrl);
+      this.jetstreamWs = ws;
+
+      ws.addEventListener('open', () => {
+        this.reconnectAttempt = 0;
+        this.status.jetstreamConnected = true;
+        this.emitLive({ type: 'connected' });
+      });
+
+      ws.addEventListener('message', (msg) => {
+        void this.handleJetstreamFrame(String(msg.data));
+      });
+
+      ws.addEventListener('close', () => {
+        this.jetstreamWs = null;
+        this.status.jetstreamConnected = false;
+        this.emitLive({ type: 'disconnected' });
+        if (this.jetstreamEnabled && this.reconnectTimer === null) {
+          const delayMs = Math.min(30_000, 2000 * Math.pow(2, this.reconnectAttempt++));
+          this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = null;
+            this.connectJetstream();
+          }, delayMs) as unknown as number;
+        }
+      });
+
+      ws.addEventListener('error', () => {
+        try {
+          ws.close();
+        } catch {
+          // Ignore
+        }
+      });
+    } catch {
+      this.status.jetstreamConnected = false;
+    }
+  }
+
+  private async handleJetstreamFrame(rawText: string): Promise<void> {
+    let frame: {
+      did?: string;
+      kind?: string;
+      commit?: {
+        collection?: string;
+        rkey?: string;
+        operation?: string;
+        cid?: string;
+        record?: unknown;
+      };
+    };
+    try {
+      frame = JSON.parse(rawText);
+    } catch {
+      return;
+    }
+
+    if (frame.kind !== 'commit' || !frame.did || !frame.commit) return;
+    const { collection, rkey, operation, cid, record } = frame.commit;
+    if (collection !== ATPROTO_LAP_NSID || !rkey) return;
+
+    const uri = `at://${frame.did}/${collection}/${rkey}`;
+    if (operation === 'delete') {
+      await this.deleteCachedRecord(uri);
+      this.emitLive({ type: 'lap_delete', uri });
+      return;
+    }
+
+    if (operation !== 'create' && operation !== 'update') return;
+    const valid = validateAtprotoLapValue(record);
+    if (!valid) return;
+
+    // Resolve cached handle/avatar if available (avoid extra network calls per frame!)
+    let meta = await this.getRepoMeta(frame.did);
+    if (!meta) {
+      const mini = await resolveMiniDoc(frame.did, this.endpoints).catch(() => null);
+      const prof = this.endpoints.publicAppViewUrl
+        ? await fetchPublicProfile(frame.did, this.endpoints.publicAppViewUrl)
+        : null;
+      meta = {
+        did: frame.did,
+        handle: prof?.handle ?? valid.handleHint ?? mini?.handle ?? frame.did,
+        pdsUrl: mini?.pdsUrl ?? '',
+        avatar: prof?.avatar,
+        lastSyncedMs: Date.now(),
+      };
+      await this.putRepoMeta(meta);
+    }
+
+    const entry: LapRecord = {
+      id: uri,
+      $type: ATPROTO_LAP_NSID,
+      uri,
+      cid,
+      did: frame.did,
+      handle: meta.handle,
+      avatar: meta.avatar,
+      trackId: valid.trackId,
+      carId: valid.carId,
+      lapMs: valid.lapMs,
+      sectorMs: valid.sectorMs,
+      simVersion: valid.simVersion,
+      ghostCode: valid.ghostCode,
+      replayBlob: valid.replayBlob,
+      verifiedHash: valid.verifiedHash,
+      createdAt: valid.createdAt,
+    };
+
+    await this.putCachedRecord(entry);
+    this.status.syncedRepos = await this.countSyncedRepos();
+    this.status.discoveredRepos = Math.max(this.status.discoveredRepos, this.status.syncedRepos);
+    this.emitLive({ type: 'lap_upsert', trackId: entry.trackId, uri, entry });
+  }
+
+  private disconnectJetstream(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.jetstreamWs) {
+      try {
+        this.jetstreamWs.close();
+      } catch {
+        // Ignore
+      }
+      this.jetstreamWs = null;
+    }
+    this.status.jetstreamConnected = false;
+  }
+}

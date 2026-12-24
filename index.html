@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="theme-color" content="#0b4fd6" />
+    <title>BLUE SKY CIRCUIT</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%230b4fd6'/%3E%3Cpath d='M8 46 L26 18 L56 18 L38 46 Z' fill='%23ffffff'/%3E%3Cpath d='M16 42 L30 22 L46 22 L32 42 Z' fill='%23ff3b30'/%3E%3C/svg%3E" />
+  </head>
+  <body>
+    <div id="app">
+      <div id="viewport-frame" class="viewport-frame">
+        <canvas id="game-canvas" role="img" aria-label="Blue Sky Circuit 3D Arcade Racing Viewport"></canvas>
+        <div id="hud-layer" class="hud-layer hidden" aria-hidden="false"></div>
+        <div id="sr-status" class="sr-only" aria-live="polite"></div>
+      </div>
+
+      <main id="menu-layer" class="menu-layer"></main>
+
+      <!-- Native modal dialogs (modern-web-guidance: no redundant role/aria-modal, form method="dialog") -->
+      <dialog id="pause-dialog" class="arcade-dialog" aria-labelledby="pause-title" closedby="closerequest">
+        <h1 id="pause-title">PAUSED</h1>
+        <p class="dialog-sub">BLUE SKY CIRCUIT</p>
+        <form method="dialog" class="dialog-actions">
+          <button value="resume" class="btn btn-primary" autofocus>RESUME RACE</button>
+          <button value="restart" class="btn">RESTART RACE</button>
+          <button value="settings" class="btn">SETTINGS</button>
+          <button value="menu" class="btn btn-danger">EXIT TO MENU</button>
+        </form>
+      </dialog>
+
+      <dialog id="settings-dialog" class="arcade-dialog settings-dialog" aria-labelledby="settings-title" closedby="any">
+        <h1 id="settings-title">SETTINGS</h1>
+        <div id="settings-body" class="settings-body"></div>
+        <form method="dialog" class="dialog-actions">
+          <button value="close" class="btn btn-primary" autofocus>DONE</button>
+        </form>
+      </dialog>
+
+      <dialog id="ghost-dialog" class="arcade-dialog ghost-dialog" aria-labelledby="ghost-title" closedby="any">
+        <h1 id="ghost-title">LEADERBOARD &amp; GHOSTS</h1>
+        <div id="ghost-body" class="ghost-body"></div>
+        <form method="dialog" class="dialog-actions">
+          <button value="close" class="btn btn-primary" autofocus>CLOSE</button>
+        </form>
+      </dialog>
+
+      <dialog id="auth-dialog" class="arcade-dialog auth-dialog" aria-labelledby="auth-title" closedby="any">
+        <h1 id="auth-title">BLUESKY / ATPROTO</h1>
+        <p class="dialog-sub">100% CLIENT-SIDE · SOVEREIGN PDS · ZERO SERVER</p>
+        <div id="auth-body" class="auth-body"></div>
+        <form method="dialog" class="dialog-actions">
+          <button value="close" class="btn" autofocus>CLOSE</button>
+        </form>
+      </dialog>
+
+      <dialog id="p2p-dialog" class="arcade-dialog p2p-dialog" aria-labelledby="p2p-title" closedby="closerequest">
+        <h1 id="p2p-title">LIVE P2P MULTIPLAYER</h1>
+        <p class="dialog-sub">WEBRTC DIRECT P2P · ZERO GAME SERVER · ATPROTO SIGNALING</p>
+        <div id="p2p-body" class="p2p-body"></div>
+        <form method="dialog" class="dialog-actions">
+          <button value="minimize" class="btn">HIDE LOBBY</button>
+        </form>
+      </dialog>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

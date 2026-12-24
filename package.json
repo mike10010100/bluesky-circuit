@@ -1,0 +1,28 @@
+{
+  "name": "bluesky-circuit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5173",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 4173",
+    "verify:sim": "tsx scripts/verify-sim.ts",
+    "verify:fleet": "tsx scripts/verify-fleet.ts",
+    "verify:atproto": "tsx scripts/verify-atproto.ts",
+    "verify:p2p": "tsx scripts/verify-p2p.ts",
+    "verify:browser": "tsx scripts/verify-browser.ts"
+  },
+  "dependencies": {
+    "@atproto/oauth-client-browser": "^0.6.2",
+    "three": "^0.172.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.172.0",
+    "playwright-core": "^1.50.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}

@@ -1,0 +1,86 @@
+import { SIM_VERSION, type GameSettings, type LapRecord } from '../sim/types';
+
+const SETTINGS_KEY = 'bsc_settings_v1';
+const RECORDS_KEY = 'bsc_records_v1';
+
+export const DEFAULT_SETTINGS: GameSettings = {
+  cameraMode: 'chase-far',
+  retroFilter: false, // Sharp flat-shaded polygons by default + toggleable retro CRT
+  aspectPreset: 'auto',
+  manualTransmission: false,
+  difficulty: 'pro',
+  aiCount: 23, // 24-car full grid including player
+  lapsOverride: 0,
+  sfxVolume: 0.72,
+  musicVolume: 0.45,
+  muted: false,
+  cameraShake: true,
+  speedUnit: 'kmh',
+  playerTag: 'YOU',
+  splitLayout: '2p-horizontal',
+  vrHorizonLock: true,
+  hapticsEnabled: true,
+  hapticsIntensity: 0.9,
+  atprotoRelayUrl: 'https://relay1.us-east.bsky.network',
+  autoPublishLaps: true,
+};
+
+export function loadSettings(): GameSettings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return { ...DEFAULT_SETTINGS };
+    const parsed = JSON.parse(raw) as Partial<GameSettings>;
+    return { ...DEFAULT_SETTINGS, ...parsed };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+export function saveSettings(settings: GameSettings): void {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore private-mode storage errors
+  }
+}
+
+export function loadLocalBestRecords(): Record<string, LapRecord> {
+  try {
+    const raw = localStorage.getItem(RECORDS_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as Record<string, LapRecord>;
+  } catch {
+    return {};
+  }
+}
+
+export function saveLocalLapRecord(
+  trackId: string,
+  carId: string,
+  lapMs: number,
+  sectorMs: number[],
+): { isNewBest: boolean; record: LapRecord } {
+  const all = loadLocalBestRecords();
+  const prev = all[trackId];
+  const record: LapRecord = {
+    $type: 'com.mike10010100.blueskycircuit.lap',
+    handle: 'LOCAL',
+    trackId,
+    carId,
+    lapMs,
+    sectorMs,
+    simVersion: SIM_VERSION,
+    createdAt: new Date().toISOString(),
+  };
+
+  if (!prev || lapMs < prev.lapMs) {
+    all[trackId] = record;
+    try {
+      localStorage.setItem(RECORDS_KEY, JSON.stringify(all));
+    } catch {
+      // Ignore storage quota errors
+    }
+    return { isNewBest: true, record };
+  }
+  return { isNewBest: false, record: prev };
+}
