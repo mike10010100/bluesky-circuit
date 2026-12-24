@@ -3,6 +3,16 @@ import { RaceSimulation } from '../sim/raceState';
 import type { CameraMode, GameSettings, ParMedal } from '../sim/types';
 import type { ChampionshipSession } from '../storage/saveData';
 
+function escapeHtml(s: string): string {
+  return String(s)
+    .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export function formatLapTime(ms: number | null): string {
   if (ms === null || !Number.isFinite(ms) || ms <= 0) return '--:--.--';
   const totalCs = Math.floor(ms / 10);
@@ -562,8 +572,8 @@ export class RaceHud {
         (c) => `
         <tr class="${c.isPlayer ? 'is-player' : c.isRemoteHuman ? 'is-remote-peer' : ''}">
           <td>${c.position}${ordinalSuffix(c.position)}</td>
-          <td>${c.name}${c.isRemoteHuman ? ' <span class="pds-badge">P2P</span>' : ''}</td>
-          <td>${c.spec.name}</td>
+          <td>${escapeHtml(c.name)}${c.isRemoteHuman ? ' <span class="pds-badge">P2P</span>' : ''}</td>
+          <td>${escapeHtml(c.spec.name)}</td>
           <td>${formatLapTime(c.bestLapMs)}</td>
         </tr>`,
       )
@@ -594,7 +604,7 @@ export class RaceHud {
           (st, idx) => `
           <tr class="${st.isPlayer ? 'is-player' : ''}">
             <td>${idx + 1}${ordinalSuffix(idx + 1)}</td>
-            <td>${st.name}</td>
+            <td>${escapeHtml(st.name)}</td>
             <td><strong>${st.points} PTS</strong></td>
             <td>${st.wins}W</td>
           </tr>`,
@@ -602,7 +612,7 @@ export class RaceHud {
         .join('');
       const cupTitle = champ.completed
         ? `CHAMPIONSHIP COMPLETE · ${ctx.finishUnlocks?.cupRank ?? 1}${ordinalSuffix(ctx.finishUnlocks?.cupRank ?? 1)} OVERALL`
-        : `${champ.cupName} STANDINGS (AFTER ROUND ${champ.currentRound}/${champ.trackIds.length})`;
+        : `${escapeHtml(champ.cupName)} STANDINGS (AFTER ROUND ${champ.currentRound}/${champ.trackIds.length})`;
       champSection = `
         <div class="finish-champ-box">
           <div class="finish-kicker">${cupTitle}</div>
@@ -625,7 +635,7 @@ export class RaceHud {
 
     this.finishOverlayEl.innerHTML = `
       <div class="finish-card">
-        <div class="finish-kicker">CHECKERED FLAG · ${sim.config.track.name}</div>
+        <div class="finish-kicker">CHECKERED FLAG · ${escapeHtml(sim.config.track.name)}</div>
         <h2 class="finish-place">${p.position}<span>${ordinalSuffix(p.position)}</span> PLACE</h2>
         ${unlockBanner}
         <div class="finish-stats">

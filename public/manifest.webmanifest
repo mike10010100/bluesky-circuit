@@ -1,0 +1,20 @@
+{
+  "name": "Blue Sky Circuit",
+  "short_name": "Blue Sky",
+  "description": "100% browser-based 1990s low-poly arcade racer with 48 circuits, 75 machines, ATProto global leaderboards, and live P2P WebRTC multiplayer.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#050b18",
+  "theme_color": "#0b4fd6",
+  "categories": ["games", "entertainment"],
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

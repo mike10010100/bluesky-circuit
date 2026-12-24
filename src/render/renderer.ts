@@ -267,6 +267,8 @@ export class ArcadeRenderer {
         theme,
         car.isPlayer,
         car.isRemoteHuman ? car.name : undefined,
+        car.isRemoteHuman ? car.avatarUrl : undefined,
+        Boolean(car.isRemoteHuman && sim.config.noRemoteContact),
       );
       this.raceScene.add(rig.root);
       return rig;

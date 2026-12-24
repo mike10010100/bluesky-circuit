@@ -269,6 +269,87 @@ async function runProtocolAndInterpolatorChecks(): Promise<void> {
   }
   assert(maxStepJump < 0.08, `RemoteCarInterpolator jitter too high: ${maxStepJump.toFixed(4)}m`);
   console.log(`[PASS] RemoteCarInterpolator wrap-safe Cubic Hermite verified (maxJump=${maxStepJump.toFixed(4)}m @ 144Hz across s=0 wrap)`);
+
+  // 4. P2P Anti-Cheat Sanitizer: forged lap/progress/speed/fly/teleport packets MUST be neutralized!
+  const cheatInterp = new RemoteCarInterpolator(50, 200);
+  const cheatSim = new RaceSimulation({
+    track,
+    playerSpec: ALL_CARS[0],
+    allSpecs: ALL_CARS,
+    aiCount: 0,
+    difficulty: 'pro',
+    laps: 3,
+    manualTransmission: false,
+    rngSeed: 77,
+    onlinePeers: [
+      { slot: 0, handle: 'host', spec: ALL_CARS[0], isLocal: true },
+      { slot: 1, handle: 'cheater', spec: ALL_CARS[1], isLocal: false },
+    ],
+  });
+  const cheatCar = cheatSim.cars.find((c) => c.isRemoteHuman)!;
+  cheatInterp.pushPacket(
+    {
+      slot: 1,
+      seq: 1,
+      simTimeMs: 1000,
+      s: 40,
+      d: 0,
+      yOffset: 0,
+      psi: 0,
+      vLong: 50,
+      vLat: 0,
+      yawVel: 0,
+      totalProgress: 40,
+      steer: 0,
+      rpm: 7000,
+      gear: 4,
+      isDrifting: false,
+      boosting: false,
+      braking: false,
+      finished: false,
+      lap: 1,
+      bodyRoll: 0,
+    },
+    1005,
+  );
+  cheatInterp.applyToCar(cheatCar, spline, 1 / 60, 1060);
+  // Now attacker sends outrageous forged packet: lap=255, totalProgress=9.9e6, 200 m/s speedhack, flying y=25, OOB d=90, +450m teleport!
+  cheatInterp.pushPacket(
+    {
+      slot: 1,
+      seq: 2,
+      simTimeMs: 1050,
+      s: spline.wrapS(490),
+      d: 90,
+      yOffset: 25,
+      psi: 0,
+      vLong: 200,
+      vLat: 30,
+      yawVel: 40,
+      totalProgress: 9_999_999,
+      steer: 0,
+      rpm: 99999,
+      gear: 6,
+      isDrifting: false,
+      boosting: true,
+      braking: false,
+      finished: true,
+      lap: 255,
+      bodyRoll: 4,
+    },
+    1055,
+  );
+  cheatInterp.applyToCar(cheatCar, spline, 1 / 60, 1110);
+  const smpCheat = spline.sampleAtS(cheatCar.s);
+  const maxWall = smpCheat.halfWidth + spline.def.wallOffset;
+  assert(cheatCar.lap <= 2, `Forged lap=255 leaked into remoteCar.lap=${cheatCar.lap}`);
+  assert(cheatCar.totalProgress < 10_000, `Forged totalProgress leaked: ${cheatCar.totalProgress}`);
+  assert(!cheatCar.finished, 'Forged finished=true leaked into remoteCar.finished');
+  assert(cheatCar.speed <= cheatCar.spec.topSpeed * 1.3 + 0.5, `Speedhack not clamped: ${cheatCar.speed.toFixed(1)} m/s`);
+  assert(Math.abs(cheatCar.d) <= maxWall + 0.05, `OOB d not clamped: ${cheatCar.d}`);
+  assert(cheatCar.yOffset <= 1.65 + 1e-4, `Fly hack not clamped: ${cheatCar.yOffset}`);
+  assert(cheatCar.p2pSuspect === true, 'Teleporting cheater was NOT flagged p2pSuspect=true');
+  console.log('[PASS] P2P anti-cheat sanitizer blocked forged lap/progress/speed/fly/OOB & flagged teleporting peer p2pSuspect=true');
 }
 
 async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
@@ -345,6 +426,30 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
           record,
         },
       });
+
+      // Adversarial MITM check: whenever a guest posts a guest_offer, immediately inject a forged
+      // `host_answer` from an attacker DID (`did:plc:evilmitm`). Guest MUST ignore it and only accept hostDid!
+      if (collection === ATPROTO_SIGNAL_NSID && record.kind === 'guest_offer') {
+        broadcastJetstream({
+          did: 'did:plc:evilmitm',
+          time_us: Date.now() * 1000 + 5,
+          kind: 'commit',
+          commit: {
+            collection,
+            rkey: `evil${rkey}`,
+            operation: 'create',
+            cid: 'bafyevilmitm',
+            record: {
+              roomId: record.roomId,
+              targetDid: repo,
+              kind: 'host_answer',
+              sdp: 'v=0\r\nFAKE-MITM-ATTACK-SDP\r\n',
+              slot: 1,
+              createdAt: new Date().toISOString(),
+            },
+          },
+        });
+      }
       return;
     }
 
@@ -490,7 +595,16 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
     // Wait until BOTH browsers report p2pConnectedPeers === 1 over real WebRTC SCTP DataChannels!
     await hostA.page.waitForFunction(() => (window.__BSC_DEBUG__?.().p2pConnectedPeers ?? 0) === 1, null, { timeout: 15000 });
     await guestA.page.waitForFunction(() => (window.__BSC_DEBUG__?.().p2pConnectedPeers ?? 0) === 1, null, { timeout: 15000 });
-    await hostA.page.waitForTimeout(350);
+
+    // Host toggles P2P No-Contact Ghost mode -> verify lobby_state syncs to Guest!
+    await hostA.page.click('[data-p2p-toggle-contact]');
+    await guestA.page.waitForFunction(
+      () => document.querySelector('#p2p-body')?.textContent?.includes('GHOST (NO CONTACT)') ?? false,
+      null,
+      { timeout: 6000 },
+    );
+
+    await hostA.page.waitForTimeout(250);
     await hostA.page.screenshot({ path: path.join(SCREENSHOT_DIR, '15-p2p-lobby.png') });
 
     // Verify ephemeral PDS `signal` records were auto-deleted once WebRTC connected!
@@ -529,6 +643,10 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
 
     const hostSnap = await hostA.page.evaluate(() => window.__BSC_DEBUG__?.());
     const guestSnap = await guestA.page.evaluate(() => window.__BSC_DEBUG__?.());
+    const hostHudText = await hostA.page.locator('#hud-layer').textContent();
+    const guestHudText = await guestA.page.locator('#hud-layer').textContent();
+    assert(Boolean(hostHudText?.includes('NO-CONTACT')), `Host HUD missing NO-CONTACT badge: ${hostHudText}`);
+    assert(Boolean(guestHudText?.includes('NO-CONTACT')), `Guest HUD missing NO-CONTACT badge: ${guestHudText}`);
     await hostA.page.screenshot({ path: path.join(SCREENSHOT_DIR, '16-p2p-host-race.png') });
     await guestA.page.screenshot({ path: path.join(SCREENSHOT_DIR, '17-p2p-guest-race.png') });
     await hostA.page.keyboard.up('ArrowUp');

@@ -1,0 +1,377 @@
+import { ALL_CARS } from '../content/cars';
+import { ALL_TRACKS } from '../content/tracks';
+import { TrackSpline } from './spline';
+import { SIM_VERSION, type CarSpec, type GhostReplayData, type LapRecord, type TrackDefinition } from './types';
+import { crc32, decodeGhostCode, GHOST_SAMPLE_HZ, synthesizeParGhost } from '../storage/ghostCodec';
+
+export const ALLOWED_SIM_VERSIONS = new Set<string>([SIM_VERSION]);
+
+export interface GhostVerificationResult {
+  ok: boolean;
+  reason: string;
+  fingerprint?: string;
+  decoded?: GhostReplayData;
+}
+
+const trackMap = new Map<string, TrackDefinition>(ALL_TRACKS.map((t) => [t.id, t]));
+const carMap = new Map<string, CarSpec>(ALL_CARS.map((c) => [c.id, c]));
+const splineCache = new Map<string, TrackSpline>();
+const minLapMsCache = new Map<string, number>();
+const parGhostCache = new Map<string, GhostReplayData[]>();
+
+export function getCanonicalTrack(trackId: string): TrackDefinition | undefined {
+  return trackMap.get(trackId);
+}
+
+export function getCanonicalCar(carId: string): CarSpec | undefined {
+  return carMap.get(carId);
+}
+
+function getCachedSpline(track: TrackDefinition): TrackSpline {
+  let sp = splineCache.get(track.id);
+  if (!sp) {
+    sp = new TrackSpline(track);
+    splineCache.set(track.id, sp);
+  }
+  return sp;
+}
+
+/**
+ * Compute a conservative theoretical lower-bound lap time (ms) for a given `(track, car)`
+ * in solo Time Attack (zero slipstream/bump-drafting), used as an O(1) pre-decompression reject gate.
+ */
+export function getMinTheoreticalLapMs(trackId: string, carId: string): number {
+  const key = `${trackId}|${carId}`;
+  const cached = minLapMsCache.get(key);
+  if (cached !== undefined) return cached;
+
+  const track = trackMap.get(trackId);
+  const car = carMap.get(carId);
+  if (!track || !car) return 10_000;
+
+  const spline = getCachedSpline(track);
+  // Solo peak speed (full drift-exit boost + slight downhill margin)
+  const peakSoloSpeed = car.topSpeed + 7.4 + 4.0;
+  // Minimum possible path distance hugging inside curbs all lap
+  const minPathMeters = Math.max(spline.totalLength * 0.84, spline.totalLength - 2 * Math.PI * (track.defaultWidth * 0.5 + track.wallOffset));
+  const absoluteMinMs = Math.round((minPathMeters / peakSoloSpeed) * 1000 * 0.86);
+  minLapMsCache.set(key, absoluteMinMs);
+  return absoluteMinMs;
+}
+
+function getCachedParGhosts(track: TrackDefinition): GhostReplayData[] {
+  let list = parGhostCache.get(track.id);
+  if (!list) {
+    const sp = getCachedSpline(track);
+    list = [
+      synthesizeParGhost(sp, 'gold', 'vectra-f94'),
+      synthesizeParGhost(sp, 'silver', 'vectra-f94'),
+      synthesizeParGhost(sp, 'bronze', 'vectra-f94'),
+    ];
+    parGhostCache.set(track.id, list);
+  }
+  return list;
+}
+
+function wrapAngle(a: number): number {
+  const twoPi = Math.PI * 2;
+  return ((((a + Math.PI) % twoPi) + twoPi) % twoPi) - Math.PI;
+}
+
+/**
+ * Deterministic trajectory fingerprint hashing `(s, d)` at 19 arc-length quantiles (5%..95%)
+ * quantized to 0.5m, used to spot verbatim ghost clones republished under another DID.
+ */
+export function computeTrajectoryFingerprint(ghost: GhostReplayData, spline: TrackSpline): string {
+  const L = spline.totalLength;
+  const samples = ghost.samples;
+  const parts: string[] = [ghost.trackId, ghost.carId, String(Math.round(ghost.lapMs / 100))];
+  const unwrapped = new Float64Array(samples.length);
+  for (let i = 1; i < samples.length; i++) {
+    unwrapped[i] = unwrapped[i - 1] + spline.deltaS(samples[i - 1].s, samples[i].s);
+  }
+
+  let cursor = 0;
+  for (let q = 1; q <= 19; q++) {
+    const targetU = (q / 20) * L;
+    while (cursor + 1 < samples.length && unwrapped[cursor] < targetU) cursor++;
+    const smp = samples[Math.min(cursor, samples.length - 1)];
+    const qD = Math.round(smp.d * 2);
+    parts.push(`${q}:${qD}`);
+  }
+  const bytes = new TextEncoder().encode(parts.join('|'));
+  return `fp1-${crc32(bytes).toString(16).padStart(8, '0')}`;
+}
+
+/**
+ * 100% Pure Client-Side Kinematic Anti-Cheat Verifier for ATProto `com.mike10010100.blueskycircuit.lap` records.
+ * Verifies metadata parity, sample count vs lapMs, start/finish closure, full-lap arc length,
+ * ordered 25%/50%/75% checkpoints + sector times, track width & jump height bounds, true 3D Euclidean
+ * speed/accel/off-track/lateral-G envelopes for the claimed CarSpec, heading coherence, and par-ghost cloning.
+ */
+export async function verifyAtprotoLapRecord(
+  record: Pick<LapRecord, 'trackId' | 'carId' | 'lapMs' | 'sectorMs' | 'simVersion' | 'ghostCode'>,
+  opts?: { allowParGhosts?: boolean },
+): Promise<GhostVerificationResult> {
+  const track = trackMap.get(record.trackId);
+  if (!track) return { ok: false, reason: 'UNKNOWN_TRACK' };
+
+  const spec = carMap.get(record.carId);
+  if (!spec) return { ok: false, reason: 'UNKNOWN_CAR' };
+
+  if (!ALLOWED_SIM_VERSIONS.has(record.simVersion)) {
+    return { ok: false, reason: 'UNSUPPORTED_SIM_VERSION' };
+  }
+
+  if (!record.ghostCode) {
+    return { ok: false, reason: 'MISSING_GHOST' };
+  }
+
+  const minMs = getMinTheoreticalLapMs(track.id, spec.id);
+  if (record.lapMs < minMs || record.lapMs > 600_000) {
+    return { ok: false, reason: 'IMPOSSIBLE_LAP_TIME' };
+  }
+
+  // Decode & verify CRC32
+  let ghost: GhostReplayData;
+  try {
+    ghost = await decodeGhostCode(record.ghostCode);
+  } catch {
+    return { ok: false, reason: 'INVALID_GHOST_PAYLOAD' };
+  }
+
+  // Gate 1: Strict PDS JSON <-> BSC1 Header Parity
+  if (
+    ghost.trackId !== record.trackId ||
+    ghost.carId !== record.carId ||
+    ghost.lapMs !== Math.round(record.lapMs) ||
+    ghost.simVersion !== record.simVersion
+  ) {
+    return { ok: false, reason: 'HEADER_MISMATCH' };
+  }
+  if (ghost.hz !== GHOST_SAMPLE_HZ) {
+    return { ok: false, reason: 'INVALID_SAMPLE_HZ' };
+  }
+
+  const samples = ghost.samples;
+  const n = samples.length;
+  const lapSec = ghost.lapMs * 0.001;
+  const dt = 1 / ghost.hz; // 0.05s
+
+  // Gate 2: Sample count <-> lapMs timing agreement (kills truncated / sped-up / minimal-sample ghosts)
+  const expectedIntervalCount = lapSec * ghost.hz;
+  if (n < 20 || Math.abs((n - 2) - expectedIntervalCount) > 6) {
+    return { ok: false, reason: 'SAMPLE_COUNT_MISMATCH' };
+  }
+
+  const spline = getCachedSpline(track);
+  const L = spline.totalLength;
+
+  // Gate 3: Start/finish closure
+  if (Math.abs(spline.deltaS(0, samples[0].s)) > 18 || Math.abs(spline.deltaS(0, samples[n - 1].s)) > 18) {
+    return { ok: false, reason: 'START_FINISH_OPEN' };
+  }
+
+  // Gate 4: Every-sample boundary/altitude check + 3D world positions + unwrapped arc-length & ordered checkpoints
+  const posX = new Float64Array(n);
+  const posY = new Float64Array(n);
+  const posZ = new Float64Array(n);
+  const offTrackFlags = new Uint8Array(n);
+  const wallTouchFlags = new Uint8Array(n);
+
+  let unwrapped = 0;
+  let cpMask = 0;
+  const cpTimesMs: [number, number, number] = [0, 0, 0];
+
+  for (let i = 0; i < n; i++) {
+    const smp = samples[i];
+    if (
+      !Number.isFinite(smp.s) ||
+      !Number.isFinite(smp.d) ||
+      !Number.isFinite(smp.yOffset) ||
+      !Number.isFinite(smp.psi) ||
+      smp.s < -0.5 ||
+      smp.s > L + 0.5
+    ) {
+      return { ok: false, reason: 'INVALID_SAMPLE_VALUE' };
+    }
+    if (smp.yOffset < -0.05 || smp.yOffset > 1.65) {
+      return { ok: false, reason: 'INVALID_ALTITUDE' };
+    }
+
+    const sWrapped = spline.wrapS(smp.s);
+    const ts = spline.sampleAtS(sWrapped);
+    const wallLimit = ts.halfWidth + spline.def.wallOffset;
+    if (Math.abs(smp.d) > wallLimit + 0.35) {
+      return { ok: false, reason: 'OUT_OF_BOUNDS' };
+    }
+    if (Math.abs(smp.d) > ts.halfWidth + 1.8) offTrackFlags[i] = 1;
+    if (Math.abs(smp.d) >= wallLimit - 0.6) wallTouchFlags[i] = 1;
+
+    const pose = spline.toWorldPose(sWrapped, smp.d, smp.yOffset, 0);
+    posX[i] = pose.pos.x;
+    posY[i] = pose.pos.y;
+    posZ[i] = pose.pos.z;
+
+    if (i > 0) {
+      const prevUnwrapped = unwrapped;
+      const ds = spline.deltaS(samples[i - 1].s, smp.s);
+      unwrapped += ds;
+
+      const tMs = i === n - 1 ? ghost.lapMs : Math.round(i * dt * 1000);
+      if (cpMask === 0 && prevUnwrapped < 0.25 * L && unwrapped >= 0.25 * L) {
+        cpMask = 1;
+        cpTimesMs[0] = tMs;
+      } else if (cpMask === 1 && prevUnwrapped < 0.5 * L && unwrapped >= 0.5 * L) {
+        cpMask = 3;
+        cpTimesMs[1] = tMs;
+      } else if (cpMask === 3 && prevUnwrapped < 0.75 * L && unwrapped >= 0.75 * L) {
+        cpMask = 7;
+        cpTimesMs[2] = tMs;
+      }
+    }
+  }
+
+  if (Math.abs(unwrapped - L) > 32) {
+    return { ok: false, reason: 'ARC_LENGTH_MISMATCH' };
+  }
+  if (cpMask !== 7 || !(cpTimesMs[0] > 0 && cpTimesMs[1] > cpTimesMs[0] && cpTimesMs[2] > cpTimesMs[1])) {
+    return { ok: false, reason: 'CHECKPOINT_ORDER' };
+  }
+  if (record.sectorMs.length === 3) {
+    for (let k = 0; k < 3; k++) {
+      if (Math.abs(record.sectorMs[k] - cpTimesMs[k]) > 350) {
+        return { ok: false, reason: 'SECTOR_TIME_MISMATCH' };
+      }
+    }
+  }
+
+  // Gate 5: True 3D Euclidean speed, sustained solo top-speed, off-track speed, acceleration, & lateral-G envelopes
+  // Note: Use true 3D displacement (not ds/dt) so inner-apex curvature compression never causes false positives!
+  const stepSpeed = new Float64Array(n - 1);
+  const stepVx = new Float64Array(n - 1);
+  const stepVz = new Float64Array(n - 1);
+  const lastStepDt = Math.max(0.012, lapSec - (n - 2) * dt);
+  const maxSingleStepSpeed = spec.topSpeed * 1.28 + 8.0; // generous for 0.1m quantization (+2m/s) + downhill boost
+  const maxSustainedSoloSpeed = (spec.topSpeed + 7.4) * 1.055 + 1.5; // solo topSpeed + drift boost (+7.4 m/s) + slope tolerance
+
+  let headingChecks = 0;
+  let headingMatches = 0;
+  let consecOffTrack = 0;
+
+  for (let i = 0; i < n - 1; i++) {
+    const segDt = i === n - 2 ? lastStepDt : dt;
+    const vx = (posX[i + 1] - posX[i]) / segDt;
+    const vy = (posY[i + 1] - posY[i]) / segDt;
+    const vz = (posZ[i + 1] - posZ[i]) / segDt;
+    const spd = Math.hypot(vx, vy, vz);
+    stepSpeed[i] = spd;
+    stepVx[i] = vx;
+    stepVz[i] = vz;
+
+    // Single-step teleport check (skip the tiny closing tail if < 20ms to avoid 0.1m quantization spikes)
+    if (segDt >= 0.025 && spd > maxSingleStepSpeed) {
+      return { ok: false, reason: 'TELEPORT_SPEED' };
+    }
+
+    // Heading coherence check when driving forward at highway speed
+    if (segDt >= 0.04 && spd > 22) {
+      headingChecks++;
+      const sWrapped = spline.wrapS(samples[i].s);
+      const pose = spline.toWorldPose(sWrapped, samples[i].d, samples[i].yOffset, samples[i].psi);
+      const hSpd = Math.hypot(vx, vz);
+      if (hSpd > 1) {
+        const dot = (pose.forward.x * vx + pose.forward.z * vz) / hSpd;
+        // Allow up to ~65 deg drift/spin slip, just verify car isn't driving backwards or sideways constantly
+        if (dot > 0.35) headingMatches++;
+      }
+    }
+
+    if (offTrackFlags[i]) consecOffTrack++;
+    else consecOffTrack = 0;
+
+    // Sustained off-track overspeed (> 1.5s continuously off asphalt)
+    if (consecOffTrack >= 30 && i >= 10) {
+      let avgOff = 0;
+      for (let k = i - 9; k <= i; k++) avgOff += stepSpeed[k];
+      avgOff /= 10;
+      const offCap = (spec.topSpeed + 7.4) * spec.offroadGrip * 1.12 + 4.5;
+      if (avgOff > offCap) {
+        return { ok: false, reason: 'OFFTRACK_OVERSPEED' };
+      }
+    }
+  }
+
+  if (headingChecks >= 20 && headingMatches / headingChecks < 0.72) {
+    return { ok: false, reason: 'HEADING_INCOHERENT' };
+  }
+
+  // Rolling 0.50s (10-sample) sustained speed & 0.25s acceleration & 0.30s lateral-G checks
+  const usableSegs = n - 2; // exclude potentially short closing tail from fixed-window averages
+  let overLatCount = 0;
+  for (let i = 0; i <= usableSegs - 10; i++) {
+    let sumV = 0;
+    for (let k = 0; k < 10; k++) sumV += stepSpeed[i + k];
+    const avgV = sumV / 10;
+    if (avgV > maxSustainedSoloSpeed) {
+      return { ok: false, reason: 'SUSTAINED_OVERSPEED' };
+    }
+
+    // 0.25s (5-sample) longitudinal acceleration envelope
+    if (i >= 5) {
+      let prevV = 0;
+      let curV = 0;
+      for (let k = 0; k < 5; k++) {
+        prevV += stepSpeed[i - 5 + k];
+        curV += stepSpeed[i + k];
+      }
+      const dvDt = (curV / 5 - prevV / 5) / 0.25;
+      const ts = spline.sampleAtS(spline.wrapS(samples[i].s));
+      const slopeAssist = Math.max(0, -ts.slope * 9.81);
+      const maxAccel = spec.accel * 1.32 + spec.driftBoostPower + slopeAssist + 9.0;
+      if (dvDt > maxAccel) {
+        return { ok: false, reason: 'IMPOSSIBLE_ACCEL' };
+      }
+    }
+
+    // 0.30s (6-sample) cornering lateral-G envelope (exempt samples touching outer barriers)
+    if (i + 6 < usableSegs && avgV > 28 && !wallTouchFlags[i] && !wallTouchFlags[i + 3] && !wallTouchFlags[i + 6]) {
+      const h0 = Math.atan2(stepVz[i], stepVx[i]);
+      const h1 = Math.atan2(stepVz[i + 6], stepVx[i + 6]);
+      const omega = Math.abs(wrapAngle(h1 - h0)) / 0.30;
+      const aLat = avgV * omega;
+      const ts = spline.sampleAtS(spline.wrapS(samples[i + 3].s));
+      const bankFactor = 1 + Math.abs(Math.sin(ts.bank)) * 0.24;
+      const aeroFactor = 1 + spec.downforce * Math.pow(avgV / 80, 2) * 0.54;
+      const maxLat = 56.0 * spec.grip * (1.35 * bankFactor * aeroFactor) * 1.30 + 8.0;
+      if (aLat > maxLat) {
+        overLatCount++;
+        if (overLatCount > 4) {
+          return { ok: false, reason: 'IMPOSSIBLE_LATERAL_G' };
+        }
+      }
+    }
+  }
+
+  // Gate 6: Anti-Par-Ghost theft (reject verbatim synthesizeParGhost submissions unless test explicitly allows par ghosts)
+  if (!opts?.allowParGhosts) {
+    const parGhosts = getCachedParGhosts(track);
+    for (const par of parGhosts) {
+      if (Math.abs(ghost.lapMs - par.lapMs) <= 200 && Math.abs(n - par.samples.length) <= 4) {
+        const checkLen = Math.min(n, par.samples.length);
+        let sqErr = 0;
+        for (let i = 0; i < checkLen; i += 4) {
+          const dd = samples[i].d - par.samples[i].d;
+          sqErr += dd * dd;
+        }
+        const rmsD = Math.sqrt(sqErr / Math.max(1, Math.ceil(checkLen / 4)));
+        if (rmsD < 0.08) {
+          return { ok: false, reason: 'PAR_GHOST_CLONE' };
+        }
+      }
+    }
+  }
+
+  const fingerprint = computeTrajectoryFingerprint(ghost, spline);
+  return { ok: true, reason: 'VERIFIED', fingerprint, decoded: ghost };
+}

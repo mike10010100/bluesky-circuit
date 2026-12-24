@@ -49,6 +49,7 @@ export interface MenuState {
   p2pSnapshot: P2PSessionSnapshot;
   p2pAiCount: number;
   p2pLaps: number;
+  p2pNoContact: boolean;
   statusBanner: string | null;
 }
 
@@ -64,6 +65,7 @@ export interface MenuCallbacks {
   onSelectGhostTarget: (target: GhostTargetKind) => void;
   onChangeP2PAi: (count: number) => void;
   onChangeP2PLaps: (laps: number) => void;
+  onChangeP2PNoContact: (noContact: boolean) => void;
   onHostP2PAtproto: () => void;
   onHostP2PManual: () => void;
   onJoinP2PInput: (raw: string) => Promise<{ ok: boolean; message: string }>;
@@ -116,6 +118,7 @@ export function renderMainMenu(
     p2pSnapshot,
     p2pAiCount,
     p2pLaps,
+    p2pNoContact,
     statusBanner,
   } = state;
 
@@ -399,11 +402,10 @@ export function renderMainMenu(
             </select>
           </label>
           <label>
-            <span>AI SKILL</span>
-            <select data-diff>
-              <option value="novice" ${settings.difficulty === 'novice' ? 'selected' : ''}>NOVICE</option>
-              <option value="pro" ${settings.difficulty === 'pro' ? 'selected' : ''}>PRO</option>
-              <option value="ace" ${settings.difficulty === 'ace' ? 'selected' : ''}>ACE</option>
+            <span>COLLISION</span>
+            <select data-p2p-contact>
+              <option value="contact" ${!p2pNoContact ? 'selected' : ''}>FULL CONTACT</option>
+              <option value="ghost" ${p2pNoContact ? 'selected' : ''}>GHOST (NO CONTACT)</option>
             </select>
           </label>
         </div>
@@ -562,6 +564,9 @@ export function renderMainMenu(
   container.querySelector<HTMLSelectElement>('[data-p2p-laps]')?.addEventListener('change', (e) => {
     callbacks.onChangeP2PLaps(Number((e.target as HTMLSelectElement).value));
   });
+  container.querySelector<HTMLSelectElement>('[data-p2p-contact]')?.addEventListener('change', (e) => {
+    callbacks.onChangeP2PNoContact((e.target as HTMLSelectElement).value === 'ghost');
+  });
   container.querySelector('[data-host-p2p-atproto]')?.addEventListener('click', () => callbacks.onHostP2PAtproto());
   container.querySelector('[data-host-p2p-manual]')?.addEventListener('click', () => callbacks.onHostP2PManual());
   container.querySelector('[data-open-p2p-lobby]')?.addEventListener('click', () => callbacks.onOpenP2PDialog());
@@ -602,6 +607,7 @@ export function renderP2PLobbyDialog(
     onAcceptManualAnswer: (code: string) => Promise<{ ok: boolean; message: string }>;
     onPostInviteToBluesky: (inviteUrl: string) => Promise<{ ok: boolean; message: string; bskyUrl?: string }>;
     onChangeLocalCar: (carId: string) => void;
+    onChangeNoContact: (noContact: boolean) => void;
     onToggleReady: () => void;
     onStartLiveRace: () => void;
     onLeaveLobby: () => Promise<void>;
@@ -635,6 +641,7 @@ export function renderP2PLobbyDialog(
           <th>P${p.slot + 1}</th>
           <td>
             <span class="lb-driver">
+              ${p.avatar ? `<img class="lb-avatar" src="${escapeAttr(p.avatar)}" alt="" />` : ''}
               <span>${escapeHtml(handleLabel)}</span>
               ${p.isHost ? '<span class="pds-badge">HOST</span>' : ''}
               ${isMe ? '<span class="pill">YOU</span>' : ''}
@@ -724,7 +731,14 @@ export function renderP2PLobbyDialog(
         <span class="pill ${connectedOthers > 0 ? 'pill-live' : ''}">${connectedOthers > 0 ? `P2P CONNECTED · ${snapshot.averageRttMs || 1}ms RTT` : 'AWAITING PEERS'}</span>
       </div>
       <div class="p2p-room-meta">
-        ${escapeHtml(track.name)} · ${snapshot.config.laps} LAPS · ${snapshot.config.aiCount > 0 ? `+${snapshot.config.aiCount} AI` : 'HUMANS ONLY'}
+        <span>${escapeHtml(track.name)} · ${snapshot.config.laps} LAPS · ${snapshot.config.aiCount > 0 ? `+${snapshot.config.aiCount} AI` : 'HUMANS ONLY'} · ${snapshot.config.noContact ? 'GHOST (NO CONTACT)' : 'FULL CONTACT'}</span>
+        ${
+          isHost
+            ? `<button type="button" class="hud-chip-btn" data-p2p-toggle-contact>
+                ${snapshot.config.noContact ? 'MODE: GHOST (NO CONTACT)' : 'MODE: FULL CONTACT'}
+              </button>`
+            : ''
+        }
       </div>
     </div>
 
@@ -768,6 +782,9 @@ export function renderP2PLobbyDialog(
 
   body.querySelector<HTMLSelectElement>('[data-p2p-my-car]')?.addEventListener('change', (e) => {
     callbacks.onChangeLocalCar((e.target as HTMLSelectElement).value);
+  });
+  body.querySelector<HTMLButtonElement>('[data-p2p-toggle-contact]')?.addEventListener('click', () => {
+    callbacks.onChangeNoContact(!snapshot.config.noContact);
   });
 
   body.querySelector<HTMLButtonElement>('[data-p2p-gen-offer]')?.addEventListener('click', () => {
@@ -1028,6 +1045,14 @@ export function renderSettingsForm(
       <input id="set-haptics-str" type="range" min="0" max="1" step="0.05" value="${settings.hapticsIntensity}" />
     </div>
     <div class="setting-row">
+      <label for="set-touch">On-Screen Touch Controls (Mobile / Tablet)</label>
+      <select id="set-touch">
+        <option value="auto" ${settings.touchControls === 'auto' ? 'selected' : ''}>Auto (Touch Devices)</option>
+        <option value="on" ${settings.touchControls === 'on' ? 'selected' : ''}>Always On</option>
+        <option value="off" ${settings.touchControls === 'off' ? 'selected' : ''}>Off</option>
+      </select>
+    </div>
+    <div class="setting-row">
       <label for="set-autopub">Auto-Publish Time Attack PBs to PDS</label>
       <input id="set-autopub" type="checkbox" ${settings.autoPublishLaps ? 'checked' : ''} />
     </div>
@@ -1083,6 +1108,9 @@ export function renderSettingsForm(
     const val = Number((e.target as HTMLInputElement).value);
     pctSpan.textContent = `${Math.round(val * 100)}%`;
     onChange({ hapticsIntensity: val });
+  });
+  body.querySelector<HTMLSelectElement>('#set-touch')!.addEventListener('change', (e) => {
+    onChange({ touchControls: (e.target as HTMLSelectElement).value as 'auto' | 'on' | 'off' });
   });
   body.querySelector<HTMLInputElement>('#set-autopub')!.addEventListener('change', (e) => {
     onChange({ autoPublishLaps: (e.target as HTMLInputElement).checked });
@@ -1239,11 +1267,14 @@ export function renderGhostLeaderboardDialog(
           .map((r, i) => {
             const isAtproto = Boolean(r.uri && r.uri.startsWith('at://'));
             const canPublish = scope === 'local' && !isAtproto && Boolean(atprotoSession) && Boolean(r.ghostCode);
+            const safeAvatar =
+              r.avatar && r.avatar.startsWith('https://cdn.bsky.app/') ? r.avatar : '';
             const driverHtml = `
               <span class="lb-driver">
-                ${r.avatar ? `<img class="lb-avatar" src="${escapeAttr(r.avatar)}" alt="" />` : ''}
+                ${safeAvatar ? `<img class="lb-avatar" src="${escapeAttr(safeAvatar)}" alt="" />` : ''}
                 <span>${isAtproto && !r.handle.startsWith('@') ? `@${escapeHtml(r.handle)}` : escapeHtml(r.handle)}</span>
-                ${isAtproto ? '<span class="pds-badge" title="Verified sovereign ATProto PDS record">PDS</span>' : ''}
+                ${isAtproto ? `<span class="pds-badge" title="Kinematically verified sovereign ATProto PDS record">${r.kinematicVerified ? 'PDS ✓' : 'PDS'}</span>` : ''}
+                ${r.isCloneSuspect ? '<span class="pill pill-offline" title="Trajectory matches an earlier published ghost">CLONE?</span>' : ''}
               </span>
             `;
             const actionsHtml = [
@@ -1525,9 +1556,13 @@ export function installCopyCommandHandlers(): void {
 }
 
 function escapeHtml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return String(s)
+    .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
 }
 
 function escapeAttr(s: string): string {
-  return escapeHtml(s).replace(/"/g, '&quot;');
+  return escapeHtml(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }

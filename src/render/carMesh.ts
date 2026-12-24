@@ -71,6 +71,8 @@ export function buildCarVisualRig(
   theme: TrackThemePalette,
   includeCockpit: boolean,
   nameplateLabel?: string,
+  nameplateAvatarUrl?: string,
+  ghostStyle = false,
 ): CarVisualRig {
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();
@@ -713,27 +715,69 @@ export function buildCarVisualRig(
   if (nameplateLabel) {
     const cleanTag = nameplateLabel.startsWith('@') ? nameplateLabel : `@${nameplateLabel}`;
     const c = document.createElement('canvas');
-    c.width = 320;
-    c.height = 68;
+    c.width = 360;
+    c.height = 76;
     const ctx = c.getContext('2d');
-    if (ctx) {
-      ctx.fillStyle = 'rgba(5, 16, 40, 0.88)';
-      ctx.fillRect(6, 10, 308, 48);
-      ctx.strokeStyle = '#00f5ff';
+    const borderColor = ghostStyle ? '#7dd3fc' : '#00f5ff';
+
+    const drawBadge = (avatarImg?: HTMLImageElement) => {
+      if (!ctx) return;
+      ctx.clearRect(0, 0, c.width, c.height);
+      ctx.fillStyle = ghostStyle ? 'rgba(5, 22, 52, 0.78)' : 'rgba(5, 16, 40, 0.90)';
+      ctx.fillRect(6, 10, 348, 56);
+      ctx.strokeStyle = borderColor;
       ctx.lineWidth = 3;
-      ctx.strokeRect(6, 10, 308, 48);
+      ctx.strokeRect(6, 10, 348, 56);
+
+      const hasAvatar = Boolean(avatarImg);
+      if (avatarImg) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(40, 38, 20, 0, Math.PI * 2);
+        ctx.closePath();
+        ctx.clip();
+        ctx.drawImage(avatarImg, 20, 18, 40, 40);
+        ctx.restore();
+        ctx.beginPath();
+        ctx.arc(40, 38, 20, 0, Math.PI * 2);
+        ctx.strokeStyle = borderColor;
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+      }
+
       ctx.fillStyle = '#e0f7ff';
       ctx.font = 'bold 24px monospace';
-      ctx.textAlign = 'center';
+      ctx.textAlign = hasAvatar ? 'left' : 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(cleanTag.slice(0, 20), 160, 35);
-    }
+      const labelStr = cleanTag.slice(0, hasAvatar ? 18 : 21);
+      ctx.fillText(labelStr, hasAvatar ? 70 : 180, 39);
+    };
+
+    drawBadge();
     const tex = new THREE.CanvasTexture(c);
     const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
     const sprite = new THREE.Sprite(mat);
     sprite.position.set(0, 2.18, 0);
-    sprite.scale.set(2.95, 0.62, 1);
+    sprite.scale.set(3.15, 0.66, 1);
     exteriorGroup.add(sprite);
+
+    // Load verified Bluesky HTTPS avatar cleanly onto the 3D nameplate badge (strict cdn.bsky.app only!)
+    if (nameplateAvatarUrl) {
+      try {
+        const u = new URL(nameplateAvatarUrl);
+        if (u.protocol === 'https:' && u.hostname === 'cdn.bsky.app') {
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.onload = () => {
+            drawBadge(img);
+            tex.needsUpdate = true;
+          };
+          img.src = u.href;
+        }
+      } catch {
+        // Ignore invalid avatar URL
+      }
+    }
   }
 
   return {

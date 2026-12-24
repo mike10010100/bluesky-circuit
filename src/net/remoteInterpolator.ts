@@ -33,6 +33,9 @@ interface PeerStreamState {
   lastPacketAtMs: number;
   smoothedOffsetMs: number;
   hasOffset: boolean;
+  violationCount: number;
+  hasPrevS: boolean;
+  prevTrackedS: number;
 }
 
 /**
@@ -70,6 +73,9 @@ export class RemoteCarInterpolator {
         lastPacketAtMs: nowMs,
         smoothedOffsetMs: nowMs - packet.simTimeMs,
         hasOffset: true,
+        violationCount: 0,
+        hasPrevS: false,
+        prevTrackedS: packet.s,
       };
       this.streams.set(packet.slot, st);
     } else {
@@ -170,27 +176,94 @@ export class RemoteCarInterpolator {
       yawVel = latest.yawVel * damp;
     }
 
-    car.s = s;
-    car.d = d;
-    car.yOffset = yOffset;
+    // Kinematic anti-cheat & anti-griefing sanitizer for untrusted remote telemetry:
+    // Clamp speeds/positions to the remote car's actual CarSpec & track barrier bounds,
+    // and track laps/checkpoints/progress LOCALLY from sanitized (s, d) rather than trusting forged flags!
+    const smpAtS = spline.sampleAtS(spline.wrapS(s));
+    const wallLimit = smpAtS.halfWidth + spline.def.wallOffset;
+    const maxAllowedSpeed = car.spec.topSpeed * 1.28;
+    const rawSpeed = Math.hypot(vLong, vLat);
+    if (rawSpeed > maxAllowedSpeed + 8) {
+      st.violationCount++;
+      const scale = maxAllowedSpeed / Math.max(1, rawSpeed);
+      vLong *= scale;
+      vLat *= scale;
+    }
+
+    const sanitizedS = spline.wrapS(s);
+    const sanitizedD = clamp(d, -wallLimit, wallLimit);
+    const sanitizedY = clamp(yOffset, 0, 1.65);
+
+    if (st.hasPrevS) {
+      const dsStep = spline.deltaS(st.prevTrackedS, sanitizedS);
+      const maxPlausibleStep = maxAllowedSpeed * Math.max(dt, 0.05) * 1.8 + 14.0;
+      if (Math.abs(dsStep) > maxPlausibleStep) {
+        st.violationCount++;
+        car.p2pSuspect = true;
+      } else {
+        // Track sequential checkpoints & laps locally from sanitized arc-length transitions
+        const L = spline.totalLength;
+        const normPrev = st.prevTrackedS / L;
+        const normCurr = sanitizedS / L;
+        if ((car.checkpointMask & 1) === 0 && normPrev < 0.25 && normCurr >= 0.25 && normCurr < 0.45) {
+          car.checkpointMask |= 1;
+        }
+        if ((car.checkpointMask & 1) !== 0 && (car.checkpointMask & 2) === 0 && normPrev < 0.5 && normCurr >= 0.5 && normCurr < 0.7) {
+          car.checkpointMask |= 2;
+        }
+        if ((car.checkpointMask & 3) === 3 && (car.checkpointMask & 4) === 0 && normPrev < 0.75 && normCurr >= 0.75 && normCurr < 0.95) {
+          car.checkpointMask |= 4;
+        }
+        if (normPrev > 0.85 && normCurr < 0.15) {
+          if (car.lap === 0) {
+            car.lap = 1;
+            car.checkpointMask = 0;
+          } else if (car.checkpointMask === 7) {
+            car.lap++;
+            car.checkpointMask = 0;
+          }
+        }
+      }
+      st.prevTrackedS = sanitizedS;
+    } else {
+      st.hasPrevS = true;
+      st.prevTrackedS = sanitizedS;
+    }
+
+    if (st.violationCount >= 4) {
+      car.p2pSuspect = true;
+    }
+
+    car.s = sanitizedS;
+    car.d = sanitizedD;
+    car.yOffset = sanitizedY;
     car.psi = psi;
     car.vLong = vLong;
     car.vLat = vLat;
-    car.yawVel = yawVel;
+    car.yawVel = clamp(yawVel, -11, 11);
     car.speed = Math.hypot(vLong, vLat);
     car.slipAngle = car.speed > 3.5 ? Math.atan2(vLat, vLong) : 0;
     car.steerVisual = steer;
-    car.rpm = rpm;
-    car.gear = refPacket.gear;
+    car.rpm = clamp(rpm, 0, car.spec.maxRpm * 1.1);
+    car.gear = clamp(refPacket.gear, 1, car.spec.gears);
     car.isDrifting = refPacket.isDrifting;
     car.boostTimer = refPacket.boosting ? 0.25 : 0;
     car.braking = refPacket.braking;
-    car.bodyRoll = bodyRoll;
+    car.bodyRoll = clamp(bodyRoll, -0.25, 0.25);
     car.wheelSpin += (vLong / 0.36) * dt;
-    car.lap = Math.max(car.lap, refPacket.lap);
-    car.totalProgress = Math.max(car.totalProgress, refPacket.totalProgress);
-    if (refPacket.finished && !car.finished) {
-      car.finished = true;
+
+    // Compute progress locally from verified lap + arc length (never trust forged totalProgress!)
+    const normS = sanitizedS / spline.totalLength;
+    const effLap =
+      car.lap === 0
+        ? normS > 0.5
+          ? normS - 1
+          : normS
+        : car.checkpointMask === 0 && normS > 0.75
+          ? car.lap - 1 + (normS - 1)
+          : car.lap - 1 + normS;
+    if (!car.finished) {
+      car.totalProgress = effLap * spline.totalLength;
     }
 
     const travelPsi = wrapAngle(car.psi - car.slipAngle * 0.82);

@@ -1,4 +1,5 @@
 import type { DriverInput } from '../sim/types';
+import type { TouchDriverState } from './touchControls';
 
 export interface InputCallbacks {
   onCycleCamera: (playerSlot: number) => void;
@@ -108,7 +109,7 @@ export class InputManager {
     return this.pollAll(dt, 1)[0];
   }
 
-  pollAll(dt: number, humanCount: number): DriverInput[] {
+  pollAll(dt: number, humanCount: number, touchInput?: TouchDriverState): DriverInput[] {
     const count = Math.max(1, Math.min(4, humanCount));
     const isSplit = count > 1;
     const rawPads = navigator.getGamepads ? Array.from(navigator.getGamepads()) : [];
@@ -198,6 +199,16 @@ export class InputManager {
         if (justPressed(4)) shiftDown = true;
 
         this.prevGamepadButtons[slot] = pad.buttons.map((b) => b.pressed);
+      }
+
+      // Blend multi-touch mobile controls cleanly for P1
+      if (slot === 0 && touchInput?.active) {
+        if (Math.abs(touchInput.steer) > 0.01) {
+          steer = touchInput.steer;
+        }
+        throttle = Math.max(throttle, touchInput.throttle);
+        brake = Math.max(brake, touchInput.brake);
+        if (touchInput.drift) drift = true;
       }
 
       results.push({ throttle, brake, steer, drift, shiftUp, shiftDown });

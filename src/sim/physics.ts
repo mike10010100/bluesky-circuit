@@ -401,8 +401,10 @@ export function stepCarPhysics(
         car.psi = approach(car.psi, 0, 2.8, dt);
       }
       car.wallScraping = Math.max(car.wallScraping, 0.45);
-      car.vLong *= 1.0 - 0.35 * dt;
-      car.vLat *= 0.88;
+      // Stronger grazing drag when scrubbing against outside barriers (prevents hairpin wall-riding exploit)
+      const grazeDrag = groundSpeed > 22 ? 1.65 : 0.45;
+      car.vLong *= Math.max(0, 1.0 - grazeDrag * dt);
+      car.vLat *= 0.86;
       car.speed = Math.hypot(car.vLong, car.vLat);
     }
   }
@@ -525,25 +527,31 @@ function updateLapProgress(
   const cp1 = 0.25;
   const cp2 = 0.5;
   const cp3 = 0.75;
-  if (normPrev < cp1 && normCurr >= cp1 && normCurr < 0.45) {
+  // Enforce sequential checkpoint order (cp1 -> cp2 -> cp3) so reverse/out-of-order loops never trigger laps
+  if ((car.checkpointMask & 1) === 0 && normPrev < cp1 && normCurr >= cp1 && normCurr < 0.45) {
     car.checkpointMask |= 1;
     car.sectorTimesMs[0] = Math.round((raceTimeSec - car.lapStartTime) * 1000);
   }
-  if (normPrev < cp2 && normCurr >= cp2 && normCurr < 0.7) {
+  if ((car.checkpointMask & 1) !== 0 && (car.checkpointMask & 2) === 0 && normPrev < cp2 && normCurr >= cp2 && normCurr < 0.7) {
     car.checkpointMask |= 2;
     car.sectorTimesMs[1] = Math.round((raceTimeSec - car.lapStartTime) * 1000);
   }
-  if (normPrev < cp3 && normCurr >= cp3 && normCurr < 0.95) {
+  if ((car.checkpointMask & 3) === 3 && (car.checkpointMask & 4) === 0 && normPrev < cp3 && normCurr >= cp3 && normCurr < 0.95) {
     car.checkpointMask |= 4;
     car.sectorTimesMs[2] = Math.round((raceTimeSec - car.lapStartTime) * 1000);
   }
 
   const crossedForward = normPrev > 0.85 && normCurr < 0.15;
-  if (crossedForward) {
+  const crossedBackward = normPrev < 0.15 && normCurr > 0.85;
+  if (crossedBackward && car.lap >= 1 && car.checkpointMask === 0) {
+    // Reversing back behind the start line on Lap 1 reverts cleanly to pre-start without jumping +1 full lap!
+    car.lap = Math.max(0, car.lap - 1);
+  } else if (crossedForward) {
     if (car.lap === 0) {
       car.lap = 1;
       car.lapStartTime = raceTimeSec;
       car.checkpointMask = 0;
+      car.sectorTimesMs = [];
     } else if (car.checkpointMask === 7) {
       const lapMs = Math.round((raceTimeSec - car.lapStartTime) * 1000);
       car.lastLapMs = lapMs;
@@ -564,7 +572,15 @@ function updateLapProgress(
 
   car.currentLapMs = car.lap >= 1 ? Math.max(0, Math.round((raceTimeSec - car.lapStartTime) * 1000)) : 0;
 
-  const effectiveLap = car.lap === 0 ? (normCurr > 0.5 ? normCurr - 1 : normCurr) : car.lap - 1 + normCurr;
+  // Prevent reverse-crossing behind s=0 from jumping +1 full lap in standings
+  const effectiveLap =
+    car.lap === 0
+      ? normCurr > 0.5
+        ? normCurr - 1
+        : normCurr
+      : car.checkpointMask === 0 && normCurr > 0.75
+        ? car.lap - 1 + (normCurr - 1)
+        : car.lap - 1 + normCurr;
   car.totalProgress =
     car.finished && car.finishTimeMs !== null
       ? (totalLaps + 10) * trackLength - car.finishTimeMs * 0.001
@@ -578,7 +594,12 @@ function updateLapProgress(
  * - Sustained firm pressure pushing through a rival's rear quarter continuously applies torque
  *   until their rear tires break past peak slip (~40°), causing an authentic physics-driven spinout!
  */
-export function resolveCarInteractions(cars: CarState[], spline: TrackSpline, dt: number): void {
+export function resolveCarInteractions(
+  cars: CarState[],
+  spline: TrackSpline,
+  dt: number,
+  options?: { noRemoteContact?: boolean },
+): void {
   const carLength = 4.45;
   const carWidth = 2.1;
   const n = cars.length;
@@ -623,10 +644,14 @@ export function resolveCarInteractions(cars: CarState[], spline: TrackSpline, dt
   };
 
   // Mass-weighted rigid-body contact with real moment-arm torque (zero canned spin triggers!)
+  const noRemoteContact = Boolean(options?.noRemoteContact);
   for (let i = 0; i < n; i++) {
     const a = cars[i];
     for (let j = i + 1; j < n; j++) {
       const b = cars[j];
+      if (noRemoteContact && (a.isRemoteHuman || b.isRemoteHuman)) continue;
+      // Disable collision impulses from teleporting/speed-hacking P2P griefers
+      if (a.p2pSuspect || b.p2pSuspect) continue;
       const ds = spline.deltaS(a.s, b.s); // >0 means b is ahead of a
       if (Math.abs(ds) >= carLength) continue;
       const dd = b.d - a.d; // >0 means b is to the right of a

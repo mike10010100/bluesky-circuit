@@ -5,6 +5,7 @@ import { ALL_CARS, PROGRESS_CARS } from './content/cars';
 import { ALL_TRACKS, getTracksForCup, TRACK_CUPS } from './content/tracks';
 import { GamepadHapticsEngine } from './input/haptics';
 import { InputManager } from './input/inputManager';
+import { isCoarsePointerDevice, TouchControlsOverlay } from './input/touchControls';
 import { P2PRaceSession } from './net/p2pSession';
 import {
   extractRaceInviteFromHash,
@@ -135,6 +136,7 @@ class BlueSkyCircuitApp {
   private sound = new ArcadeSoundEngine();
   private haptics = new GamepadHapticsEngine();
   private input: InputManager;
+  private touchControls: TouchControlsOverlay;
   private hud: RaceHud;
 
   private settings: GameSettings = loadSettings();
@@ -145,6 +147,7 @@ class BlueSkyCircuitApp {
   private remoteInterpolator = new RemoteCarInterpolator();
   private p2pAiCount = 8;
   private p2pLaps = 3;
+  private p2pNoContact = false;
   private p2pTelemetryAccumSec = 0;
   private p2pTelemetryRxCount = 0;
   private p2pFinishSent = false;
@@ -205,7 +208,11 @@ class BlueSkyCircuitApp {
 
   constructor() {
     installCopyCommandHandlers();
-    const injectedEndpoints = window.__BSC_ATPROTO_ENDPOINTS__;
+    // Only honor test endpoint injection on local loopback (never allow production hijacking)
+    const allowInjected =
+      typeof window !== 'undefined' &&
+      (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost');
+    const injectedEndpoints = allowInjected ? window.__BSC_ATPROTO_ENDPOINTS__ : undefined;
     this.auth = new AtprotoAuthManager({
       publicAppViewUrl: injectedEndpoints?.publicAppViewUrl,
     });
@@ -284,6 +291,7 @@ class BlueSkyCircuitApp {
       onNextChampionshipRound: () => this.startNextChampionshipRound(),
       onOpenGhostDialog: () => void this.openGhostDialog(),
     });
+    this.touchControls = new TouchControlsOverlay(this.hudLayer);
 
     this.setupDialogs();
     this.applyAspectPreset();
@@ -341,6 +349,7 @@ class BlueSkyCircuitApp {
     if (this.mode === 'menu') this.refreshMenu();
 
     // Connect 100% client-side directly to Bluesky Jetstream filtered strictly to our lap lexicon!
+    let jetstreamRefreshTimer: number | null = null;
     this.leaderboard.subscribeLive((ev) => {
       if (ev.type === 'connected' || ev.type === 'disconnected') {
         if (this.mode === 'menu') this.refreshMenu();
@@ -351,7 +360,12 @@ class BlueSkyCircuitApp {
         this.leaderboardScope !== 'local' &&
         (!ev.trackId || ev.trackId === this.leaderboardTrackFilter)
       ) {
-        void this.refreshGhostDialog();
+        if (jetstreamRefreshTimer === null) {
+          jetstreamRefreshTimer = window.setTimeout(() => {
+            jetstreamRefreshTimer = null;
+            if (this.ghostDialog.open) void this.refreshGhostDialog();
+          }, 500);
+        }
       }
     });
   }
@@ -390,6 +404,7 @@ class BlueSkyCircuitApp {
         this.returnToMenu();
       } else {
         this.paused = false;
+        this.syncTouchControlsVisibility();
       }
     });
 
@@ -404,6 +419,7 @@ class BlueSkyCircuitApp {
       this.ghostDialog.returnValue = '';
       if (this.mode === 'race' && this.paused && !this.pauseDialog.open) {
         this.paused = false;
+        this.syncTouchControlsVisibility();
       }
     });
 
@@ -521,9 +537,24 @@ class BlueSkyCircuitApp {
     if ('aspectPreset' in patch) {
       this.applyAspectPreset();
     }
+    if ('touchControls' in patch) {
+      this.syncTouchControlsVisibility();
+    }
     if (this.mode === 'menu') {
       this.refreshMenu();
     }
+  }
+
+  private shouldShowTouchControls(): boolean {
+    if (this.mode !== 'race' || this.inXR) return false;
+    if (this.sim && this.sim.humanCars.length > 1) return false;
+    if (this.settings.touchControls === 'on') return true;
+    if (this.settings.touchControls === 'off') return false;
+    return isCoarsePointerDevice();
+  }
+
+  private syncTouchControlsVisibility(): void {
+    this.touchControls.setVisible(this.shouldShowTouchControls() && !this.paused);
   }
 
   private ensureValidChampSelection(): void {
@@ -573,6 +604,7 @@ class BlueSkyCircuitApp {
         p2pSnapshot: this.p2p.getSnapshot(),
         p2pAiCount: this.p2pAiCount,
         p2pLaps: this.p2pLaps,
+        p2pNoContact: this.p2pNoContact,
         statusBanner: this.statusBanner,
       },
       {
@@ -641,6 +673,11 @@ class BlueSkyCircuitApp {
         onChangeP2PLaps: (laps) => {
           this.p2pLaps = laps;
           if (this.p2p.getRole() === 'host') this.p2p.updateLobbyConfig({ laps });
+          this.refreshMenu();
+        },
+        onChangeP2PNoContact: (noContact) => {
+          this.p2pNoContact = noContact;
+          if (this.p2p.getRole() === 'host') this.p2p.updateLobbyConfig({ noContact });
           this.refreshMenu();
         },
         onHostP2PAtproto: () => void this.hostP2PAtproto(),
@@ -763,6 +800,7 @@ class BlueSkyCircuitApp {
             laps: this.p2pLaps,
             aiCount: this.p2pAiCount,
             difficulty: this.settings.difficulty,
+            noContact: this.p2pNoContact,
             carId: this.selectedCarId,
             handleFallback: this.activeDriverHandle(),
           });
@@ -792,6 +830,10 @@ class BlueSkyCircuitApp {
         onChangeLocalCar: (carId) => {
           this.selectedCarId = carId;
           this.p2p.updateLocalCar(carId);
+        },
+        onChangeNoContact: (noContact) => {
+          this.p2pNoContact = noContact;
+          this.p2p.updateLobbyConfig({ noContact });
         },
         onToggleReady: () => {
           this.p2p.toggleLocalReady();
@@ -827,6 +869,7 @@ class BlueSkyCircuitApp {
         laps: this.p2pLaps,
         aiCount: this.p2pAiCount,
         difficulty: this.settings.difficulty,
+        noContact: this.p2pNoContact,
         carId: this.selectedCarId,
         handleFallback: this.activeDriverHandle(),
       });
@@ -845,6 +888,7 @@ class BlueSkyCircuitApp {
         laps: this.p2pLaps,
         aiCount: this.p2pAiCount,
         difficulty: this.settings.difficulty,
+        noContact: this.p2pNoContact,
         carId: this.selectedCarId,
         handleFallback: this.activeDriverHandle(),
       });
@@ -900,6 +944,7 @@ class BlueSkyCircuitApp {
     const onlinePeers = payload.peers.map((p) => ({
       slot: p.slot,
       handle: p.handle,
+      avatarUrl: p.avatar,
       spec: ALL_CARS.find((c) => c.id === p.carId) ?? PROGRESS_CARS[0],
       isLocal: p.slot === localSlot,
     }));
@@ -923,6 +968,7 @@ class BlueSkyCircuitApp {
       playerName: localPeer.handle,
       rngSeed: payload.rngSeed,
       onlinePeers,
+      noRemoteContact: payload.noContact,
       timeAttack: false,
     });
     // Sync countdown length with host RTT compensation
@@ -949,6 +995,7 @@ class BlueSkyCircuitApp {
     this.haptics.reset();
     this.hud.show();
     this.hud.resetForRace(this.sim, this.settings, { championship: null });
+    this.syncTouchControlsVisibility();
     this.renderer.loadRace(this.sim);
     this.renderer.setGhostCar(null);
     this.sound.startRaceAudio(localPeer.spec.engineTimbre, track.theme, this.settings);
@@ -1063,6 +1110,7 @@ class BlueSkyCircuitApp {
     this.haptics.reset();
     this.hud.show();
     this.hud.resetForRace(this.sim, this.settings, { championship: this.championship });
+    this.syncTouchControlsVisibility();
     this.renderer.loadRace(this.sim);
 
     this.activeGhost = await this.resolveTimeAttackGhost(this.sim);
@@ -1088,6 +1136,7 @@ class BlueSkyCircuitApp {
     this.ghostRecorder = null;
     this.championship = null;
     this.hud.hide();
+    this.touchControls.setVisible(false);
     this.menuLayer.classList.remove('hidden');
     this.bestRecords = loadLocalBestRecords();
     this.refreshMenu();
@@ -1116,6 +1165,7 @@ class BlueSkyCircuitApp {
     }
     this.paused = true;
     this.haptics.stopAll();
+    this.syncTouchControlsVisibility();
     this.pauseDialog.showModal();
   }
 
@@ -1358,9 +1408,13 @@ class BlueSkyCircuitApp {
   private handleCompletedGhostLap(completed: GhostReplayData): void {
     const lapTimeStr = formatLapTime(completed.lapMs);
     const session = this.auth.getSession();
+    // ANTI-CHEAT: Only auto-publish solo Time Attack laps (0 AI / 0 drafting / 0 bump-drafting)
+    // to the Global ATProto Time Attack Leaderboard! Pack-race laps still save locally.
+    const isSoloTimeAttack = Boolean(this.sim?.config.timeAttack && this.sim?.config.aiCount === 0);
+    const willAutoPublish = Boolean(session && this.settings.autoPublishLaps && isSoloTimeAttack);
     this.setLapToast(
-      session && this.settings.autoPublishLaps
-        ? `LAP ${lapTimeStr} · SAVING & PUBLISHING TO @${session.handle} PDS...`
+      willAutoPublish
+        ? `LAP ${lapTimeStr} · SAVING & PUBLISHING TO @${session!.handle} PDS...`
         : `LAP ${lapTimeStr} · SAVING GHOST...`,
       'info',
       10000,
@@ -1381,7 +1435,7 @@ class BlueSkyCircuitApp {
             simVersion: completed.simVersion,
             ghostCode: code,
           },
-          { autoPublish: this.settings.autoPublishLaps },
+          { autoPublish: willAutoPublish },
         );
 
         if (res.publishedToPds) {
@@ -1557,7 +1611,7 @@ class BlueSkyCircuitApp {
 
     if (!this.paused) {
       const humanCount = this.sim.humanCars.length;
-      const driverInputs = this.input.pollAll(dt, humanCount);
+      const driverInputs = this.input.pollAll(dt, humanCount, this.touchControls.readState());
       const recorder = this.ghostRecorder;
       const playerRef = this.sim.playerCar;
 
@@ -1668,7 +1722,7 @@ class BlueSkyCircuitApp {
         : null;
     const p2pSnap = this.gameMode === 'online-p2p' && this.p2p.isActive() ? this.p2p.getSnapshot() : null;
     const p2pBadge = p2pSnap
-      ? `ONLINE P2P · ${p2pSnap.connectedPeerCount + 1} RACERS · ${p2pSnap.averageRttMs || 1}ms RTT`
+      ? `ONLINE P2P · ${p2pSnap.connectedPeerCount + 1} RACERS · ${p2pSnap.config.noContact ? 'NO-CONTACT · ' : ''}${p2pSnap.averageRttMs || 1}ms RTT`
       : null;
     this.hud.update(this.sim, this.settings, {
       isNewBestLap: this.isNewBestLap,

@@ -21,6 +21,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   vrHorizonLock: true,
   hapticsEnabled: true,
   hapticsIntensity: 0.9,
+  touchControls: 'auto',
   atprotoRelayUrl: 'https://relay1.us-east.bsky.network',
   autoPublishLaps: true,
 };

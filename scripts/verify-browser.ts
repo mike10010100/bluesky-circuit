@@ -5,11 +5,47 @@ import http from 'node:http';
 import type stream from 'node:stream';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
-import { MILESTONE_1_CARS } from '../src/content/cars';
+import { ALL_CARS, MILESTONE_1_CARS } from '../src/content/cars';
 import { MILESTONE_1_TRACKS } from '../src/content/tracks';
+import { RaceSimulation } from '../src/sim/raceState';
 import { TrackSpline } from '../src/sim/spline';
-import { encodeGhostCode, synthesizeParGhost } from '../src/storage/ghostCodec';
+import type { CarSpec, GhostReplayData, TrackDefinition } from '../src/sim/types';
+import { encodeGhostCode, GhostRecorder, synthesizeParGhost } from '../src/storage/ghostCodec';
 import { ATPROTO_LAP_NSID } from '../src/storage/leaderboard';
+
+function simSoloGhost(
+  track: TrackDefinition,
+  car: CarSpec,
+  handle: string,
+  difficulty: 'novice' | 'pro' | 'ace',
+  rngSeed: number,
+): GhostReplayData {
+  const sim = new RaceSimulation({
+    track,
+    playerSpec: car,
+    allSpecs: [car],
+    aiCount: 0,
+    difficulty,
+    laps: 3,
+    manualTransmission: false,
+    playerName: handle,
+    rngSeed,
+    timeAttack: true,
+  });
+  const rec = new GhostRecorder(track.id, car.id, handle);
+  let out: GhostReplayData | null = null;
+  for (let i = 0; i < 60 * 120 && !out; i++) {
+    sim.step(1 / 60, { throttle: 0, brake: 0, steer: 0, drift: false }, {
+      autopilotPlayer: true,
+      onFixedStep: (dt) => {
+        const c = rec.recordStep(sim.playerCar, dt);
+        if (c && !out) out = c;
+      },
+    });
+  }
+  if (!out) throw new Error(`simSoloGhost failed on ${track.id}`);
+  return out;
+}
 
 const CHROME_PATH = '/home/mike10010100/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome';
 const SCREENSHOT_DIR =
@@ -54,14 +90,15 @@ async function run(): Promise<void> {
   const repoRoot = path.resolve(import.meta.dirname, '..');
   const viteBin = path.join(repoRoot, 'node_modules', '.bin', 'vite');
 
-  // Hermetic mock ATProto Relay + PDS + Jetstream WS for testing 100% pure client-side browser flow (ZERO game server!)
+  // Hermetic mock ATProto Relay + PDS + Jetstream WS using REAL physics-verified solo laps!
   const synthSpline = new TrackSpline(MILESTONE_1_TRACKS[0]);
-  const pdsMikeGhost = synthesizeParGhost(synthSpline, 'gold', MILESTONE_1_CARS[0].id);
-  pdsMikeGhost.handle = 'mike10010100.com';
+  const sartheSpec = ALL_CARS.find((c) => c.id === 'sarthe-proto-v12')!;
+  const pdsMikeGhost = simSoloGhost(MILESTONE_1_TRACKS[0], MILESTONE_1_CARS[0], 'mike10010100.com', 'pro', 101);
   const pdsMikeCode = await encodeGhostCode(pdsMikeGhost);
-  const pdsAliceGhost = synthesizeParGhost(synthSpline, 'silver', MILESTONE_1_CARS[1].id);
-  pdsAliceGhost.handle = 'alice.bsky.social';
+  const pdsAliceGhost = simSoloGhost(MILESTONE_1_TRACKS[0], MILESTONE_1_CARS[1], 'alice.bsky.social', 'novice', 202);
   const pdsAliceCode = await encodeGhostCode(pdsAliceGhost);
+  const pdsWrGhost = simSoloGhost(MILESTONE_1_TRACKS[0], sartheSpec, 'jetstream.bsky.social', 'ace', 303);
+  const pdsWrCode = await encodeGhostCode(pdsWrGhost);
 
   const mockPdsData = new Map<string, Array<{ rkey: string; cid: string; value: Record<string, unknown> }>>([
     [
@@ -410,11 +447,11 @@ async function run(): Promise<void> {
         record: {
           $type: ATPROTO_LAP_NSID,
           trackId: MILESTONE_1_TRACKS[0].id,
-          carId: 'sarthe-proto-v12',
-          lapMs: 24_880,
-          sectorMs: [8200, 8200, 8480],
+          carId: sartheSpec.id,
+          lapMs: pdsWrGhost.lapMs,
+          sectorMs: pdsWrGhost.sectorMs,
           simVersion: '0.3.0',
-          ghostCode: pdsMikeCode,
+          ghostCode: pdsWrCode,
           handle: 'jetstream.bsky.social',
           createdAt: '2026-12-24T19:35:00.000Z',
         },
@@ -515,6 +552,28 @@ async function run(): Promise<void> {
     );
     await lanContext.close();
     console.log('[PASS] Non-secure plain-HTTP LAN regression verified (boots cleanly without CryptoSubtle, App-Password fallback active)');
+
+    // Verify PWA manifest + OG banner + Mobile Touch Controls overlay!
+    const ogResp = await fetch(`${url}og-banner.jpg`);
+    const pwaResp = await fetch(`${url}manifest.webmanifest`);
+    assert(ogResp.ok && pwaResp.ok, `Expected og-banner.jpg (${ogResp.status}) & manifest.webmanifest (${pwaResp.status}) OK`);
+    await friendPage.click('[data-open-settings]');
+    await friendPage.selectOption('#set-touch', 'on');
+    await friendPage.click('#settings-dialog button[value="close"]');
+    await friendPage.click('[data-mode="quick-race"]');
+    await friendPage.click('[data-start-race]');
+    await friendPage.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: 25000 });
+    const touchVisible = await friendPage.locator('.touch-controls').isVisible();
+    assert(touchVisible, 'Expected on-screen Touch Controls overlay visible when set to Always On');
+    await friendPage.screenshot({ path: path.join(SCREENSHOT_DIR, '18-mobile-touch-controls.png') });
+    await friendPage.keyboard.press('Escape');
+    await friendPage.waitForTimeout(200);
+    await friendPage.click('#pause-dialog button[value="menu"]');
+    await friendPage.waitForTimeout(200);
+    await friendPage.click('[data-open-settings]');
+    await friendPage.selectOption('#set-touch', 'auto');
+    await friendPage.click('#settings-dialog button[value="close"]');
+    console.log('[PASS] PWA manifest, 1200x630 og-banner.jpg & Mobile Touch Controls overlay verified');
 
     // Championship progression lock check
     await friendPage.click('[data-mode="championship"]');

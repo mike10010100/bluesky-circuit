@@ -172,9 +172,11 @@ export interface CarState {
   id: string;
   index: number;
   name: string;
+  avatarUrl?: string;
   isPlayer: boolean;
   isRemoteHuman?: boolean;
   remotePeerId?: string;
+  p2pSuspect?: boolean;
   playerSlot: number; // 0..3 for local human players, -1 for AI / remote peers
   spec: CarSpec;
   liveryPrimary: string;
@@ -288,6 +290,7 @@ export interface GameSettings {
   vrHorizonLock: boolean;
   hapticsEnabled: boolean;
   hapticsIntensity: number; // 0..1
+  touchControls: 'auto' | 'on' | 'off';
   atprotoRelayUrl: string;  // Default: https://relay1.us-east.bsky.network (100% client-side discovery)
   autoPublishLaps: boolean; // auto-publish new Time Attack PBs to sovereign PDS when signed in
 }
@@ -315,6 +318,10 @@ export interface LapRecord {
   ghostCode?: string;
   replayBlob?: Record<string, unknown>;
   verifiedHash?: string;
+  /** Client-side kinematic trajectory verification status & clone fingerprint */
+  kinematicVerified?: boolean;
+  trajectoryFingerprint?: string;
+  isCloneSuspect?: boolean;
   createdAt: string;
 }
 

@@ -1,10 +1,12 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
 import type stream from 'node:stream';
-import { PROGRESS_CARS } from '../src/content/cars';
+import { ALL_CARS, PROGRESS_CARS } from '../src/content/cars';
 import { ALL_TRACKS } from '../src/content/tracks';
+import { verifyAtprotoLapRecord } from '../src/sim/ghostVerifier';
 import { RaceSimulation } from '../src/sim/raceState';
 import { TrackSpline } from '../src/sim/spline';
+import type { CarSpec, GhostReplayData, TrackDefinition } from '../src/sim/types';
 import {
   AtprotoAuthManager,
   buildBlueskyChallengePost,
@@ -21,6 +23,49 @@ import {
   synthesizeParGhost,
 } from '../src/storage/ghostCodec';
 import { ATPROTO_LAP_NSID } from '../src/storage/leaderboard';
+
+function recordSimulatedSoloLap(
+  track: TrackDefinition,
+  car: CarSpec,
+  handle: string,
+  difficulty: 'novice' | 'pro' | 'ace' = 'pro',
+  rngSeed = 101,
+  targetLapCount = 1,
+): GhostReplayData {
+  const sim = new RaceSimulation({
+    track,
+    playerSpec: car,
+    allSpecs: [car],
+    aiCount: 0,
+    difficulty,
+    laps: Math.max(3, targetLapCount + 1),
+    manualTransmission: false,
+    playerName: handle,
+    rngSeed,
+    timeAttack: true,
+  });
+  const rec = new GhostRecorder(track.id, car.id, handle);
+  let completed: GhostReplayData | null = null;
+  let completedCount = 0;
+  for (let i = 0; i < 60 * 180 && !completed; i++) {
+    sim.step(
+      1 / 60,
+      { throttle: 0, brake: 0, steer: 0, drift: false },
+      {
+        autopilotPlayer: true,
+        onFixedStep: (dt) => {
+          const c = rec.recordStep(sim.playerCar, dt);
+          if (c) {
+            completedCount++;
+            if (completedCount >= targetLapCount && !completed) completed = c;
+          }
+        },
+      },
+    );
+  }
+  if (!completed) throw new Error(`Simulated solo lap failed on ${track.id}`);
+  return completed;
+}
 
 function assert(cond: boolean, msg: string): void {
   if (!cond) throw new Error(`ATPROTO VERIFY FAILED: ${msg}`);
@@ -79,12 +124,65 @@ async function run(): Promise<void> {
   assert(h1.startsWith('v1-') && h1 !== h2, 'Lap verification hash did not detect 1ms mutation');
   console.log('[PASS] ATProto handle normalization, AT-URI hash routing, UTF-8 link facets & verification digest');
 
-  // 2. Build real 20 Hz BSC1 ghost codes & 120 simulated global player repos (simulating large scale!)
+  // 2. Build REAL physics-simulated 20 Hz BSC1 ghost codes (must pass 10-gate kinematic anti-cheat!)
   const track = ALL_TRACKS[0];
   const spline = new TrackSpline(track);
-  const goldGhost = synthesizeParGhost(spline, 'gold', PROGRESS_CARS[15].id);
-  goldGhost.handle = 'racer000.bsky.social';
-  const validCode = await encodeGhostCode(goldGhost);
+  const vectra = ALL_CARS.find((c) => c.id === 'vectra-f94')!;
+  const sarthe = ALL_CARS.find((c) => c.id === 'sarthe-proto-v12')!;
+  const corsa = ALL_CARS.find((c) => c.id === 'corsa-stratos')!;
+
+  const wrGhost = recordSimulatedSoloLap(track, vectra, 'champ.bsky.social', 'ace', 77, 2);
+  const wrCode = await encodeGhostCode(wrGhost);
+
+  const fastGhost = recordSimulatedSoloLap(track, sarthe, 'racer000.bsky.social', 'pro', 101, 1);
+  const fastCode = await encodeGhostCode(fastGhost);
+
+  const midGhost = recordSimulatedSoloLap(track, corsa, 'racer001.bsky.social', 'novice', 202, 1);
+  const midCode = await encodeGhostCode(midGhost);
+  assert(
+    wrGhost.lapMs < fastGhost.lapMs && fastGhost.lapMs < midGhost.lapMs,
+    `Expected wr(${wrGhost.lapMs}) < fast(${fastGhost.lapMs}) < mid(${midGhost.lapMs})`,
+  );
+
+  const parGhost = synthesizeParGhost(spline, 'gold', vectra.id);
+  const parCode = await encodeGhostCode(parGhost);
+
+  // Verify ALL 6 adversarial cheat attacks are strictly rejected by verifyAtprotoLapRecord!
+  const vReal = await verifyAtprotoLapRecord({
+    trackId: track.id,
+    carId: vectra.id,
+    lapMs: wrGhost.lapMs,
+    sectorMs: wrGhost.sectorMs,
+    simVersion: '0.3.0',
+    ghostCode: wrCode,
+  });
+  assert(vReal.ok && Boolean(vReal.fingerprint), `Real physics lap failed verifier: ${vReal.reason}`);
+  assert(
+    !(await verifyAtprotoLapRecord({ trackId: track.id, carId: vectra.id, lapMs: 5000, sectorMs: [], simVersion: '0.3.0', ghostCode: undefined })).ok,
+    'Ghostless 5000ms attack was NOT rejected!',
+  );
+  assert(
+    !(await verifyAtprotoLapRecord({ trackId: track.id, carId: vectra.id, lapMs: wrGhost.lapMs - 500, sectorMs: wrGhost.sectorMs, simVersion: '0.3.0', ghostCode: wrCode })).ok,
+    'PDS <-> BSC1 lapMs header mismatch was NOT rejected!',
+  );
+  const spoofedKeiCode = await encodeGhostCode({ ...wrGhost, carId: 'kaze-kei' });
+  assert(
+    !(await verifyAtprotoLapRecord({ trackId: track.id, carId: 'kaze-kei', lapMs: wrGhost.lapMs, sectorMs: wrGhost.sectorMs, simVersion: '0.3.0', ghostCode: spoofedKeiCode })).ok,
+    'Class A -> Class D carId spoof was NOT rejected!',
+  );
+  const flyingCode = await encodeGhostCode({
+    ...wrGhost,
+    samples: wrGhost.samples.map((s, idx) => (idx === 40 ? { ...s, yOffset: 5.5 } : s)),
+  });
+  assert(
+    !(await verifyAtprotoLapRecord({ trackId: track.id, carId: vectra.id, lapMs: wrGhost.lapMs, sectorMs: wrGhost.sectorMs, simVersion: '0.3.0', ghostCode: flyingCode })).ok,
+    'Flying yOffset=5.5m ghost was NOT rejected!',
+  );
+  assert(
+    !(await verifyAtprotoLapRecord({ trackId: track.id, carId: vectra.id, lapMs: parGhost.lapMs, sectorMs: parGhost.sectorMs, simVersion: '0.3.0', ghostCode: parCode })).ok,
+    'Stolen synthesizeParGhost submission was NOT rejected!',
+  );
+  console.log('[PASS] 10-Gate Client-Side Kinematic Anti-Cheat Verifier OK (real lap verified; 5 forged cheat attacks rejected!)');
 
   const TOTAL_REPOS = 120;
   const allDids = Array.from({ length: TOTAL_REPOS }, (_, i) => `did:plc:racer${String(i).padStart(3, '0')}`);
@@ -132,41 +230,29 @@ async function run(): Promise<void> {
 
       const repo = u.searchParams.get('repo') || '';
       const idx = Number(repo.replace('did:plc:racer', ''));
-      const baseLapMs = 26_000 + idx * 120; // racer000 = 26.00s, racer001 = 26.12s, ...
+      const useFast = idx === 0;
+      const g = useFast ? fastGhost : midGhost;
+      const code = useFast ? fastCode : midCode;
+      const carId = useFast ? sarthe.id : corsa.id;
       const records: Array<Record<string, unknown>> = [
-        {
-          uri: `at://${repo}/${ATPROTO_LAP_NSID}/3lslow${idx}`,
-          cid: `bafyslow${idx}`,
-          value: {
-            $type: ATPROTO_LAP_NSID,
-            trackId: track.id,
-            carId: 'vectra-f94',
-            lapMs: baseLapMs + 1800,
-            sectorMs: [9000, 9000, 9000],
-            simVersion: '0.3.0',
-            ghostCode: validCode,
-            handle: `racer${String(idx).padStart(3, '0')}.bsky.social`,
-            createdAt: '2026-12-24T19:00:00.000Z',
-          },
-        },
         {
           uri: `at://${repo}/${ATPROTO_LAP_NSID}/3lfast${String(idx).padStart(3, '0')}`,
           cid: `bafyfast${idx}`,
           value: {
             $type: ATPROTO_LAP_NSID,
             trackId: track.id,
-            carId: 'sarthe-proto-v12',
-            lapMs: baseLapMs,
-            sectorMs: [8600, 8600, 8800],
+            carId,
+            lapMs: g.lapMs,
+            sectorMs: g.sectorMs,
             simVersion: '0.3.0',
-            ghostCode: validCode,
+            ghostCode: code,
             handle: `racer${String(idx).padStart(3, '0')}.bsky.social`,
-            createdAt: '2026-12-24T19:01:00.000Z',
+            createdAt: `2026-12-24T19:${String(Math.floor(idx / 60)).padStart(2, '0')}:${String(idx % 60).padStart(2, '0')}.000Z`,
           },
         },
       ];
 
-      // Inject impossible cheater & invalid ghost records on racer002 -> MUST be filtered out!
+      // Inject impossible cheater, ghostless 5000ms, & invalid ghost records on racer002 -> MUST be filtered out!
       if (idx === 2) {
         records.push(
           {
@@ -176,9 +262,8 @@ async function run(): Promise<void> {
               $type: ATPROTO_LAP_NSID,
               trackId: track.id,
               carId: 'vectra-f94',
-              lapMs: 120,
+              lapMs: 5001,
               simVersion: '0.3.0',
-              ghostCode: validCode,
               createdAt: '2026-12-24T19:02:00.000Z',
             },
           },
@@ -216,11 +301,11 @@ async function run(): Promise<void> {
           value: {
             $type: ATPROTO_LAP_NSID,
             trackId: track.id,
-            carId: 'sarthe-proto-v12',
-            lapMs: goldGhost.lapMs,
-            sectorMs: goldGhost.sectorMs,
+            carId: sarthe.id,
+            lapMs: fastGhost.lapMs,
+            sectorMs: fastGhost.sectorMs,
             simVersion: '0.3.0',
-            ghostCode: validCode,
+            ghostCode: fastCode,
             handle: 'mike10010100.com',
             createdAt: '2026-12-24T19:05:00.000Z',
           },
@@ -283,9 +368,12 @@ async function run(): Promise<void> {
 
     const board1 = await provider.fetchCachedTrackLeaderboard(track.id, { limit: 50 });
     assert(board1.length === 10, `Top-K pruning failed: expected 10 entries, got ${board1.length}`);
-    assert(board1[0].did === 'did:plc:racer000' && board1[0].lapMs === 26_000, `Rank #1 mismatch: ${JSON.stringify(board1[0])}`);
-    // Verify cheater (120ms) and malformed ghost on racer002 were strictly rejected!
-    assert(!board1.some((r) => r.lapMs < 5000 || r.ghostCode === 'INVALID_GHOST_PREFIX'), 'Invalid/cheated PDS records leaked into board!');
+    assert(board1[0].did === 'did:plc:racer000' && board1[0].lapMs === fastGhost.lapMs, `Rank #1 mismatch: ${JSON.stringify(board1[0])}`);
+    assert(board1[0].kinematicVerified === true, 'Expected verified rank #1');
+    // racer001 is original owner of midGhost; racer002..009 reused identical trajectory -> MUST be flagged as CLONE?
+    assert(board1[1].isCloneSuspect !== true && board1[2].isCloneSuspect === true, 'Cross-DID trajectory clone detection failed!');
+    // Verify ghostless 5001ms cheater and malformed ghost on racer002 were strictly rejected!
+    assert(!board1.some((r) => r.lapMs < 10_000 || r.ghostCode === 'INVALID_GHOST_PREFIX'), 'Invalid/cheated PDS records leaked into board!');
 
     // Re-running sync without loadMore/force should use fresh cache (ZERO extra PDS HTTP calls!)
     const callsBeforeRepeat = totalListRecordsCalls;
@@ -293,25 +381,25 @@ async function run(): Promise<void> {
     // It will fetch the next 12 uncached DIDs from the already-fetched 60-DID Relay page (bounded to 12)
     assert(totalListRecordsCalls === callsBeforeRepeat + 12, `Expected bounded next-12 batch, got +${totalListRecordsCalls - callsBeforeRepeat}`);
 
-    // 5. Verify HTTP 429 Circuit Breaker stops fan-out cleanly!
+    // 5. Verify Per-PDS-Origin HTTP 429 Cooldown stops hammering the offending origin!
     trigger429 = true;
     const callsBefore429 = totalListRecordsCalls;
     const status429 = await provider.syncGlobalBatch({ loadMore: true });
-    assert(status429.rateLimited === true, 'Expected HTTP 429 circuit breaker to trip rateLimited=true');
+    assert(status429.rateLimited === true, 'Expected HTTP 429 cooldown to report rateLimited=true');
     assert(
       totalListRecordsCalls - callsBefore429 <= 5,
-      `HTTP 429 breaker kept hammering PDS (${totalListRecordsCalls - callsBefore429} calls after 429)!`,
+      `HTTP 429 cooldown kept hammering PDS (${totalListRecordsCalls - callsBefore429} calls after 429)!`,
     );
     trigger429 = false;
     console.log(
-      `[PASS] 10k-Player Overload Guards OK: peakConcurrency=${peakInFlight}/4, batchCap=12/120 repos, Top-10 pruning OK, cheaters rejected, HTTP 429 circuit breaker tripped cleanly`,
+      `[PASS] 10k-Player Overload & Clone Guards OK: peakConcurrency=${peakInFlight}/4, batchCap=12/120 repos, Top-10 pruning OK, cheaters rejected, clones flagged, per-origin 429 cooldown tripped cleanly`,
     );
 
     // 6. Verify Direct Client-Side AT-URI Ghost Resolution (`#ghost=at://...` -> direct PDS getRecord -> 20 Hz decode)
     const imported = await provider.importAtUriGhost(sampleAtUri);
-    assert(imported.ghost.trackId === track.id && imported.ghost.lapMs === goldGhost.lapMs, 'AT-URI ghost lap mismatch');
+    assert(imported.ghost.trackId === track.id && imported.ghost.lapMs === fastGhost.lapMs, 'AT-URI ghost lap mismatch');
     assert(imported.ghost.handle === 'mike10010100.com', `Expected handle mike10010100.com, got ${imported.ghost.handle}`);
-    assert(imported.ghost.samples.length === goldGhost.samples.length, 'Decoded AT-URI ghost sample count mismatch');
+    assert(imported.ghost.samples.length === fastGhost.samples.length, 'Decoded AT-URI ghost sample count mismatch');
     console.log('[PASS] Direct client-side #ghost=at://... PDS fetch & 20 Hz ghost decode OK');
 
     // 7. Verify Direct Browser-to-Jetstream WebSocket (live World Record upsert + soft-delete!)
@@ -341,11 +429,11 @@ async function run(): Promise<void> {
         record: {
           $type: ATPROTO_LAP_NSID,
           trackId: track.id,
-          carId: 'vectra-f94',
-          lapMs: 24_110,
-          sectorMs: [8000, 8000, 8110],
+          carId: vectra.id,
+          lapMs: wrGhost.lapMs,
+          sectorMs: wrGhost.sectorMs,
           simVersion: '0.3.0',
-          ghostCode: validCode,
+          ghostCode: wrCode,
           handle: 'champ.bsky.social',
           createdAt: '2026-12-24T19:10:00.000Z',
         },
@@ -356,7 +444,7 @@ async function run(): Promise<void> {
 
     const boardAfterWr = await provider.fetchCachedTrackLeaderboard(track.id, { limit: 10 });
     assert(
-      boardAfterWr[0].did === 'did:plc:worldrecord' && boardAfterWr[0].lapMs === 24_110,
+      boardAfterWr[0].did === 'did:plc:worldrecord' && boardAfterWr[0].lapMs === wrGhost.lapMs,
       `Live Jetstream WR did not hit #1: ${JSON.stringify(boardAfterWr[0])}`,
     );
 
@@ -448,11 +536,11 @@ async function run(): Promise<void> {
         {
           handle: 'mike10010100.com',
           trackId: track.id,
-          carId: 'vectra-f94',
-          lapMs: 25_400,
-          sectorMs: [8000, 16500, 21000],
+          carId: vectra.id,
+          lapMs: wrGhost.lapMs,
+          sectorMs: wrGhost.sectorMs,
           simVersion: '0.3.0',
-          ghostCode: validCode,
+          ghostCode: wrCode,
         },
         { autoPublish: true },
       );
@@ -462,7 +550,7 @@ async function run(): Promise<void> {
         `Expected detailed publishError, got: ${subRes.publishError}`,
       );
       const localRuns = await emptyProvider.local.fetchTopRuns(track.id, 10);
-      assert(localRuns.length === 1 && localRuns[0].lapMs === 25_400, 'Local run missing after failed PDS publish!');
+      assert(localRuns.length === 1 && localRuns[0].lapMs === wrGhost.lapMs, 'Local run missing after failed PDS publish!');
       console.log('[PASS] Empty-Relay non-playing follows guard (1/1 self only) & local-first PDS error reporting verified!');
     } finally {
       emptyRelayServer.close();

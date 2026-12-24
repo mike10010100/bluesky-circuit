@@ -108,22 +108,27 @@ async function inflateRaw(input: Uint8Array): Promise<Uint8Array> {
   const writer = ds.writable.getWriter();
   const copy = new Uint8Array(input.byteLength);
   copy.set(input);
-  const writePromise = writer.write(copy).then(() => writer.close());
+  const writePromise = writer.write(copy).then(() => writer.close()).catch(() => {});
   const reader = ds.readable.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    if (value) {
-      total += value.byteLength;
-      if (total > MAX_DECOMPRESSED_BYTES) {
-        throw new Error('Ghost payload exceeds maximum allowed size');
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > MAX_DECOMPRESSED_BYTES) {
+          throw new Error('Ghost payload exceeds maximum allowed size');
+        }
+        chunks.push(value);
       }
-      chunks.push(value);
     }
+    await writePromise;
+  } finally {
+    await reader.cancel().catch(() => {});
+    await writer.abort().catch(() => {});
   }
-  await writePromise;
   const out = new Uint8Array(total);
   let offset = 0;
   for (const c of chunks) {
@@ -316,13 +321,24 @@ export async function decodeGhostCode(rawInput: string): Promise<GhostReplayData
     typeof header.t !== 'string' ||
     typeof header.c !== 'string' ||
     typeof header.l !== 'number' ||
+    !Number.isFinite(header.l) ||
     header.l <= 0 ||
+    typeof header.hz !== 'number' ||
+    header.hz !== GHOST_SAMPLE_HZ ||
     typeof header.n !== 'number' ||
+    !Number.isInteger(header.n) ||
     header.n < 2 ||
     header.n > 20000
   ) {
     throw new Error('Ghost code metadata failed validation');
   }
+
+  const sectorMs = Array.isArray(header.sec)
+    ? header.sec
+        .slice(0, 10)
+        .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 600_000)
+        .map((v) => Math.round(v))
+    : [];
 
   const payloadSlice = full.subarray(2 + headerLen, bodyLen);
   const rawSamples = header.z === 1 ? await inflateRaw(payloadSlice) : payloadSlice;
@@ -332,11 +348,11 @@ export async function decodeGhostCode(rawInput: string): Promise<GhostReplayData
     version: 1,
     trackId: header.t,
     carId: header.c,
-    lapMs: header.l,
-    sectorMs: Array.isArray(header.sec) ? header.sec : [],
+    lapMs: Math.round(header.l),
+    sectorMs,
     handle: header.h || 'GHOST',
     simVersion: header.sv || SIM_VERSION,
-    hz: header.hz || GHOST_SAMPLE_HZ,
+    hz: header.hz,
     samples,
   };
 }

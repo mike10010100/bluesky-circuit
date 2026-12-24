@@ -1950,6 +1950,11 @@ dialog.p2p-dialog {
 }
 
 .p2p-room-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
   font-size: 11px;
   color: var(--text-muted);
   font-weight: 700;
@@ -1990,4 +1995,219 @@ dialog.p2p-dialog {
 .finish-table tr.is-remote-peer td {
   color: #7dd3fc;
   font-weight: 800;
+}
+
+/* ==================== MOBILE TOUCH CONTROLS & RESPONSIVE PWA ==================== */
+@media (pointer: coarse) {
+  :where(button, select, input:not([type='checkbox']):not([type='radio'])) {
+    min-block-size: 44px;
+  }
+  .hud-bottom-left {
+    display: none;
+  }
+}
+
+/* Whenever touch controls are visible (mobile OR forced ON), hide keyboard legend & center speedo cleanly between thumb zones */
+.viewport-frame:has(.touch-controls:not(.hidden)) .hud-bottom-left {
+  display: none;
+}
+
+.viewport-frame:has(.touch-controls:not(.hidden)) .hud-bottom-right {
+  left: 50%;
+  right: auto;
+  bottom: max(14px, env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+}
+
+.touch-controls {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 12;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.touch-left-zone {
+  position: absolute;
+  left: max(16px, env(safe-area-inset-left, 0px));
+  bottom: max(18px, env(safe-area-inset-bottom, 0px));
+  pointer-events: auto;
+}
+
+.touch-steer-pad {
+  position: relative;
+  width: 176px;
+  height: 76px;
+  border-radius: 38px;
+  background: rgba(6, 18, 42, 0.72);
+  border: 2px solid rgba(0, 217, 255, 0.55);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+}
+
+.touch-steer-pad.active {
+  border-color: #ffd43b;
+  background: rgba(8, 28, 62, 0.86);
+}
+
+.touch-steer-arrow {
+  position: absolute;
+  font-size: 20px;
+  font-weight: 900;
+  color: rgba(186, 230, 253, 0.75);
+  pointer-events: none;
+}
+
+.touch-steer-arrow.left {
+  left: 16px;
+}
+
+.touch-steer-arrow.right {
+  right: 16px;
+}
+
+.touch-steer-knob {
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  background: linear-gradient(145deg, #00d9ff, #0066ff);
+  border: 2px solid #ffffff;
+  box-shadow: 0 4px 14px rgba(0, 180, 255, 0.5);
+  pointer-events: none;
+  transition: transform 0.04s linear;
+}
+
+.touch-right-zone {
+  position: absolute;
+  right: max(16px, env(safe-area-inset-right, 0px));
+  bottom: max(18px, env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  pointer-events: auto;
+}
+
+.touch-right-top {
+  display: flex;
+  gap: 8px;
+}
+
+.touch-mini-toggle {
+  appearance: none;
+  background: rgba(6, 18, 42, 0.76);
+  border: 1.5px solid rgba(125, 211, 252, 0.45);
+  color: #bae6fd;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  padding: 6px 12px;
+  border-radius: 999px;
+  min-block-size: 36px;
+  touch-action: manipulation;
+}
+
+.touch-mini-toggle.active {
+  background: rgba(6, 52, 34, 0.9);
+  border-color: #4eff8f;
+  color: #bbf7d0;
+}
+
+.touch-pedals {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.touch-btn {
+  appearance: none;
+  border-radius: 16px;
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: 0.06em;
+  color: #ffffff;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  touch-action: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.touch-brake {
+  width: 62px;
+  height: 62px;
+  font-size: 12px;
+  background: rgba(180, 28, 52, 0.78);
+  border-color: rgba(255, 110, 130, 0.7);
+}
+
+.touch-drift {
+  width: 70px;
+  height: 70px;
+  font-size: 12px;
+  background: rgba(214, 130, 0, 0.82);
+  border-color: rgba(255, 212, 59, 0.8);
+}
+
+.touch-gas {
+  width: 78px;
+  height: 88px;
+  font-size: 15px;
+  background: linear-gradient(165deg, rgba(0, 200, 120, 0.88), rgba(0, 120, 80, 0.88));
+  border-color: rgba(110, 255, 180, 0.85);
+}
+
+.touch-btn.active {
+  transform: scale(0.94);
+  filter: brightness(1.25);
+}
+
+/* Mobile viewport adaptations (safe areas + compact HUD + menu scroll down to 320px) */
+@media (max-width: 760px) {
+  .menu-shell {
+    padding: max(12px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
+    gap: 10px;
+  }
+  .logo-title {
+    font-size: 26px;
+  }
+  .header-actions {
+    gap: 6px;
+  }
+  .header-actions .btn {
+    padding: 7px 10px;
+    font-size: 10px;
+  }
+  .hud-top-left {
+    top: max(8px, env(safe-area-inset-top, 0px));
+    left: max(8px, env(safe-area-inset-left, 0px));
+    gap: 6px;
+  }
+  .hud-top-right {
+    top: max(8px, env(safe-area-inset-top, 0px));
+    right: max(8px, env(safe-area-inset-right, 0px));
+  }
+  .hud-minimap {
+    width: 96px;
+    height: 96px;
+  }
+  .hud-bottom-right {
+    bottom: max(12px, env(safe-area-inset-bottom, 0px));
+    right: max(10px, env(safe-area-inset-right, 0px));
+    transform: scale(0.84);
+    transform-origin: bottom right;
+  }
+  .viewport-frame:has(.touch-controls:not(.hidden)) .hud-bottom-right {
+    left: 50%;
+    right: auto;
+    bottom: max(12px, env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%) scale(0.82);
+    transform-origin: bottom center;
+  }
 }

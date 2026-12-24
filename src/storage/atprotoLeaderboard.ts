@@ -1,3 +1,4 @@
+import { verifyAtprotoLapRecord } from '../sim/ghostVerifier';
 import type { GhostReplayData, LapRecord } from '../sim/types';
 import {
   AtprotoAuthManager,
@@ -11,16 +12,19 @@ import {
   listGlobalPlayerDids,
   listRepoLapRecords,
   resolveMiniDoc,
+  sanitizeBlueskyAvatarUrl,
+  sanitizeHandleText,
   validateAtprotoLapValue,
   type AtprotoEndpoints,
 } from './atprotoAuth';
-import { decodeGhostCode } from './ghostCodec';
 import { ATPROTO_LAP_NSID, LocalLeaderboardProvider, type LeaderboardProvider } from './leaderboard';
 
 const CACHE_DB_NAME = 'bluesky_circuit_atproto_cache_v1';
-const CACHE_DB_VERSION = 2;
+const CACHE_DB_VERSION = 3;
 const STORE_RECORDS = 'global_records';
 const STORE_REPOS = 'synced_repos';
+const PDS_ORIGIN_COOLDOWN_MS = 5 * 60 * 1000;
+const JETSTREAM_DID_THROTTLE_MS = 5_000;
 
 /**
  * 10k-Player Client-Side Overload Protection Limits:
@@ -122,6 +126,9 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
   private reconnectTimer: number | null = null;
   private reconnectAttempt = 0;
   private liveListeners = new Set<(ev: LiveJetstreamEvent) => void>();
+  private pdsCooldowns = new Map<string, number>(); // per-PDS-origin 429 cooldown (never bricks honest PDSes!)
+  private jetstreamLastDidMs = new Map<string, number>();
+  private jetstreamEnrichInFlight = 0;
 
   constructor(
     auth: AtprotoAuthManager,
@@ -175,11 +182,13 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
             const store = db.createObjectStore(STORE_RECORDS, { keyPath: 'id' });
             store.createIndex('by_track', 'trackId', { unique: false });
             store.createIndex('by_did', 'did', { unique: false });
+          } else if (ev.oldVersion < 3) {
+            // Re-verify cached global records under v3 strict kinematic anti-cheat gate
+            req.transaction?.objectStore(STORE_RECORDS).clear();
           }
           if (!db.objectStoreNames.contains(STORE_REPOS)) {
             db.createObjectStore(STORE_REPOS, { keyPath: 'did' });
-          } else if (ev.oldVersion < 2) {
-            // Flush stale non-playing follow cache entries from v1 so repo counts only reflect real players
+          } else if (ev.oldVersion < 3) {
             req.transaction?.objectStore(STORE_REPOS).clear();
           }
         };
@@ -249,8 +258,9 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
   }
 
   /**
-   * Overload protection: keeps at most `maxEntriesPerTrack` unique drivers (fastest PB per DID)
-   * per track in IndexedDB so client storage remains bounded even if 10,000+ players stream through!
+   * Overload protection: keeps at most `maxEntriesPerTrack` unique global drivers per track
+   * PLUS always pins the signed-in user and their Bluesky follows so Sybil/global traffic
+   * can NEVER evict you or your friends from IndexedDB!
    */
   private async pruneTrackCache(trackId: string): Promise<void> {
     const all = await this.getCachedRecordsForTrack(trackId);
@@ -259,12 +269,17 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
     all.sort((a, b) => a.lapMs - b.lapMs || a.createdAt.localeCompare(b.createdAt));
     const keepIds = new Set<string>();
     const seenDids = new Set<string>();
+    const pinnedDids = new Set<string>(this.followDidSet ?? []);
+    const selfDid = this.auth.getSession()?.did;
+    if (selfDid) pinnedDids.add(selfDid);
+
     for (const r of all) {
       const driverKey = r.did || r.handle;
       if (seenDids.has(driverKey)) continue;
       seenDids.add(driverKey);
-      if (r.id) keepIds.add(r.id);
-      if (keepIds.size >= this.maxEntriesPerTrack) break;
+      if (keepIds.size < this.maxEntriesPerTrack || (r.did && pinnedDids.has(r.did))) {
+        if (r.id) keepIds.add(r.id);
+      }
     }
 
     const toDrop = all.filter((r) => r.id && !keepIds.has(r.id));
@@ -449,11 +464,13 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
       const batch = staleDids.slice(0, this.maxReposPerSync);
       const remainingUnsynced = staleDids.length - batch.length;
 
-      // 4. Bounded worker pool (`maxConcurrentFetches`) with HTTP 429 circuit breaker
+      // 4. Bounded worker pool (`maxConcurrentFetches`) with PER-PDS-ORIGIN HTTP 429 cooldown
+      // (one hostile PDS returning 429 ONLY cools down that origin; honest PDSes keep syncing!)
       let cursorIdx = 0;
-      let tripped429 = false;
+      let any429 = false;
+      const allowLocalPds = Boolean(this.endpoints.pdsOverrideUrl);
       const worker = async () => {
-        while (!tripped429) {
+        while (true) {
           const i = cursorIdx++;
           if (i >= batch.length) break;
           const did = batch[i];
@@ -469,35 +486,61 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
               pdsUrl = mini.pdsUrl;
             }
 
-            const { records, rateLimited } = await listRepoLapRecords(did, pdsUrl, handle, 60);
-            if (rateLimited) {
-              tripped429 = true;
-              break;
+            let pdsOrigin = pdsUrl;
+            try {
+              pdsOrigin = new URL(pdsUrl).origin;
+            } catch {
+              continue;
+            }
+            const coolUntil = this.pdsCooldowns.get(pdsOrigin) ?? 0;
+            if (Date.now() < coolUntil) {
+              any429 = true;
+              continue;
             }
 
-            // Enrich avatar lazily only if this player actually has valid laps
-            if (records.length > 0 && !avatar && this.endpoints.publicAppViewUrl) {
+            const { records, rateLimited } = await listRepoLapRecords(did, pdsUrl, handle, 60, {
+              allowLocalPds,
+            });
+            if (rateLimited) {
+              any429 = true;
+              this.pdsCooldowns.set(pdsOrigin, Date.now() + PDS_ORIGIN_COOLDOWN_MS);
+              continue;
+            }
+
+            // Enrich verified Bluesky handle + avatar lazily only if this player actually has valid laps
+            const verifiedRecords: LapRecord[] = [];
+            for (const rec of records) {
+              const check = await verifyAtprotoLapRecord(rec);
+              if (!check.ok) continue;
+              verifiedRecords.push({
+                ...rec,
+                kinematicVerified: true,
+                trajectoryFingerprint: check.fingerprint,
+              });
+            }
+
+            if (verifiedRecords.length > 0 && !avatar && this.endpoints.publicAppViewUrl) {
               const prof = await fetchPublicProfile(did, this.endpoints.publicAppViewUrl);
               if (prof) {
                 handle = prof.handle || handle;
-                avatar = prof.avatar;
+                avatar = sanitizeBlueskyAvatarUrl(prof.avatar);
               }
             }
 
-            for (const rec of records) {
+            for (const rec of verifiedRecords) {
               const enriched: LapRecord = {
                 ...rec,
-                handle: rec.handle.startsWith('did:') ? handle : rec.handle,
-                avatar: avatar ?? rec.avatar,
+                handle: rec.handle.startsWith('did:') ? sanitizeHandleText(handle) : rec.handle,
+                avatar: sanitizeBlueskyAvatarUrl(avatar ?? rec.avatar),
               };
               await this.putCachedRecord(enriched);
             }
 
             await this.putRepoMeta({
               did,
-              handle,
+              handle: sanitizeHandleText(handle),
               pdsUrl,
-              avatar,
+              avatar: sanitizeBlueskyAvatarUrl(avatar),
               lastSyncedMs: Date.now(),
             });
           } catch {
@@ -511,7 +554,7 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
         await Promise.all(Array.from({ length: workerCount }, () => worker()));
       }
 
-      this.status.rateLimited = tripped429;
+      this.status.rateLimited = any429;
       const relevantCount = Math.max(this.relayDids.length, priorityDids.length);
       this.status.discoveredRepos = relevantCount;
       const cachedTotal = await this.countSyncedRepos();
@@ -540,9 +583,24 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
       rows = rows.filter((r) => Boolean(r.did && follows.has(r.did)));
     }
 
+    // Flag cross-DID verbatim trajectory clones (earliest createdAt owns the original fingerprint)
+    const fpOwner = new Map<string, string>();
+    const byAge = [...rows].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    for (const r of byAge) {
+      if (r.trajectoryFingerprint && r.did && !fpOwner.has(r.trajectoryFingerprint)) {
+        fpOwner.set(r.trajectoryFingerprint, r.did);
+      }
+    }
+
     rows.sort((a, b) => a.lapMs - b.lapMs || a.createdAt.localeCompare(b.createdAt));
 
-    if (!uniqueDrivers) return rows.slice(0, limit);
+    const annotateClone = (r: LapRecord): LapRecord => {
+      const origDid = r.trajectoryFingerprint ? fpOwner.get(r.trajectoryFingerprint) : undefined;
+      const isClone = Boolean(origDid && r.did && origDid !== r.did);
+      return isClone ? { ...r, isCloneSuspect: true } : r;
+    };
+
+    if (!uniqueDrivers) return rows.slice(0, limit).map(annotateClone);
 
     const seenDids = new Set<string>();
     const deduped: LapRecord[] = [];
@@ -550,7 +608,7 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
       const key = r.did || r.handle;
       if (seenDids.has(key)) continue;
       seenDids.add(key);
-      deduped.push(r);
+      deduped.push(annotateClone(r));
       if (deduped.length >= limit) break;
     }
     return deduped;
@@ -671,11 +729,20 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
     if (!record.ghostCode) {
       throw new Error('This ATProto lap record does not include an inline BSC1 ghost trajectory');
     }
-    const ghost = await decodeGhostCode(record.ghostCode);
+    const check = await verifyAtprotoLapRecord(record);
+    if (!check.ok || !check.decoded) {
+      throw new Error(`ATProto lap record rejected by kinematic verifier (${check.reason})`);
+    }
+    const ghost = check.decoded;
     ghost.handle = record.handle || ghost.handle;
-    await this.local.submitRun({ ...record, id: record.uri ?? record.id });
-    await this.putCachedRecord(record);
-    return { record, ghost };
+    const verifiedRecord: LapRecord = {
+      ...record,
+      kinematicVerified: true,
+      trajectoryFingerprint: check.fingerprint,
+    };
+    await this.local.submitRun({ ...verifiedRecord, id: verifiedRecord.uri ?? verifiedRecord.id });
+    await this.putCachedRecord(verifiedRecord);
+    return { record: verifiedRecord, ghost };
   }
 
   // ==================== DIRECT BROWSER JETSTREAM WEBSOCKET ====================
@@ -781,22 +848,59 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
     }
 
     if (operation !== 'create' && operation !== 'update') return;
-    const valid = validateAtprotoLapValue(record);
-    if (!valid) return;
 
-    // Resolve cached handle/avatar if available (avoid extra network calls per frame!)
+    // Rate-limit Jetstream commits per DID to stop reflection/spam storms
+    const now = Date.now();
+    const prevDidMs = this.jetstreamLastDidMs.get(frame.did) ?? 0;
+    if (now - prevDidMs < JETSTREAM_DID_THROTTLE_MS) return;
+    this.jetstreamLastDidMs.set(frame.did, now);
+    if (this.jetstreamLastDidMs.size > 2000) this.jetstreamLastDidMs.clear();
+
+    const valid = validateAtprotoLapValue(record);
+    if (!valid || !valid.ghostCode) return;
+
+    // Run full 10-gate kinematic anti-cheat verifier BEFORE any network enrichment or IDB write!
+    const check = await verifyAtprotoLapRecord({
+      trackId: valid.trackId,
+      carId: valid.carId,
+      lapMs: valid.lapMs,
+      sectorMs: valid.sectorMs,
+      simVersion: valid.simVersion,
+      ghostCode: valid.ghostCode,
+    });
+    if (!check.ok) return;
+
+    // Resolve cached handle/avatar with strict concurrency cap (max 2 in-flight to prevent reflection DDoS!)
     let meta = await this.getRepoMeta(frame.did);
     if (!meta) {
-      const mini = await resolveMiniDoc(frame.did, this.endpoints).catch(() => null);
-      const prof = this.endpoints.publicAppViewUrl
-        ? await fetchPublicProfile(frame.did, this.endpoints.publicAppViewUrl)
-        : null;
+      let resolvedHandle =
+        this.endpoints.pdsOverrideUrl && valid.handleHint
+          ? valid.handleHint
+          : `${frame.did.slice(0, 18)}…`;
+      let pdsUrl = '';
+      let avatar: string | undefined;
+      if (this.jetstreamEnrichInFlight < 2) {
+        this.jetstreamEnrichInFlight++;
+        try {
+          const mini = await resolveMiniDoc(frame.did, this.endpoints).catch(() => null);
+          const prof = this.endpoints.publicAppViewUrl
+            ? await fetchPublicProfile(frame.did, this.endpoints.publicAppViewUrl)
+            : null;
+          resolvedHandle =
+            prof?.handle ??
+            (mini?.handle && !mini.handle.startsWith('did:') ? mini.handle : resolvedHandle);
+          pdsUrl = mini?.pdsUrl ?? '';
+          avatar = sanitizeBlueskyAvatarUrl(prof?.avatar);
+        } finally {
+          this.jetstreamEnrichInFlight--;
+        }
+      }
       meta = {
         did: frame.did,
-        handle: prof?.handle ?? valid.handleHint ?? mini?.handle ?? frame.did,
-        pdsUrl: mini?.pdsUrl ?? '',
-        avatar: prof?.avatar,
-        lastSyncedMs: Date.now(),
+        handle: sanitizeHandleText(resolvedHandle),
+        pdsUrl,
+        avatar,
+        lastSyncedMs: now,
       };
       await this.putRepoMeta(meta);
     }
@@ -808,7 +912,7 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
       cid,
       did: frame.did,
       handle: meta.handle,
-      avatar: meta.avatar,
+      avatar: sanitizeBlueskyAvatarUrl(meta.avatar),
       trackId: valid.trackId,
       carId: valid.carId,
       lapMs: valid.lapMs,
@@ -817,6 +921,8 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
       ghostCode: valid.ghostCode,
       replayBlob: valid.replayBlob,
       verifiedHash: valid.verifiedHash,
+      kinematicVerified: true,
+      trajectoryFingerprint: check.fingerprint,
       createdAt: valid.createdAt,
     };
 

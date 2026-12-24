@@ -63,9 +63,12 @@ export interface RaceConfig {
   onlinePeers?: Array<{
     slot: number;
     handle: string;
+    avatarUrl?: string;
     spec: CarSpec;
     isLocal: boolean;
   }>;
+  /** When true in Online P2P, remote human cars pass through without laggy bumper collisions (slipstream stays active!) */
+  noRemoteContact?: boolean;
   /** Unlimited hot-lapping Time Attack mode (laps never force race finish; every lap triggers PB/Ghost check) */
   timeAttack?: boolean;
 }
@@ -177,6 +180,7 @@ export class RaceSimulation {
             : `ai-${gridSlot}`,
         index: gridSlot,
         name: isPlayer || isRemoteHuman ? humanName : shuffledNames[gridSlot % shuffledNames.length],
+        avatarUrl: onlinePeer?.avatarUrl,
         isPlayer,
         isRemoteHuman,
         remotePeerId: isRemoteHuman && onlinePeer ? `slot-${onlinePeer.slot}` : undefined,
@@ -518,7 +522,9 @@ export class RaceSimulation {
       );
     }
 
-    resolveCarInteractions(this.cars, this.spline, FIXED_DT);
+    resolveCarInteractions(this.cars, this.spline, FIXED_DT, {
+      noRemoteContact: this.config.noRemoteContact,
+    });
     this.updateStandings();
 
     // Finish race once ALL human players cross the checkered flag (never in unlimited Time Attack)

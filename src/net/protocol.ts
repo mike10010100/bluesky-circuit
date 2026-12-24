@@ -1,4 +1,5 @@
 import type { Difficulty } from '../sim/types';
+import { sanitizeBlueskyAvatarUrl, sanitizeHandleText } from '../storage/atprotoAuth';
 import { crc32 } from '../storage/ghostCodec';
 
 export const TELEMETRY_MAGIC = 0xb5;
@@ -34,6 +35,7 @@ export interface P2PPeerSummary {
   slot: number;
   handle: string;
   did?: string;
+  avatar?: string;
   carId: string;
   ready: boolean;
   rttMs: number;
@@ -48,6 +50,7 @@ export interface P2PLobbyConfig {
   aiCount: number;
   difficulty: Difficulty;
   maxPlayers: number;
+  noContact: boolean;
 }
 
 export interface P2PRaceStartPayload {
@@ -56,6 +59,7 @@ export interface P2PRaceStartPayload {
   laps: number;
   aiCount: number;
   difficulty: Difficulty;
+  noContact: boolean;
   rngSeed: number;
   countdownDelayMs: number;
   peers: Array<{
@@ -63,6 +67,7 @@ export interface P2PRaceStartPayload {
     slot: number;
     handle: string;
     did?: string;
+    avatar?: string;
     carId: string;
     isHost: boolean;
   }>;
@@ -74,6 +79,7 @@ export type P2PControlMessage =
       peerId: string;
       handle: string;
       did?: string;
+      avatar?: string;
       carId: string;
     }
   | {
@@ -119,10 +125,12 @@ export interface ManualSignalEnvelope {
   handle: string;
   carId: string;
   did?: string;
+  avatar?: string;
   trackId?: string;
   laps?: number;
   aiCount?: number;
   difficulty?: Difficulty;
+  noContact?: boolean;
   sdp: string;
 }
 
@@ -309,22 +317,27 @@ async function inflateBytes(input: Uint8Array): Promise<Uint8Array> {
   const writer = ds.writable.getWriter();
   const copy = new Uint8Array(input.byteLength);
   copy.set(input);
-  const writeDone = writer.write(copy).then(() => writer.close());
+  const writeDone = writer.write(copy).then(() => writer.close()).catch(() => {});
   const reader = ds.readable.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    if (value) {
-      total += value.byteLength;
-      if (total > 64 * 1024) {
-        throw new Error('Invite payload exceeds maximum allowed size');
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > 64 * 1024) {
+          throw new Error('Invite payload exceeds maximum allowed size');
+        }
+        chunks.push(value);
       }
-      chunks.push(value);
     }
+    await writeDone;
+  } finally {
+    await reader.cancel().catch(() => {});
+    await writer.abort().catch(() => {});
   }
-  await writeDone;
   const out = new Uint8Array(total);
   let off = 0;
   for (const c of chunks) {
@@ -354,6 +367,9 @@ export async function encodeManualSignalCode(envelope: ManualSignalEnvelope): Pr
  * Decode and strictly validate a `BSCR1:...` (offer) or `BSCA1:...` (answer) invite code.
  */
 export async function decodeManualSignalCode(rawInput: string): Promise<ManualSignalEnvelope> {
+  if (rawInput.length > 24_000) {
+    throw new Error('Invite code exceeds maximum allowed length');
+  }
   let cleaned = rawInput.trim();
   const hashMatch = cleaned.match(/#?race=((?:BSCR1:|BSCA1:)[A-Za-z0-9_-]+)/i);
   if (hashMatch) cleaned = hashMatch[1];
@@ -403,13 +419,17 @@ export async function decodeManualSignalCode(rawInput: string): Promise<ManualSi
     v: 1,
     kind: parsed.kind,
     roomId: parsed.roomId.slice(0, 32),
-    handle: (typeof parsed.handle === 'string' && parsed.handle.trim() ? parsed.handle.trim() : 'RACER').slice(0, 48),
+    handle: sanitizeHandleText(
+      typeof parsed.handle === 'string' && parsed.handle.trim() ? parsed.handle : 'RACER',
+    ).slice(0, 48),
     carId: typeof parsed.carId === 'string' && parsed.carId ? parsed.carId : 'vectra-f94',
     did: typeof parsed.did === 'string' ? parsed.did : undefined,
+    avatar: sanitizeBlueskyAvatarUrl(typeof parsed.avatar === 'string' ? parsed.avatar : undefined),
     trackId: typeof parsed.trackId === 'string' ? parsed.trackId : undefined,
     laps: typeof parsed.laps === 'number' ? parsed.laps : undefined,
     aiCount: typeof parsed.aiCount === 'number' ? parsed.aiCount : undefined,
     difficulty: parsed.difficulty,
+    noContact: Boolean(parsed.noContact),
     sdp: parsed.sdp,
   };
 }
