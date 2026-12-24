@@ -147,8 +147,12 @@ export class ExecutionChainHasher {
     trackId: string,
     carId: string,
     manualTransmission: boolean,
+    anchor = '',
   ) {
-    const seed = `${simVersion}|${trackId}|${carId}|${manualTransmission ? 1 : 0}`;
+    const cleanAnchor = anchor.trim();
+    const seed = cleanAnchor
+      ? `${simVersion}|${trackId}|${carId}|${manualTransmission ? 1 : 0}|A=${cleanAnchor}`
+      : `${simVersion}|${trackId}|${carId}|${manualTransmission ? 1 : 0}`;
     this.inputChain = sha256Bytes(TEXT_ENC.encode(`BSC2-IN|${seed}`));
     this.stateChain = sha256Bytes(TEXT_ENC.encode(`BSC2-ST|${seed}`));
   }

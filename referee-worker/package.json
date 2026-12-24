@@ -1,0 +1,14 @@
+{
+  "name": "bluesky-circuit-referee",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "gen-keys": "node -e \"crypto.subtle.generateKey({name:'Ed25519'},true,['sign','verify']).then(async kp => { console.log('REFEREE_ED25519_PRIVATE_JWK:', JSON.stringify(await crypto.subtle.exportKey('jwk', kp.privateKey))); })\""
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

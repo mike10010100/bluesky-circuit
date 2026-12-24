@@ -10,7 +10,8 @@ import { MILESTONE_1_TRACKS } from '../src/content/tracks';
 import { encodeInputProof, InputProofRecorder, type InputProofData } from '../src/sim/inputProof';
 import { RaceSimulation } from '../src/sim/raceState';
 import { TrackSpline } from '../src/sim/spline';
-import type { CarSpec, GhostReplayData, TrackDefinition } from '../src/sim/types';
+import { SIM_VERSION, type CarSpec, type GhostReplayData, type TrackDefinition } from '../src/sim/types';
+import { computeDailyDrandRound } from '../src/storage/drandDaily';
 import { encodeGhostCode, GhostRecorder, synthesizeParGhost } from '../src/storage/ghostCodec';
 import { ATPROTO_LAP_NSID } from '../src/storage/leaderboard';
 
@@ -126,7 +127,7 @@ async function run(): Promise<void> {
             carId: 'vectra-f94',
             lapMs: pdsMikeGhost.lapMs,
             sectorMs: pdsMikeGhost.sectorMs,
-            simVersion: '0.3.0',
+            simVersion: SIM_VERSION,
             ghostCode: pdsMikeCode,
             handle: 'mike10010100.com',
             createdAt: '2026-12-24T19:00:00.000Z',
@@ -146,7 +147,7 @@ async function run(): Promise<void> {
             carId: 'corsa-stratos',
             lapMs: pdsAliceGhost.lapMs,
             sectorMs: pdsAliceGhost.sectorMs,
-            simVersion: '0.3.0',
+            simVersion: SIM_VERSION,
             ghostCode: pdsAliceCode,
             handle: 'alice.bsky.social',
             createdAt: '2026-12-24T19:02:00.000Z',
@@ -157,9 +158,21 @@ async function run(): Promise<void> {
   ]);
 
   const wsSockets = new Set<stream.Duplex>();
+  const todayDaily = computeDailyDrandRound();
   const mockAtproto = http.createServer((req, res) => {
     res.setHeader('access-control-allow-origin', '*');
     const u = new URL(req.url || '/', 'http://127.0.0.1');
+
+    if (u.pathname.endsWith(`/public/${todayDaily.round}`)) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          round: todayDaily.round,
+          randomness: 'b7e2019f4a8c3d650123456789abcdef0123456789abcdef0123456789abcdef',
+        }),
+      );
+      return;
+    }
 
     if (u.pathname === '/xrpc/com.atproto.sync.listReposByCollection') {
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -270,6 +283,7 @@ async function run(): Promise<void> {
           jetstreamUrl: wsBase,
           publicAppViewUrl: '',
           pdsOverrideUrl: httpBase,
+          drandBaseUrl: httpBase,
         };
       },
       { httpBase: mockHttp, wsBase: mockWs },
@@ -463,7 +477,7 @@ async function run(): Promise<void> {
           carId: sartheSpec.id,
           lapMs: pdsWrGhost.lapMs,
           sectorMs: pdsWrGhost.sectorMs,
-          simVersion: '0.3.0',
+          simVersion: SIM_VERSION,
           ghostCode: pdsWrCode,
           inputProof: pdsWrBsc2,
           proofHash: pdsWrRun.proof.proofHash,
@@ -484,12 +498,36 @@ async function run(): Promise<void> {
         globalText.includes('@jetstream.bsky.social') &&
         globalText.includes('SIM ✓') &&
         globalText.includes('PDS ✓') &&
+        globalText.includes('WATCH') &&
         globalText.includes('@mike10010100.com') &&
         globalText.includes('@alice.bsky.social'),
-      `Client-side Global ATProto board missing live SIM ✓ / PDS ✓ entries: ${globalText.slice(0, 320)}`,
+      `Client-side Global ATProto board missing live SIM ✓ / PDS ✓ / WATCH entries: ${globalText.slice(0, 320)}`,
     );
     await friendPage.screenshot({ path: path.join(SCREENSHOT_DIR, '14-global-atproto-leaderboard.png') });
     console.log('[PASS] 100% Client-Side Global ATProto Leaderboard + live browser Web Worker BSC2 SIM ✓ push verified');
+
+    // Test Speedrun Proof Cam (`WATCH` button) on the #1 BSC2 SIM ✓ run!
+    await friendPage.click('[data-watch-lb-idx="0"]');
+    await friendPage.waitForFunction(
+      () => {
+        const d = window.__BSC_DEBUG__?.();
+        return Boolean(d && d.replayInspectActive && d.replayInspectTick >= 40 && d.speedKmh >= 60);
+      },
+      null,
+      { timeout: 15000 },
+    );
+    const proofCamVisible = await friendPage.locator('[data-proof-cam]').isVisible();
+    assert(proofCamVisible, 'Speedrun Proof Cam live input overlay did not become visible');
+    await friendPage.screenshot({ path: path.join(SCREENSHOT_DIR, '20-speedrun-proof-cam.png') });
+    await friendPage.click('[data-pc-exit]');
+    await friendPage.waitForFunction(() => window.__BSC_DEBUG__?.().mode === 'menu', null, { timeout: 6000 });
+    const hasDailyBanner = await friendPage.locator('[data-start-daily]').isVisible();
+    assert(hasDailyBanner, 'Daily Circuit drand banner did not render on Main Menu');
+    console.log('[PASS] Speedrun Proof Cam (live 120 Hz Virtual Controller Overlay) + drand Daily Circuit banner verified');
+
+    // Re-open Leaderboard to check FOLLOWING & LOCAL tabs
+    await friendPage.click('header [data-open-ghost]');
+    await friendPage.waitForTimeout(150);
 
     // Switch to FOLLOWING & LOCAL tabs
     await friendPage.click('[data-lb-scope="following"]');
@@ -546,6 +584,7 @@ async function run(): Promise<void> {
           jetstreamUrl: wsBase,
           publicAppViewUrl: '',
           pdsOverrideUrl: httpBase,
+          drandBaseUrl: httpBase,
         };
       },
       { httpBase: mockHttp, wsBase: mockWs },

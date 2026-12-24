@@ -146,6 +146,8 @@ export interface ValidatedLapPayload {
   ghostCode?: string;
   inputProof?: string;
   proofHash?: string;
+  anchor?: string;
+  refereeStamp?: string;
   replayBlob?: Record<string, unknown>;
   verifiedHash?: string;
   handleHint?: string;
@@ -225,6 +227,20 @@ export function validateAtprotoLapValue(raw: unknown): ValidatedLapPayload | nul
   // Reject dangling proofHash without BSC2 inputProof (prevents unproven hash injection)
   if (proofHash && !inputProof) return null;
 
+  let anchor: string | undefined;
+  if (typeof v.anchor === 'string' && v.anchor.length > 0) {
+    if (v.anchor.length > 96 || !/^(drand:\d+:[0-9a-f]{16}|referee:[0-9a-f]{16,48})$/.test(v.anchor)) {
+      return null;
+    }
+    anchor = v.anchor;
+  }
+
+  let refereeStamp: string | undefined;
+  if (typeof v.refereeStamp === 'string' && v.refereeStamp.length > 0) {
+    if (v.refereeStamp.length > 2048 || !v.refereeStamp.startsWith('BSCS1:')) return null;
+    refereeStamp = v.refereeStamp;
+  }
+
   const replayBlob =
     v.replayBlob && typeof v.replayBlob === 'object'
       ? (v.replayBlob as Record<string, unknown>)
@@ -249,6 +265,8 @@ export function validateAtprotoLapValue(raw: unknown): ValidatedLapPayload | nul
     ghostCode,
     inputProof,
     proofHash,
+    anchor,
+    refereeStamp,
     replayBlob,
     verifiedHash,
     handleHint,
@@ -535,6 +553,8 @@ export async function listRepoLapRecords(
       ghostCode: valid.ghostCode,
       inputProof: valid.inputProof,
       proofHash: valid.proofHash,
+      anchor: valid.anchor,
+      refereeStamp: valid.refereeStamp,
       replayBlob: valid.replayBlob,
       verifiedHash: valid.verifiedHash,
       createdAt: valid.createdAt,
@@ -630,6 +650,8 @@ export async function fetchAtUriLapRecord(
     ghostCode: valid.ghostCode,
     inputProof: valid.inputProof,
     proofHash: valid.proofHash,
+    anchor: valid.anchor,
+    refereeStamp: valid.refereeStamp,
     replayBlob: valid.replayBlob,
     verifiedHash: valid.verifiedHash,
     createdAt: valid.createdAt,
@@ -1098,6 +1120,8 @@ export class AtprotoAuthManager {
     ghostCode?: string;
     inputProof?: string;
     proofHash?: string;
+    anchor?: string;
+    refereeStamp?: string;
     replayBytes?: Uint8Array;
   }): Promise<{ uri: string; cid: string; record: LapRecord }> {
     const info = this.sessionInfo;
@@ -1132,6 +1156,8 @@ export class AtprotoAuthManager {
     if (params.ghostCode) pdsRecord.ghostCode = params.ghostCode;
     if (params.inputProof) pdsRecord.inputProof = params.inputProof;
     if (params.proofHash) pdsRecord.proofHash = params.proofHash;
+    if (params.anchor) pdsRecord.anchor = params.anchor;
+    if (params.refereeStamp) pdsRecord.refereeStamp = params.refereeStamp;
     if (replayBlob) pdsRecord.replayBlob = replayBlob;
 
     const res = await this.pdsFetch('/xrpc/com.atproto.repo.createRecord', {
@@ -1167,9 +1193,12 @@ export class AtprotoAuthManager {
       ghostCode: params.ghostCode,
       inputProof: params.inputProof,
       proofHash: params.proofHash,
+      anchor: params.anchor,
+      refereeStamp: params.refereeStamp,
       replayBlob,
       verifiedHash,
       replayVerified: Boolean(params.inputProof && params.proofHash),
+      liveAttested: Boolean(params.refereeStamp && params.inputProof),
       kinematicVerified: true,
       createdAt,
     };

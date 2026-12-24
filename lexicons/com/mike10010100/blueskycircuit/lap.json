@@ -57,6 +57,16 @@
             "maxLength": 96,
             "description": "Rolling SHA-256 cryptographic chain commitment ('sha256-...') binding all 120 Hz quantized inputs, track/car metadata, sector splits, and lap time."
           },
+          "anchor": {
+            "type": "string",
+            "maxLength": 96,
+            "description": "Optional cryptographic time/session anchor mixed into H_0 ('drand:<round>:<16hex>' for Daily Circuit or 'referee:<nonce>' for real-time pacing)."
+          },
+          "refereeStamp": {
+            "type": "string",
+            "maxLength": 2048,
+            "description": "Optional Ed25519-signed real-time pacing attestation stamp ('BSCS1:...') issued by a stateless ATProto Referee Worker."
+          },
           "replayBlob": {
             "type": "blob",
             "accept": ["application/octet-stream"],

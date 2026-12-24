@@ -21,6 +21,7 @@ import {
   type AtprotoSessionInfo,
 } from '../storage/atprotoAuth';
 import type { AtprotoSyncStatus } from '../storage/atprotoLeaderboard';
+import type { DailyChallengeInfo } from '../storage/drandDaily';
 import type { P2PSessionSnapshot } from '../net/p2pSession';
 import { buildAtUriGhostShareUrl, buildGhostShareUrl } from '../storage/ghostCodec';
 import { formatLapTime } from './hud';
@@ -50,11 +51,13 @@ export interface MenuState {
   p2pAiCount: number;
   p2pLaps: number;
   p2pNoContact: boolean;
+  dailyChallenge: DailyChallengeInfo | null;
   statusBanner: string | null;
 }
 
 export interface MenuCallbacks {
   onSelectMode: (mode: GameMode) => void;
+  onStartDailyChallenge: () => void;
   onSelectCup: (cupId: string) => void;
   onSelectTrack: (trackId: string) => void;
   onSelectCar: (carId: string) => void;
@@ -119,6 +122,7 @@ export function renderMainMenu(
     p2pAiCount,
     p2pLaps,
     p2pNoContact,
+    dailyChallenge,
     statusBanner,
   } = state;
 
@@ -479,6 +483,19 @@ export function renderMainMenu(
         <button type="button" class="mode-tab ${isP2P ? 'active' : ''}" data-mode="online-p2p">ONLINE P2P ${p2pSnapshot.role !== 'idle' ? '●' : ''}</button>
       </nav>
 
+      ${
+        dailyChallenge
+          ? `<div class="daily-banner">
+              <div class="daily-banner-info">
+                <span class="daily-badge">${dailyChallenge.anchored ? `DRAND #${dailyChallenge.round} ✓` : 'DAILY SEED'}</span>
+                <strong>DAILY CIRCUIT (${escapeHtml(dailyChallenge.dateUtc)} UTC):</strong>
+                <span>${escapeHtml(dailyChallenge.track.name)} · ${escapeHtml(dailyChallenge.car.name)}</span>
+              </div>
+              <button type="button" class="btn btn-primary daily-race-btn" data-start-daily>RACE DAILY CHALLENGE</button>
+            </div>`
+          : ''
+      }
+
       ${statusBanner ? `<div class="menu-toast" role="status">${escapeHtml(statusBanner)}</div>` : ''}
 
       <div class="menu-grid">
@@ -521,6 +538,7 @@ export function renderMainMenu(
     );
   });
   container.querySelector('[data-start-race]')!.addEventListener('click', () => callbacks.onStartRace());
+  container.querySelector('[data-start-daily]')?.addEventListener('click', () => callbacks.onStartDailyChallenge());
   container.querySelector('[data-open-settings]')!.addEventListener('click', () => callbacks.onOpenSettings());
   container.querySelector('[data-open-auth]')?.addEventListener('click', () => callbacks.onOpenAuthDialog());
   container.querySelectorAll('[data-open-ghost]').forEach((el) => {
@@ -1061,6 +1079,10 @@ export function renderSettingsForm(
       <input id="set-relay" type="text" placeholder="https://relay1.us-east.bsky.network" value="${escapeAttr(settings.atprotoRelayUrl)}" />
     </div>
     <div class="setting-row">
+      <label for="set-referee">ATProto Referee Worker URL (Optional Real-Time Pacing)</label>
+      <input id="set-referee" type="text" placeholder="https://bluesky-circuit-referee.<you>.workers.dev" value="${escapeAttr(settings.refereeUrl)}" />
+    </div>
+    <div class="setting-row">
       <label for="set-vr-lock">VR Cockpit Horizon Lock (${vrSupported ? 'WebXR Ready' : 'No Headset Detected'})</label>
       <input id="set-vr-lock" type="checkbox" ${settings.vrHorizonLock ? 'checked' : ''} />
     </div>
@@ -1118,6 +1140,9 @@ export function renderSettingsForm(
   body.querySelector<HTMLInputElement>('#set-relay')!.addEventListener('change', (e) => {
     onChange({ atprotoRelayUrl: (e.target as HTMLInputElement).value.trim() || 'https://relay1.us-east.bsky.network' });
   });
+  body.querySelector<HTMLInputElement>('#set-referee')!.addEventListener('change', (e) => {
+    onChange({ refereeUrl: (e.target as HTMLInputElement).value.trim() });
+  });
   body.querySelector<HTMLInputElement>('#set-vr-lock')!.addEventListener('change', (e) => {
     onChange({ vrHorizonLock: (e.target as HTMLInputElement).checked });
   });
@@ -1140,6 +1165,7 @@ export interface GhostDialogCallbacks {
   onSyncMore: (force: boolean) => void;
   onImportGhostOrUri: (rawInput: string) => Promise<{ ok: boolean; message: string }>;
   onRaceLeaderboardGhost: (record: LapRecord) => void;
+  onWatchProofReplay: (record: LapRecord) => void;
   onPublishLocalRun: (record: LapRecord) => Promise<{ ok: boolean; message: string }>;
   onPostChallenge: (record: LapRecord, shareUrl: string) => Promise<{ ok: boolean; message: string; bskyUrl?: string }>;
   onOpenAuthDialog: () => void;
@@ -1270,16 +1296,26 @@ export function renderGhostLeaderboardDialog(
             const safeAvatar =
               r.avatar && r.avatar.startsWith('https://cdn.bsky.app/') ? r.avatar : '';
             const shortProof = r.proofHash ? r.proofHash.slice(7, 15) : '';
-            const badgeHtml = r.replayVerified
-              ? `<span class="sim-verified-badge" title="Cryptographically re-simulated from 120 Hz BSC2 input proof${shortProof ? ` (${shortProof}…)` : ''}">SIM ✓</span>`
-              : isAtproto
-                ? `<span class="pds-badge" title="Kinematically verified sovereign ATProto PDS record (legacy BSC1)">${r.kinematicVerified ? 'PDS ✓' : 'PDS'}</span>`
-                : '';
+            const badgeHtml = r.liveAttested
+              ? `<span class="live-attested-badge" title="Bit-exact 120 Hz re-simulation + Ed25519 real-time wall-clock pacing attested by Referee${shortProof ? ` (${shortProof}…)` : ''}">LIVE ★</span>`
+              : r.replayVerified
+                ? `<span class="sim-verified-badge" title="Cryptographically re-simulated from 120 Hz BSC2 input proof${shortProof ? ` (${shortProof}…)` : ''}">SIM ✓</span>`
+                : isAtproto
+                  ? `<span class="pds-badge" title="Kinematically verified sovereign ATProto PDS record (legacy BSC1)">${r.kinematicVerified ? 'PDS ✓' : 'PDS'}</span>`
+                  : '';
+            const dailyTag = r.anchor?.startsWith('drand:')
+              ? `<span class="daily-pill" title="Time-anchored to League of Entropy ${escapeAttr(r.anchor)}">DAILY</span>`
+              : '';
+            const tasTag = r.tasSuspect
+              ? `<span class="tas-badge" title="Robotic/sub-human 120 Hz input signature: ${escapeAttr((r.tasFlags ?? []).join(', '))}">TAS?</span>`
+              : '';
             const driverHtml = `
               <span class="lb-driver">
                 ${safeAvatar ? `<img class="lb-avatar" src="${escapeAttr(safeAvatar)}" alt="" />` : ''}
                 <span>${isAtproto && !r.handle.startsWith('@') ? `@${escapeHtml(r.handle)}` : escapeHtml(r.handle)}</span>
                 ${badgeHtml}
+                ${dailyTag}
+                ${tasTag}
                 ${r.isCloneSuspect ? '<span class="pill pill-offline" title="Trajectory matches an earlier published ghost">CLONE?</span>' : ''}
               </span>
             `;
@@ -1287,6 +1323,9 @@ export function renderGhostLeaderboardDialog(
               r.ghostCode || isAtproto
                 ? `<button type="button" class="hud-chip-btn" data-race-lb-idx="${i}">RACE GHOST</button>`
                 : '<span class="muted-small">NO GHOST</span>',
+              r.inputProof
+                ? `<button type="button" class="hud-chip-btn btn-watch-mini" data-watch-lb-idx="${i}" title="Watch real-time 120 Hz Speedrun Proof Cam with live input overlay">WATCH</button>`
+                : '',
               canPublish
                 ? `<button type="button" class="hud-chip-btn btn-pub-mini" data-publish-lb-idx="${i}">PUBLISH</button>`
                 : '',
@@ -1411,6 +1450,13 @@ export function renderGhostLeaderboardDialog(
     btn.addEventListener('click', () => {
       const rec = records[Number(btn.dataset.raceLbIdx)];
       if (rec) callbacks.onRaceLeaderboardGhost(rec);
+    });
+  });
+
+  body.querySelectorAll<HTMLButtonElement>('[data-watch-lb-idx]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const rec = records[Number(btn.dataset.watchLbIdx)];
+      if (rec) callbacks.onWatchProofReplay(rec);
     });
   });
 

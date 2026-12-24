@@ -13,7 +13,7 @@ import {
 import { RaceSimulation } from '../src/sim/raceState';
 import { sha256Hex } from '../src/sim/sha256';
 import { TrackSpline } from '../src/sim/spline';
-import type { CarSpec, GhostReplayData, TrackDefinition } from '../src/sim/types';
+import { SIM_VERSION, type CarSpec, type GhostReplayData, type TrackDefinition } from '../src/sim/types';
 import {
   AtprotoAuthManager,
   buildBlueskyChallengePost,
@@ -135,8 +135,8 @@ async function run(): Promise<void> {
   const slicedLink = new TextDecoder().decode(encodedPostBytes.subarray(f0.index.byteStart, f0.index.byteEnd));
   assert(slicedLink === shareAtUrl, `UTF-8 facet slice mismatch: expected ${shareAtUrl}, got ${slicedLink}`);
 
-  const h1 = computeLapVerificationHash('riviera-sunway', 'vectra-f94', 25120, '0.3.0', 'BSC1:abc');
-  const h2 = computeLapVerificationHash('riviera-sunway', 'vectra-f94', 25121, '0.3.0', 'BSC1:abc');
+  const h1 = computeLapVerificationHash('riviera-sunway', 'vectra-f94', 25120, SIM_VERSION, 'BSC1:abc');
+  const h2 = computeLapVerificationHash('riviera-sunway', 'vectra-f94', 25121, SIM_VERSION, 'BSC1:abc');
   assert(h1.startsWith('v1-') && h1 !== h2, 'Lap verification hash did not detect 1ms mutation');
   console.log('[PASS] ATProto handle normalization, AT-URI hash routing, UTF-8 link facets & verification digest');
 
@@ -183,7 +183,7 @@ async function run(): Promise<void> {
     carId: sarthe.id,
     lapMs: fastGhost.lapMs,
     sectorMs: fastGhost.sectorMs,
-    simVersion: '0.3.0',
+    simVersion: SIM_VERSION,
     ghostCode: fastCode,
     proofHash: fastProof.proofHash,
   });
@@ -196,7 +196,7 @@ async function run(): Promise<void> {
     carId: vectra.id,
     lapMs: wrGhost.lapMs,
     sectorMs: wrGhost.sectorMs,
-    simVersion: '0.3.0',
+    simVersion: SIM_VERSION,
     ghostCode: wrCode,
     proofHash: wrProof.proofHash,
   });
@@ -214,7 +214,7 @@ async function run(): Promise<void> {
       carId: vectra.id,
       lapMs: wrGhost.lapMs,
       sectorMs: wrGhost.sectorMs,
-      simVersion: '0.3.0',
+      simVersion: SIM_VERSION,
       ghostCode: wrCode,
       proofHash: wrProof.proofHash, // dangling proofHash without inputProof!
       createdAt: new Date().toISOString(),
@@ -242,7 +242,7 @@ async function run(): Promise<void> {
         trackId: track.id,
         carId: vectra.id,
         lapMs: wrGhost.lapMs,
-        simVersion: '0.3.0',
+        simVersion: SIM_VERSION,
         ghostCode: spoofedVisualCode,
         proofHash: wrProof.proofHash,
       })
@@ -262,7 +262,7 @@ async function run(): Promise<void> {
     carId: vectra.id,
     lapMs: wrGhost.lapMs,
     sectorMs: wrGhost.sectorMs,
-    simVersion: '0.3.0',
+    simVersion: SIM_VERSION,
     ghostCode: wrCode,
   });
   assert(vReal.ok && Boolean(vReal.fingerprint), `Real physics lap failed verifier: ${vReal.reason}`);
@@ -353,7 +353,7 @@ async function run(): Promise<void> {
             carId,
             lapMs: g.lapMs,
             sectorMs: g.sectorMs,
-            simVersion: '0.3.0',
+            simVersion: SIM_VERSION,
             ghostCode: code,
             handle: `racer${String(idx).padStart(3, '0')}.bsky.social`,
             createdAt: `2026-12-24T19:${String(Math.floor(idx / 60)).padStart(2, '0')}:${String(idx % 60).padStart(2, '0')}.000Z`,
@@ -413,7 +413,7 @@ async function run(): Promise<void> {
             carId: sarthe.id,
             lapMs: fastGhost.lapMs,
             sectorMs: fastGhost.sectorMs,
-            simVersion: '0.3.0',
+            simVersion: SIM_VERSION,
             ghostCode: fastCode,
             handle: 'mike10010100.com',
             createdAt: '2026-12-24T19:05:00.000Z',
@@ -541,7 +541,7 @@ async function run(): Promise<void> {
           carId: vectra.id,
           lapMs: wrGhost.lapMs,
           sectorMs: wrGhost.sectorMs,
-          simVersion: '0.3.0',
+          simVersion: SIM_VERSION,
           ghostCode: wrCode,
           inputProof: wrBsc2,
           proofHash: wrProof.proofHash,

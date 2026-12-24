@@ -1,3 +1,4 @@
+import { detCos, detHypot3, detSin } from './detMath';
 import type { TrackControlPoint, TrackDefinition, Vec3 } from './types';
 
 export interface SplineSample {
@@ -46,7 +47,7 @@ function cross(a: Vec3, b: Vec3): Vec3 {
 }
 
 function len(a: Vec3): number {
-  return Math.hypot(a.x, a.y, a.z);
+  return detHypot3(a.x, a.y, a.z);
 }
 
 function normalize(a: Vec3): Vec3 {
@@ -174,8 +175,8 @@ export class TrackSpline {
       const flatRight = normalize(cross(tangent, worldUp));
       const flatUp = normalize(cross(flatRight, tangent));
       const bank = uniformBank[i];
-      const cb = Math.cos(bank);
-      const sb = Math.sin(bank);
+      const cb = detCos(bank);
+      const sb = detSin(bank);
       const right = normalize(add(scale(flatRight, cb), scale(flatUp, sb)));
       const up = normalize(sub(scale(flatUp, cb), scale(flatRight, sb)));
       const width = uniformWidth[i];
@@ -346,8 +347,8 @@ export class TrackSpline {
       z: sample.pos.z + sample.right.z * d + sample.up.z * yOffset,
     };
 
-    const cp = Math.cos(psi);
-    const sp = Math.sin(psi);
+    const cp = detCos(psi);
+    const sp = detSin(psi);
     // +psi turns LEFT (-right)
     const forward = normalize({
       x: sample.tangent.x * cp - sample.right.x * sp,

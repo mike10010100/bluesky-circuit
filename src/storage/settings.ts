@@ -23,6 +23,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   hapticsIntensity: 0.9,
   touchControls: 'auto',
   atprotoRelayUrl: 'https://relay1.us-east.bsky.network',
+  refereeUrl: '',
   autoPublishLaps: true,
 };
 

@@ -292,10 +292,11 @@ export interface GameSettings {
   hapticsIntensity: number; // 0..1
   touchControls: 'auto' | 'on' | 'off';
   atprotoRelayUrl: string;  // Default: https://relay1.us-east.bsky.network (100% client-side discovery)
+  refereeUrl: string;       // Optional stateless ATProto Referee Worker URL for real-time pacing stamps
   autoPublishLaps: boolean; // auto-publish new Time Attack PBs to sovereign PDS when signed in
 }
 
-export const SIM_VERSION = '0.3.0';
+export const SIM_VERSION = '0.4.0';
 export const FIXED_DT = 1 / 120;
 
 /**
@@ -320,10 +321,19 @@ export interface LapRecord {
   inputProof?: string;
   /** Rolling SHA-256 cryptographic execution chain digest binding inputs, timings, and state checkpoints */
   proofHash?: string;
+  /** Optional cryptographic time/challenge anchor mixed into H_0 ("drand:<round>:<16hex>" or "referee:<nonce>") */
+  anchor?: string;
+  /** Optional Ed25519-signed real-time pacing attestation stamp ("BSCS1:...") from an ATProto Referee Worker */
+  refereeStamp?: string;
   replayBlob?: Record<string, unknown>;
   verifiedHash?: string;
   /** True when cryptographically re-simulated from 120 Hz BSC2 input proof inside the Web Worker */
   replayVerified?: boolean;
+  /** True when Ed25519 refereeStamp verified real-time wall-clock pacing (defeats slow-motion TAS) */
+  liveAttested?: boolean;
+  /** True when BSC2 input forensics detected sub-human / robotic TAS patterns */
+  tasSuspect?: boolean;
+  tasFlags?: string[];
   /** Client-side kinematic trajectory verification status & clone fingerprint */
   kinematicVerified?: boolean;
   trajectoryFingerprint?: string;

@@ -2,6 +2,7 @@ import { verifyAtprotoLapRecord } from '../sim/ghostVerifier';
 import { verifyInputProofAsync } from '../sim/replayVerifyClient';
 import type { GhostReplayData, LapRecord } from '../sim/types';
 import { encodeGhostCode } from './ghostCodec';
+import { verifyRefereeStamp } from './refereeClient';
 import {
   AtprotoAuthManager,
   DEFAULT_JETSTREAM_URL,
@@ -22,7 +23,7 @@ import {
 import { ATPROTO_LAP_NSID, LocalLeaderboardProvider, type LeaderboardProvider } from './leaderboard';
 
 const CACHE_DB_NAME = 'bluesky_circuit_atproto_cache_v1';
-const CACHE_DB_VERSION = 4;
+const CACHE_DB_VERSION = 5;
 const STORE_RECORDS = 'global_records';
 const STORE_REPOS = 'synced_repos';
 const PDS_ORIGIN_COOLDOWN_MS = 5 * 60 * 1000;
@@ -80,6 +81,8 @@ export interface ClientAtprotoOptions extends AtprotoEndpoints {
   maxReposPerSync?: number;
   repoCacheTtlMs?: number;
   maxEntriesPerTrack?: number;
+  /** Optional trusted ATProto Referee Worker URL whose Ed25519 BSCS1 stamps earn `LIVE ★`. */
+  trustedRefereeUrl?: string;
 }
 
 /**
@@ -101,6 +104,7 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
   private maxReposPerSync: number;
   private repoCacheTtlMs: number;
   private maxEntriesPerTrack: number;
+  private trustedRefereeUrl: string;
 
   private dbPromise: Promise<IDBDatabase | null> | null = null;
   private memRecords = new Map<string, LapRecord>(); // keyed by AT-URI
@@ -151,6 +155,11 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
     this.maxReposPerSync = opts?.maxReposPerSync ?? DEFAULT_MAX_REPOS_PER_SYNC;
     this.repoCacheTtlMs = opts?.repoCacheTtlMs ?? DEFAULT_REPO_CACHE_TTL_MS;
     this.maxEntriesPerTrack = opts?.maxEntriesPerTrack ?? DEFAULT_MAX_ENTRIES_PER_TRACK;
+    this.trustedRefereeUrl = (opts?.trustedRefereeUrl ?? '').trim();
+  }
+
+  setTrustedRefereeUrl(url: string): void {
+    this.trustedRefereeUrl = url.trim();
   }
 
   setRelayUrl(url: string): void {
@@ -519,7 +528,11 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
               verifiedRecords.push({
                 ...rec,
                 proofHash: verified.proofHash ?? rec.proofHash,
+                anchor: verified.anchor ?? rec.anchor,
                 replayVerified: verified.replayVerified,
+                liveAttested: verified.liveAttested,
+                tasSuspect: verified.tasSuspect,
+                tasFlags: verified.tasFlags,
                 kinematicVerified: true,
                 trajectoryFingerprint: verified.fingerprint,
               });
@@ -670,6 +683,8 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
         ghostCode: entry.ghostCode,
         inputProof: entry.inputProof,
         proofHash: entry.proofHash,
+        anchor: entry.anchor,
+        refereeStamp: entry.refereeStamp,
         replayBytes: opts?.replayBytes,
       });
 
@@ -717,6 +732,8 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
       ghostCode: record.ghostCode,
       inputProof: record.inputProof,
       proofHash: record.proofHash,
+      anchor: record.anchor,
+      refereeStamp: record.refereeStamp,
     });
     if (record.id && record.id !== published.uri) {
       await this.local.deleteRun(record.id);
@@ -752,7 +769,10 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
       ghostCode,
       inputProof: trimmed,
       proofHash: res.proofHash,
+      anchor: res.anchor,
       replayVerified: true,
+      tasSuspect: Boolean(res.forensics?.suspect),
+      tasFlags: res.forensics?.flags,
       kinematicVerified: true,
       trajectoryFingerprint: res.fingerprint,
     });
@@ -762,14 +782,27 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
   private async verifyUntrustedRecord(
     rec: Pick<
       LapRecord,
-      'trackId' | 'carId' | 'lapMs' | 'sectorMs' | 'simVersion' | 'ghostCode' | 'inputProof' | 'proofHash'
+      | 'trackId'
+      | 'carId'
+      | 'lapMs'
+      | 'sectorMs'
+      | 'simVersion'
+      | 'ghostCode'
+      | 'inputProof'
+      | 'proofHash'
+      | 'anchor'
+      | 'refereeStamp'
     >,
     opts?: { includeSimulatedGhost?: boolean },
   ): Promise<{
     ok: boolean;
     reason: string;
     replayVerified: boolean;
+    liveAttested: boolean;
+    tasSuspect: boolean;
+    tasFlags?: string[];
     proofHash?: string;
+    anchor?: string;
     fingerprint?: string;
     ghost?: GhostReplayData;
   }> {
@@ -780,29 +813,49 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
         includeSimulatedGhost: opts?.includeSimulatedGhost ?? false,
       });
       if (!simRes.ok) {
-        return { ok: false, reason: simRes.reason, replayVerified: false };
+        return { ok: false, reason: simRes.reason, replayVerified: false, liveAttested: false, tasSuspect: false };
       }
+
+      let liveAttested = false;
+      if (rec.refereeStamp && this.trustedRefereeUrl) {
+        const stampRes = await verifyRefereeStamp(rec.refereeStamp, {
+          trackId: rec.trackId,
+          carId: rec.carId,
+          lapMs: rec.lapMs,
+          proofHash: simRes.proofHash,
+          anchor: simRes.anchor,
+          trustedRefereeUrl: this.trustedRefereeUrl,
+        });
+        liveAttested = stampRes.ok;
+      }
+
       return {
         ok: true,
         reason: simRes.reason,
         replayVerified: true,
+        liveAttested,
+        tasSuspect: Boolean(simRes.forensics?.suspect),
+        tasFlags: simRes.forensics?.flags,
         proofHash: simRes.proofHash,
+        anchor: simRes.anchor,
         fingerprint: simRes.fingerprint,
         ghost: simRes.simulatedGhost,
       };
     }
 
     if (!rec.ghostCode) {
-      return { ok: false, reason: 'MISSING_GHOST_OR_PROOF', replayVerified: false };
+      return { ok: false, reason: 'MISSING_GHOST_OR_PROOF', replayVerified: false, liveAttested: false, tasSuspect: false };
     }
     const check = await verifyAtprotoLapRecord(rec);
     if (!check.ok) {
-      return { ok: false, reason: check.reason, replayVerified: false };
+      return { ok: false, reason: check.reason, replayVerified: false, liveAttested: false, tasSuspect: false };
     }
     return {
       ok: true,
       reason: check.reason,
       replayVerified: false,
+      liveAttested: false,
+      tasSuspect: false,
       fingerprint: check.fingerprint,
       ghost: check.decoded,
     };
@@ -826,7 +879,11 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
       ...record,
       ghostCode,
       proofHash: verified.proofHash ?? record.proofHash,
+      anchor: verified.anchor ?? record.anchor,
       replayVerified: verified.replayVerified,
+      liveAttested: verified.liveAttested,
+      tasSuspect: verified.tasSuspect,
+      tasFlags: verified.tasFlags,
       kinematicVerified: true,
       trajectoryFingerprint: verified.fingerprint,
     };
@@ -960,6 +1017,8 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
       ghostCode: valid.ghostCode,
       inputProof: valid.inputProof,
       proofHash: valid.proofHash,
+      anchor: valid.anchor,
+      refereeStamp: valid.refereeStamp,
     });
     if (!check.ok) return;
 
@@ -1014,9 +1073,14 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
       ghostCode: valid.ghostCode,
       inputProof: valid.inputProof,
       proofHash: check.proofHash ?? valid.proofHash,
+      anchor: check.anchor ?? valid.anchor,
+      refereeStamp: valid.refereeStamp,
       replayBlob: valid.replayBlob,
       verifiedHash: valid.verifiedHash,
       replayVerified: check.replayVerified,
+      liveAttested: check.liveAttested,
+      tasSuspect: check.tasSuspect,
+      tasFlags: check.tasFlags,
       kinematicVerified: true,
       trajectoryFingerprint: check.fingerprint,
       createdAt: valid.createdAt,

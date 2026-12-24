@@ -69,7 +69,10 @@ function getWorker(): Worker | null {
 export async function verifyInputProofAsync(
   inputProofCode: string,
   expected?: Partial<
-    Pick<LapRecord, 'trackId' | 'carId' | 'lapMs' | 'sectorMs' | 'simVersion' | 'ghostCode' | 'proofHash'>
+    Pick<
+      LapRecord,
+      'trackId' | 'carId' | 'lapMs' | 'sectorMs' | 'simVersion' | 'ghostCode' | 'proofHash' | 'anchor'
+    >
   >,
   opts?: { includeSimulatedGhost?: boolean },
 ): Promise<DeterministicReplayResult> {

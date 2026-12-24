@@ -14,27 +14,32 @@ import {
 import { RemoteCarInterpolator } from './net/remoteInterpolator';
 import { ArcadeRenderer } from './render/renderer';
 import {
+  decodeInputProof,
+  dequantizeDriverInput,
   encodeInputProof,
   InputProofRecorder,
   type InputProofData,
 } from './sim/inputProof';
 import { RaceSimulation } from './sim/raceState';
-import type {
-  CameraMode,
-  CarClass,
-  GameMode,
-  GameSettings,
-  GhostReplayData,
-  GhostTargetKind,
-  LapRecord,
-  ParMedal,
-  SaveProgressData,
+import { ExecutionChainHasher } from './sim/sha256';
+import {
+  FIXED_DT,
+  type CameraMode,
+  type CarClass,
+  type GameMode,
+  type GameSettings,
+  type GhostReplayData,
+  type GhostTargetKind,
+  type LapRecord,
+  type ParMedal,
+  type SaveProgressData,
 } from './sim/types';
 import { AtprotoAuthManager } from './storage/atprotoAuth';
 import {
   AtprotoLeaderboardProvider,
   type ClientAtprotoOptions,
 } from './storage/atprotoLeaderboard';
+import { loadTodayDailyChallenge, type DailyChallengeInfo } from './storage/drandDaily';
 import {
   computeGhostDeltaMs,
   decodeGhostCode,
@@ -43,6 +48,11 @@ import {
   GhostRecorder,
   synthesizeParGhost,
 } from './storage/ghostCodec';
+import {
+  startRefereeSession,
+  submitRefereeVerification,
+  type RefereeSessionChallenge,
+} from './storage/refereeClient';
 import {
   applyRaceProgression,
   createChampionshipSession,
@@ -58,7 +68,7 @@ import {
   saveLocalLapRecord,
   saveSettings,
 } from './storage/settings';
-import { formatLapTime, RaceHud } from './ui/hud';
+import { formatLapTime, RaceHud, type ReplayInspectHudState } from './ui/hud';
 import {
   installCopyCommandHandlers,
   renderAuthDialog,
@@ -75,7 +85,10 @@ const CAMERA_CYCLE: CameraMode[] = ['chase-far', 'chase-close', 'hood', 'cockpit
 
 declare global {
   interface Window {
-    __BSC_ATPROTO_ENDPOINTS__?: ClientAtprotoOptions;
+    __BSC_ATPROTO_ENDPOINTS__?: ClientAtprotoOptions & {
+      drandBaseUrl?: string;
+      refereeUrl?: string;
+    };
     __BSC_DEBUG__?: () => {
       mode: AppMode;
       gameMode: GameMode;
@@ -117,6 +130,9 @@ declare global {
       unlockedTracks: string[];
       unlockedCars: string[];
       vrSupported: boolean;
+      replayInspectActive: boolean;
+      replayInspectTick: number;
+      dailyRound: number | null;
     };
   }
 }
@@ -180,6 +196,22 @@ class BlueSkyCircuitApp {
   private latestGhostCode: string | null = null;
   private ghostRecorder: GhostRecorder | null = null;
   private inputProofRecorder: InputProofRecorder | null = null;
+  private dailyChallenge: DailyChallengeInfo | null = null;
+  private activeRunAnchor = '';
+  private activeRefereeSession: RefereeSessionChallenge | null = null;
+  private injectedRefereeUrl = '';
+  private injectedDrandBaseUrl?: string;
+  private replayInspect: {
+    proof: InputProofData;
+    record: LapRecord;
+    carName: string;
+    hasher: ExecutionChainHasher;
+    tickIdx: number;
+    speedMult: 1 | 2;
+    lastInput: { steer: number; throttle: number; brake: number; drift: boolean };
+    finished: boolean;
+    accumTicks: number;
+  } | null = null;
   private leaderboardTrackFilter = ALL_TRACKS[0].id;
 
   private saveData: SaveProgressData = loadSaveData(ALL_TRACKS, PROGRESS_CARS);
@@ -222,6 +254,10 @@ class BlueSkyCircuitApp {
     this.auth = new AtprotoAuthManager({
       publicAppViewUrl: injectedEndpoints?.publicAppViewUrl,
     });
+    this.injectedRefereeUrl = injectedEndpoints?.refereeUrl ?? '';
+    this.injectedDrandBaseUrl = injectedEndpoints?.drandBaseUrl;
+    const effectiveRefereeUrl = this.injectedRefereeUrl || this.settings.refereeUrl;
+
     this.leaderboard = new AtprotoLeaderboardProvider(this.auth, undefined, {
       relayUrl: injectedEndpoints?.relayUrl ?? this.settings.atprotoRelayUrl,
       slingshotUrl: injectedEndpoints?.slingshotUrl,
@@ -233,6 +269,7 @@ class BlueSkyCircuitApp {
       maxReposPerSync: injectedEndpoints?.maxReposPerSync,
       repoCacheTtlMs: injectedEndpoints?.repoCacheTtlMs,
       maxEntriesPerTrack: injectedEndpoints?.maxEntriesPerTrack,
+      trustedRefereeUrl: effectiveRefereeUrl,
     });
 
     this.p2p = new P2PRaceSession(
@@ -296,6 +333,17 @@ class BlueSkyCircuitApp {
       onCycleCamera: (slot) => this.cycleCamera(slot),
       onNextChampionshipRound: () => this.startNextChampionshipRound(),
       onOpenGhostDialog: () => void this.openGhostDialog(),
+      onToggleReplaySpeed: () => {
+        if (this.replayInspect) {
+          this.replayInspect.speedMult = this.replayInspect.speedMult === 1 ? 2 : 1;
+        }
+      },
+      onRestartReplayInspect: () => {
+        if (this.replayInspect) {
+          void this.startWatchProofReplay(this.replayInspect.record);
+        }
+      },
+      onExitReplayInspect: () => this.returnToMenu(),
     });
     this.touchControls = new TouchControlsOverlay(this.hudLayer);
 
@@ -323,6 +371,12 @@ class BlueSkyCircuitApp {
 
     void this.renderer.webxr.checkSupport().then((supported) => {
       this.vrSupported = supported;
+      if (this.mode === 'menu') this.refreshMenu();
+    });
+
+    // Load today's League of Entropy `drand` time-anchored Daily Circuit Challenge (zero server!)
+    void loadTodayDailyChallenge({ drandBaseUrl: this.injectedDrandBaseUrl }).then((daily) => {
+      this.dailyChallenge = daily;
       if (this.mode === 'menu') this.refreshMenu();
     });
 
@@ -546,6 +600,9 @@ class BlueSkyCircuitApp {
     if ('atprotoRelayUrl' in patch) {
       this.leaderboard.setRelayUrl(this.settings.atprotoRelayUrl);
     }
+    if ('refereeUrl' in patch) {
+      this.leaderboard.setTrustedRefereeUrl(this.injectedRefereeUrl || this.settings.refereeUrl);
+    }
     if ('cameraMode' in patch && patch.cameraMode) {
       this.playerCameraModes[0] = patch.cameraMode;
     }
@@ -620,6 +677,7 @@ class BlueSkyCircuitApp {
         p2pAiCount: this.p2pAiCount,
         p2pLaps: this.p2pLaps,
         p2pNoContact: this.p2pNoContact,
+        dailyChallenge: this.dailyChallenge,
         statusBanner: this.statusBanner,
       },
       {
@@ -627,6 +685,15 @@ class BlueSkyCircuitApp {
           this.gameMode = mode;
           this.statusBanner = null;
           this.refreshMenu();
+        },
+        onStartDailyChallenge: () => {
+          if (!this.dailyChallenge) return;
+          this.gameMode = 'time-attack';
+          this.selectedTrackId = this.dailyChallenge.track.id;
+          this.selectedCupId = this.dailyChallenge.track.cupId;
+          this.selectedCarId = this.dailyChallenge.car.id;
+          this.leaderboardTrackFilter = this.dailyChallenge.track.id;
+          void this.launchRaceForCurrentSelection({ dailyAnchor: this.dailyChallenge.anchor });
         },
         onSelectCup: (cupId) => {
           this.selectedCupId = cupId;
@@ -1067,7 +1134,10 @@ class BlueSkyCircuitApp {
     return null;
   }
 
-  private async launchRaceForCurrentSelection(): Promise<void> {
+  private async launchRaceForCurrentSelection(opts?: { dailyAnchor?: string }): Promise<void> {
+    this.replayInspect = null;
+    this.activeRefereeSession = null;
+    this.activeRunAnchor = '';
     const track = ALL_TRACKS.find((t) => t.id === this.selectedTrackId) ?? ALL_TRACKS[0];
     const car = ALL_CARS.find((c) => c.id === this.selectedCarId) ?? PROGRESS_CARS[0];
     const isSplit = this.gameMode === 'split-screen';
@@ -1121,9 +1191,43 @@ class BlueSkyCircuitApp {
     this.menuLayer.classList.add('hidden');
 
     this.ghostRecorder = !isSplit ? new GhostRecorder(track.id, car.id, driverHandle) : null;
+
+    // Bind cryptographic time/pacing anchor into ExecutionChainHasher H_0 for solo Time Attack!
+    if (isTA) {
+      if (opts?.dailyAnchor) {
+        this.activeRunAnchor = opts.dailyAnchor;
+      } else {
+        const refUrl = this.injectedRefereeUrl || this.settings.refereeUrl;
+        if (refUrl) {
+          const challenge = await startRefereeSession(refUrl, {
+            trackId: track.id,
+            carId: car.id,
+            did: this.auth.getSession()?.did,
+            manualTransmission: this.settings.manualTransmission,
+          });
+          if (challenge) {
+            this.activeRefereeSession = challenge;
+            this.activeRunAnchor = challenge.anchor;
+          }
+        }
+      }
+    }
+
     this.inputProofRecorder = isTA
-      ? new InputProofRecorder(track.id, car.id, driverHandle, this.settings.manualTransmission)
+      ? new InputProofRecorder(
+          track.id,
+          car.id,
+          driverHandle,
+          this.settings.manualTransmission,
+          this.activeRunAnchor,
+        )
       : null;
+
+    if (isTA && this.activeRefereeSession) {
+      this.setLapToast('LIVE REFEREE PACING ACTIVE · COMPLETE UNPAUSED FOR LIVE ★', 'info', 4500);
+    } else if (isTA && this.activeRunAnchor.startsWith('drand:')) {
+      this.setLapToast(`DAILY CIRCUIT ANCHORED (${this.activeRunAnchor})`, 'info', 4500);
+    }
 
     this.haptics.reset();
     this.hud.show();
@@ -1153,6 +1257,9 @@ class BlueSkyCircuitApp {
     this.activeGhostDeltaMs = null;
     this.ghostRecorder = null;
     this.inputProofRecorder = null;
+    this.replayInspect = null;
+    this.activeRefereeSession = null;
+    this.activeRunAnchor = '';
     this.championship = null;
     this.hud.hide();
     this.touchControls.setVisible(false);
@@ -1185,6 +1292,10 @@ class BlueSkyCircuitApp {
     this.paused = true;
     this.haptics.stopAll();
     this.syncTouchControlsVisibility();
+    if (this.activeRefereeSession) {
+      this.activeRefereeSession = null;
+      this.setLapToast('PAUSED · LIVE REFEREE STAMP CLEARED (RESTART FOR LIVE ★)', 'info', 5500);
+    }
     this.pauseDialog.showModal();
   }
 
@@ -1350,6 +1461,9 @@ class BlueSkyCircuitApp {
         onRaceLeaderboardGhost: (record: LapRecord) => {
           void this.startRaceAgainstRecord(record);
         },
+        onWatchProofReplay: (record: LapRecord) => {
+          void this.startWatchProofReplay(record);
+        },
         onPublishLocalRun: async (record: LapRecord) => {
           try {
             const pub = await this.leaderboard.publishExistingLocalRun(record);
@@ -1422,6 +1536,82 @@ class BlueSkyCircuitApp {
     }
   }
 
+  private async startWatchProofReplay(record: LapRecord): Promise<void> {
+    if (!record.inputProof) return;
+    try {
+      const proof = await decodeInputProof(record.inputProof);
+      const track = ALL_TRACKS.find((t) => t.id === proof.trackId);
+      const spec = ALL_CARS.find((c) => c.id === proof.carId);
+      if (!track || !spec) return;
+
+      if (this.ghostDialog.open) this.ghostDialog.close();
+      this.sound.stopRaceAudio();
+      this.haptics.stopAll();
+
+      this.selectedTrackId = track.id;
+      this.selectedCupId = track.cupId;
+      this.selectedCarId = spec.id;
+      this.gameMode = 'time-attack';
+
+      this.sim = new RaceSimulation({
+        track,
+        playerSpec: spec,
+        allSpecs: [spec],
+        aiCount: 0,
+        difficulty: 'pro',
+        laps: 9999,
+        manualTransmission: proof.manualTransmission,
+        playerName: record.handle || proof.handle,
+        rngSeed: 1,
+        timeAttack: true,
+      });
+      this.sim.phase = 'racing';
+      this.sim.countdownSec = 0;
+      this.sim.lastCountdownBeat = 0;
+
+      this.replayInspect = {
+        proof,
+        record,
+        carName: spec.name,
+        hasher: new ExecutionChainHasher(
+          proof.simVersion,
+          proof.trackId,
+          proof.carId,
+          proof.manualTransmission,
+          proof.anchor ?? '',
+        ),
+        tickIdx: 0,
+        speedMult: 1,
+        lastInput: { steer: 0, throttle: 0, brake: 0, drift: false },
+        finished: false,
+        accumTicks: 0,
+      };
+      this.ghostRecorder = null;
+      this.inputProofRecorder = null;
+      this.activeGhost = null;
+      this.activeGhostDeltaMs = null;
+      this.activeRefereeSession = null;
+      this.activeRunAnchor = '';
+      this.championship = null;
+      this.isNewBestLap = false;
+      this.finishHandled = false;
+      this.lapToast = null;
+      this.paused = false;
+      this.mode = 'race';
+      this.menuLayer.classList.add('hidden');
+
+      this.hud.show();
+      this.hud.resetForRace(this.sim, this.settings, { championship: null });
+      this.touchControls.setVisible(false);
+      this.renderer.loadRace(this.sim);
+      this.renderer.setGhostCar(null);
+      this.sound.startRaceAudio(spec.engineTimbre, track.theme, this.settings);
+    } catch (err) {
+      this.statusBanner = `Speedrun Proof Cam failed: ${err instanceof Error ? err.message : 'invalid BSC2 proof'}`;
+      if (this.mode === 'menu') this.refreshMenu();
+    }
+  }
+
   private setLapToast(text: string, kind: 'info' | 'ok' | 'err', durationMs = 6500): void {
     this.lapToast = { text, kind, expiresMs: performance.now() + durationMs };
     this.lastPublishNotice = { text, kind };
@@ -1454,10 +1644,22 @@ class BlueSkyCircuitApp {
 
         let inputProofCode: string | undefined;
         let proofHash: string | undefined;
+        let anchor: string | undefined;
+        let refereeStamp: string | undefined;
+        let liveAttested = false;
+        const refSession = this.activeRefereeSession;
         if (completedProof && isSoloTimeAttack) {
           try {
             inputProofCode = await encodeInputProof(completedProof);
             proofHash = completedProof.proofHash;
+            anchor = completedProof.anchor;
+            if (refSession) {
+              const refRes = await submitRefereeVerification(refSession, inputProofCode);
+              if (refRes.ok && refRes.stamp) {
+                refereeStamp = refRes.stamp;
+                liveAttested = true;
+              }
+            }
           } catch (proofErr) {
             console.warn('[BlueSkyCircuit] BSC2 input proof exceeded size budget; falling back to BSC1:', proofErr);
           }
@@ -1474,14 +1676,21 @@ class BlueSkyCircuitApp {
             ghostCode: code,
             inputProof: inputProofCode,
             proofHash,
+            anchor,
+            refereeStamp,
             replayVerified: Boolean(inputProofCode && proofHash),
+            liveAttested,
             kinematicVerified: true,
           },
           { autoPublish: willAutoPublish },
         );
 
         if (res.publishedToPds) {
-          const proofTag = proofHash ? ` · SIM PROOF ${proofHash.slice(7, 15)}… ✓` : '';
+          const proofTag = liveAttested
+            ? ' · LIVE ★ REFEREE ATTESTED'
+            : proofHash
+              ? ` · SIM PROOF ${proofHash.slice(7, 15)}… ✓`
+              : '';
           this.setLapToast(
             `LAP ${lapTimeStr}${proofTag} · PUBLISHED TO @${res.record.handle} PDS!`,
             'ok',
@@ -1638,6 +1847,9 @@ class BlueSkyCircuitApp {
       unlockedTracks: [...this.saveData.unlockedTrackIds],
       unlockedCars: [...this.saveData.unlockedCarIds],
       vrSupported: this.vrSupported,
+      replayInspectActive: this.replayInspect !== null,
+      replayInspectTick: this.replayInspect?.tickIdx ?? 0,
+      dailyRound: this.dailyChallenge?.round ?? null,
     });
   }
 
@@ -1652,7 +1864,33 @@ class BlueSkyCircuitApp {
 
     if (!this.sim) return;
 
-    if (!this.paused) {
+    if (!this.paused && this.replayInspect) {
+      const ri = this.replayInspect;
+      if (!ri.finished) {
+        ri.accumTicks += dt * 120 * ri.speedMult;
+        let steps = Math.min(12, Math.floor(ri.accumTicks));
+        ri.accumTicks -= steps;
+        while (steps > 0 && ri.tickIdx < ri.proof.totalTicks) {
+          const k = ri.tickIdx++;
+          const sQ = ri.proof.steerQ[k];
+          const tQ = ri.proof.throttleQ[k];
+          const bQ = ri.proof.brakeQ[k];
+          const fl = ri.proof.flags[k];
+          const inp = dequantizeDriverInput(sQ, tQ, bQ, fl);
+          ri.lastInput = { steer: inp.steer, throttle: inp.throttle, brake: inp.brake, drift: inp.drift };
+          this.sim.step(FIXED_DT, inp, {
+            manualTransmission: ri.proof.manualTransmission,
+          });
+          const p = this.sim.playerCar;
+          ri.hasher.pushTick(sQ, tQ, bQ, fl, p.s, p.d, p.vLong, p.psi, p.lap, p.checkpointMask);
+          steps--;
+        }
+        if (ri.tickIdx >= ri.proof.totalTicks) {
+          ri.finished = true;
+          this.sound.playLapChime(true);
+        }
+      }
+    } else if (!this.paused) {
       const humanCount = this.sim.humanCars.length;
       const driverInputs = this.input.pollAll(dt, humanCount, this.touchControls.readState());
       const recorder = this.ghostRecorder;
@@ -1777,6 +2015,24 @@ class BlueSkyCircuitApp {
     const p2pBadge = p2pSnap
       ? `ONLINE P2P · ${p2pSnap.connectedPeerCount + 1} RACERS · ${p2pSnap.config.noContact ? 'NO-CONTACT · ' : ''}${p2pSnap.averageRttMs || 1}ms RTT`
       : null;
+    const replayInspectHud: ReplayInspectHudState | null = this.replayInspect
+      ? {
+          handle: this.replayInspect.record.handle || this.replayInspect.proof.handle,
+          carName: this.replayInspect.carName,
+          claimedLapMs: this.replayInspect.proof.lapMs,
+          tick: this.replayInspect.tickIdx,
+          totalTicks: this.replayInspect.proof.totalTicks,
+          steer: this.replayInspect.lastInput.steer,
+          throttle: this.replayInspect.lastInput.throttle,
+          brake: this.replayInspect.lastInput.brake,
+          drift: this.replayInspect.lastInput.drift,
+          speedMult: this.replayInspect.speedMult,
+          chainPreviewHex: this.replayInspect.hasher.getLivePreviewHex(),
+          anchor: this.replayInspect.proof.anchor,
+          tasSuspect: this.replayInspect.record.tasSuspect,
+          finished: this.replayInspect.finished,
+        }
+      : null;
     this.hud.update(this.sim, this.settings, {
       isNewBestLap: this.isNewBestLap,
       playerCameraModes: this.playerCameraModes,
@@ -1785,6 +2041,7 @@ class BlueSkyCircuitApp {
       hasRecordedGhost: this.latestGhostCode !== null,
       lapToast: activeLapToast,
       p2pBadge,
+      replayInspect: replayInspectHud,
       championship: this.championship,
       finishUnlocks: this.finishUnlocks,
     });

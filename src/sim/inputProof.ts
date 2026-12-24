@@ -1,4 +1,5 @@
 import { getCanonicalCar, getCanonicalTrack, ALLOWED_SIM_VERSIONS, computeTrajectoryFingerprint } from './ghostVerifier';
+import { analyzeInputForensics, type InputForensicsReport } from './inputForensics';
 import {
   dequantizeDriverInput,
   quantizeDriverInput,
@@ -42,6 +43,8 @@ export interface InputProofData {
   proofHash: string;
   /** Cryptographic SHA-256 execution trace chain binding inputs + every 20 Hz quantized physics state checkpoint. */
   stateHash: string;
+  /** Optional cryptographic anchor mixed into H_0 ("drand:<round>:<16hex>" or "referee:<nonce>"). */
+  anchor?: string;
   steerQ: Int8Array;
   throttleQ: Uint8Array;
   brakeQ: Uint8Array;
@@ -53,10 +56,12 @@ export interface DeterministicReplayResult {
   reason: string;
   proofHash?: string;
   stateHash?: string;
+  anchor?: string;
   exactStateMatch?: boolean;
   simLapMs?: number;
   durationMs?: number;
   fingerprint?: string;
+  forensics?: InputForensicsReport;
   simulatedGhost?: GhostReplayData;
 }
 
@@ -75,6 +80,7 @@ interface Bsc2HeaderJson {
   z: 0 | 1;
   ph: string;
   sh: string;
+  an?: string;
 }
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -266,6 +272,7 @@ export async function encodeInputProof(data: InputProofData): Promise<string> {
     z: compressed ? 1 : 0,
     ph: data.proofHash,
     sh: data.stateHash,
+    ...(data.anchor ? { an: data.anchor.slice(0, 96) } : {}),
   };
   const headerBytes = new TextEncoder().encode(JSON.stringify(header));
   if (headerBytes.byteLength > 2048) {
@@ -376,6 +383,10 @@ export async function decodeInputProof(code: string): Promise<InputProofData> {
     hz: INPUT_PROOF_HZ,
     proofHash: header.ph,
     stateHash: header.sh,
+    anchor:
+      typeof header.an === 'string' && header.an.length > 0 && header.an.length <= 96
+        ? header.an
+        : undefined,
     ...planes,
   };
 }
@@ -390,6 +401,7 @@ export class InputProofRecorder {
   private readonly carId: string;
   private readonly handle: string;
   private readonly manualTransmission: boolean;
+  private readonly anchor: string;
 
   private hasher: ExecutionChainHasher;
   private steerBuf: Int8Array;
@@ -405,12 +417,20 @@ export class InputProofRecorder {
     carId: string,
     handle: string,
     manualTransmission: boolean,
+    anchor = '',
   ) {
     this.trackId = trackId;
     this.carId = carId;
     this.handle = handle || 'YOU';
     this.manualTransmission = manualTransmission;
-    this.hasher = new ExecutionChainHasher(SIM_VERSION, trackId, carId, manualTransmission);
+    this.anchor = anchor.trim().slice(0, 96);
+    this.hasher = new ExecutionChainHasher(
+      SIM_VERSION,
+      trackId,
+      carId,
+      manualTransmission,
+      this.anchor,
+    );
     this.steerBuf = new Int8Array(4096);
     this.throttleBuf = new Uint8Array(4096);
     this.brakeBuf = new Uint8Array(4096);
@@ -508,6 +528,7 @@ export class InputProofRecorder {
         hz: INPUT_PROOF_HZ,
         proofHash,
         stateHash,
+        ...(this.anchor ? { anchor: this.anchor } : {}),
         steerQ: this.steerBuf.slice(0, this.tickCount),
         throttleQ: this.throttleBuf.slice(0, this.tickCount),
         brakeQ: this.brakeBuf.slice(0, this.tickCount),
@@ -534,7 +555,7 @@ export class InputProofRecorder {
  */
 export async function verifyInputProofDeterministic(
   inputProofCode: string,
-  expected?: Partial<Pick<LapRecord, 'trackId' | 'carId' | 'lapMs' | 'sectorMs' | 'simVersion' | 'ghostCode' | 'proofHash'>>,
+  expected?: Partial<Pick<LapRecord, 'trackId' | 'carId' | 'lapMs' | 'sectorMs' | 'simVersion' | 'ghostCode' | 'proofHash' | 'anchor'>>,
 ): Promise<DeterministicReplayResult> {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
@@ -566,9 +587,12 @@ export async function verifyInputProofDeterministic(
     if (expected.proofHash && expected.proofHash !== proof.proofHash) {
       return { ok: false, reason: 'PROOF_HASH_HEADER_MISMATCH' };
     }
+    if (expected.anchor && expected.anchor !== proof.anchor) {
+      return { ok: false, reason: 'ANCHOR_HEADER_MISMATCH' };
+    }
   }
 
-  // 2. Run the REAL 120 Hz physics simulation from canonical standing start t = 0
+  // 2. Run the REAL 120 Hz bit-exact deterministic physics simulation from standing start t = 0
   const sim = new RaceSimulation({
     track,
     playerSpec: spec,
@@ -592,6 +616,7 @@ export async function verifyInputProofDeterministic(
     proof.trackId,
     proof.carId,
     proof.manualTransmission,
+    proof.anchor ?? '',
   );
   const ghostRec = new GhostRecorder(proof.trackId, proof.carId, proof.handle);
 
@@ -693,19 +718,39 @@ export async function verifyInputProofDeterministic(
   if (capturedLapMs === null || !capturedGhost) {
     return { ok: false, reason: 'SIM_DID_NOT_COMPLETE_LAP' };
   }
-  if (Math.abs(completedAtTick - proof.totalTicks) > 2) {
-    return { ok: false, reason: 'FINISH_TICK_MISMATCH' };
-  }
+  // SIM_VERSION >= 0.4.0 uses 100% bit-exact cross-browser `detMath` -> enforce STRICT 0 ms & bit-exact stateHash!
+  const strictDetMath = proof.simVersion === SIM_VERSION;
+  const exactStateMatch = capturedCommit.stateHash === proof.stateHash;
 
-  // Exact same engine = 0 ms diff; allow <= 17 ms (2 ticks) for cross-browser IEEE-754 transcendental 1-ULP edges
-  if (Math.abs(capturedLapMs - proof.lapMs) > 17) {
-    return { ok: false, reason: `SIM_LAP_TIME_MISMATCH (sim=${capturedLapMs}ms vs claimed=${proof.lapMs}ms)` };
-  }
-
-  if (proof.sectorMs.length === 3 && capturedSectors.length === 3) {
-    for (let k = 0; k < 3; k++) {
-      if (Math.abs(capturedSectors[k] - proof.sectorMs[k]) > 25) {
-        return { ok: false, reason: 'SIM_SECTOR_TIME_MISMATCH' };
+  if (strictDetMath) {
+    if (completedAtTick !== proof.totalTicks) {
+      return { ok: false, reason: `FINISH_TICK_MISMATCH (sim=${completedAtTick} vs claimed=${proof.totalTicks})` };
+    }
+    if (capturedLapMs !== proof.lapMs) {
+      return { ok: false, reason: `STRICT_LAP_TIME_MISMATCH (sim=${capturedLapMs}ms vs claimed=${proof.lapMs}ms)` };
+    }
+    if (!exactStateMatch) {
+      return { ok: false, reason: 'STRICT_STATE_HASH_MISMATCH' };
+    }
+    if (proof.sectorMs.length === 3 && capturedSectors.length === 3) {
+      for (let k = 0; k < 3; k++) {
+        if (capturedSectors[k] !== proof.sectorMs[k]) {
+          return { ok: false, reason: 'STRICT_SECTOR_TIME_MISMATCH' };
+        }
+      }
+    }
+  } else {
+    if (Math.abs(completedAtTick - proof.totalTicks) > 2) {
+      return { ok: false, reason: 'FINISH_TICK_MISMATCH' };
+    }
+    if (Math.abs(capturedLapMs - proof.lapMs) > 17) {
+      return { ok: false, reason: `SIM_LAP_TIME_MISMATCH (sim=${capturedLapMs}ms vs claimed=${proof.lapMs}ms)` };
+    }
+    if (proof.sectorMs.length === 3 && capturedSectors.length === 3) {
+      for (let k = 0; k < 3; k++) {
+        if (Math.abs(capturedSectors[k] - proof.sectorMs[k]) > 25) {
+          return { ok: false, reason: 'SIM_SECTOR_TIME_MISMATCH' };
+        }
       }
     }
   }
@@ -741,7 +786,7 @@ export async function verifyInputProofDeterministic(
     }
   }
 
-  const exactStateMatch = capturedCommit.stateHash === proof.stateHash;
+  const forensics = analyzeInputForensics(proof.steerQ, proof.throttleQ, proof.brakeQ);
   const fingerprint = computeTrajectoryFingerprint(capturedGhost, spline);
   const durationMs = Math.round(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0) * 10) / 10;
 
@@ -750,10 +795,12 @@ export async function verifyInputProofDeterministic(
     reason: exactStateMatch ? 'SIM_VERIFIED_EXACT' : 'SIM_VERIFIED_CROSS_ENGINE',
     proofHash: capturedCommit.proofHash,
     stateHash: capturedCommit.stateHash,
+    anchor: proof.anchor,
     exactStateMatch,
     simLapMs: capturedLapMs,
     durationMs,
     fingerprint,
+    forensics,
     simulatedGhost: capturedGhost,
   };
 }

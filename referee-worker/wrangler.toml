@@ -1,0 +1,6 @@
+name = "bluesky-circuit-referee"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+REFEREE_KEY_ID = "ref-v1"

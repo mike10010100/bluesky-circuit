@@ -9,7 +9,10 @@ export interface ReplayWorkerRequest {
   id: number;
   inputProofCode: string;
   expected?: Partial<
-    Pick<LapRecord, 'trackId' | 'carId' | 'lapMs' | 'sectorMs' | 'simVersion' | 'ghostCode' | 'proofHash'>
+    Pick<
+      LapRecord,
+      'trackId' | 'carId' | 'lapMs' | 'sectorMs' | 'simVersion' | 'ghostCode' | 'proofHash' | 'anchor'
+    >
   >;
   includeSimulatedGhost?: boolean;
 }

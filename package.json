@@ -10,6 +10,7 @@
     "verify:sim": "tsx scripts/verify-sim.ts",
     "verify:fleet": "tsx scripts/verify-fleet.ts",
     "verify:atproto": "tsx scripts/verify-atproto.ts",
+    "verify:referee": "tsx scripts/verify-referee.ts",
     "verify:p2p": "tsx scripts/verify-p2p.ts",
     "verify:browser": "tsx scripts/verify-browser.ts"
   },

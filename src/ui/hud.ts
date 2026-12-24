@@ -42,6 +42,23 @@ const CAMERA_LABELS: Record<CameraMode, string> = {
 
 const PLAYER_COLORS = ['#ff4d5a', '#00d9ff', '#38e882', '#ffb703'];
 
+export interface ReplayInspectHudState {
+  handle: string;
+  carName: string;
+  claimedLapMs: number;
+  tick: number;
+  totalTicks: number;
+  steer: number; // -1..1
+  throttle: number; // 0..1
+  brake: number; // 0..1
+  drift: boolean;
+  speedMult: 1 | 2;
+  chainPreviewHex: string;
+  anchor?: string;
+  tasSuspect?: boolean;
+  finished: boolean;
+}
+
 export interface HudActions {
   onPause: () => void;
   onRestart: () => void;
@@ -49,6 +66,9 @@ export interface HudActions {
   onCycleCamera: (slot: number) => void;
   onNextChampionshipRound: () => void;
   onOpenGhostDialog: () => void;
+  onToggleReplaySpeed?: () => void;
+  onRestartReplayInspect?: () => void;
+  onExitReplayInspect?: () => void;
 }
 
 export interface HudUpdateContext {
@@ -59,6 +79,7 @@ export interface HudUpdateContext {
   hasRecordedGhost: boolean;
   lapToast?: { text: string; kind: 'info' | 'ok' | 'err' } | null;
   p2pBadge?: string | null;
+  replayInspect?: ReplayInspectHudState | null;
   championship: ChampionshipSession | null;
   finishUnlocks?: {
     tracks: string[];
@@ -110,6 +131,15 @@ export class RaceHud {
   private statusChipsEl!: HTMLElement;
   private finishOverlayEl!: HTMLElement;
   private hintsEl!: HTMLElement;
+  private proofCamEl!: HTMLElement;
+  private proofCamMetaEl!: HTMLElement;
+  private proofCamHashEl!: HTMLElement;
+  private proofCamSteerFillEl!: HTMLElement;
+  private proofCamGasFillEl!: HTMLElement;
+  private proofCamBrkFillEl!: HTMLElement;
+  private proofCamDriftEl!: HTMLElement;
+  private proofCamProgEl!: HTMLElement;
+  private proofCamSpeedBtn!: HTMLButtonElement;
   private minimapCanvas!: HTMLCanvasElement;
   private minimapCtx!: CanvasRenderingContext2D;
   private minimapBounds = { minX: 0, maxX: 1, minZ: 0, maxZ: 1, scale: 1, ox: 0, oz: 0 };
@@ -172,6 +202,34 @@ export class RaceHud {
           <span><kbd>ESC</kbd> PAUSE</span>
         </div>
 
+        <div class="proof-cam-panel hidden" data-proof-cam>
+          <div class="proof-cam-head">
+            <span class="proof-cam-title" data-pc-meta>PROOF CAM · 120 HZ</span>
+            <span class="proof-cam-hash" data-pc-hash>SHA256:--------</span>
+          </div>
+          <div class="proof-cam-steer-row">
+            <span>L</span>
+            <div class="proof-cam-steer-track">
+              <div class="proof-cam-steer-mid"></div>
+              <div class="proof-cam-steer-thumb" data-pc-steer></div>
+            </div>
+            <span>R</span>
+          </div>
+          <div class="proof-cam-pedals">
+            <div class="proof-cam-meter"><span>GAS</span><div class="proof-cam-bar"><i class="gas" data-pc-gas></i></div></div>
+            <div class="proof-cam-meter"><span>BRK</span><div class="proof-cam-bar"><i class="brk" data-pc-brk></i></div></div>
+            <span class="proof-cam-drift" data-pc-drift>DRIFT</span>
+          </div>
+          <div class="proof-cam-foot">
+            <span class="proof-cam-prog" data-pc-prog>TICK 0 / 0</span>
+            <div class="proof-cam-btns">
+              <button type="button" class="hud-chip-btn" data-pc-speed>1X</button>
+              <button type="button" class="hud-chip-btn" data-pc-restart>REPLAY</button>
+              <button type="button" class="hud-chip-btn" data-pc-exit>EXIT</button>
+            </div>
+          </div>
+        </div>
+
         <div class="hud-bottom-right">
           <div class="hud-tach-wrap">
             <div class="hud-tach-fill" data-tach></div>
@@ -222,12 +280,24 @@ export class RaceHud {
     this.statusChipsEl = this.root.querySelector('[data-status-chips]')!;
     this.finishOverlayEl = this.root.querySelector('[data-finish]')!;
     this.hintsEl = this.root.querySelector('[data-hints]')!;
+    this.proofCamEl = this.root.querySelector('[data-proof-cam]')!;
+    this.proofCamMetaEl = this.root.querySelector('[data-pc-meta]')!;
+    this.proofCamHashEl = this.root.querySelector('[data-pc-hash]')!;
+    this.proofCamSteerFillEl = this.root.querySelector('[data-pc-steer]')!;
+    this.proofCamGasFillEl = this.root.querySelector('[data-pc-gas]')!;
+    this.proofCamBrkFillEl = this.root.querySelector('[data-pc-brk]')!;
+    this.proofCamDriftEl = this.root.querySelector('[data-pc-drift]')!;
+    this.proofCamProgEl = this.root.querySelector('[data-pc-prog]')!;
+    this.proofCamSpeedBtn = this.root.querySelector('[data-pc-speed]')!;
     this.minimapCanvas = this.root.querySelector('.hud-minimap')!;
     this.minimapCtx = this.minimapCanvas.getContext('2d')!;
 
     this.camBtnEl.addEventListener('click', () => this.actions.onCycleCamera(0));
     this.ghostBtnEl.addEventListener('click', () => this.actions.onOpenGhostDialog());
     this.root.querySelector('[data-pause-btn]')!.addEventListener('click', () => this.actions.onPause());
+    this.proofCamSpeedBtn.addEventListener('click', () => this.actions.onToggleReplaySpeed?.());
+    this.root.querySelector('[data-pc-restart]')!.addEventListener('click', () => this.actions.onRestartReplayInspect?.());
+    this.root.querySelector('[data-pc-exit]')!.addEventListener('click', () => this.actions.onExitReplayInspect?.());
   }
 
   show(): void {
@@ -250,6 +320,8 @@ export class RaceHud {
     this.finishOverlayEl.classList.add('hidden');
     this.finishOverlayEl.innerHTML = '';
     this.hintsEl.classList.remove('faded');
+    this.hintsEl.classList.remove('hidden');
+    this.proofCamEl.classList.add('hidden');
     this.totalCarsEl.textContent = String(sim.cars.length);
 
     const humanCount = sim.humanCars.length;
@@ -466,11 +538,35 @@ export class RaceHud {
       this.hintsEl.classList.add('faded');
     }
 
-    if (ctx.p2pBadge) {
-      if (this.modeBadgeEl.textContent !== ctx.p2pBadge) {
-        this.modeBadgeEl.textContent = ctx.p2pBadge;
-      }
+    if (ctx.replayInspect) {
+      const ri = ctx.replayInspect;
+      this.hintsEl.classList.add('hidden');
+      this.proofCamEl.classList.remove('hidden');
+      const statusTag = ri.finished ? '✓ PROOF VERIFIED' : 'LIVE 120 HZ PLAYBACK';
+      this.proofCamMetaEl.textContent = `${ri.handle} · ${statusTag}${ri.tasSuspect ? ' · TAS?' : ''}`;
+      this.proofCamHashEl.textContent = `SHA256:${ri.chainPreviewHex}`;
+      // Note: steer +1 = LEFT, -1 = RIGHT -> map +1 to left (0%), -1 to right (100%)
+      const steerPct = Math.max(0, Math.min(100, (0.5 - ri.steer * 0.5) * 100));
+      this.proofCamSteerFillEl.style.left = `${steerPct.toFixed(1)}%`;
+      this.proofCamGasFillEl.style.width = `${(ri.throttle * 100).toFixed(0)}%`;
+      this.proofCamBrkFillEl.style.width = `${(ri.brake * 100).toFixed(0)}%`;
+      this.proofCamDriftEl.dataset.on = ri.drift ? '1' : '0';
+      this.proofCamProgEl.textContent = `TICK ${ri.tick} / ${ri.totalTicks} · TARGET ${formatLapTime(ri.claimedLapMs)}`;
+      this.proofCamSpeedBtn.textContent = `${ri.speedMult}X`;
+      const badge = ri.finished
+        ? `SPEEDRUN PROOF VERIFIED · ${ri.handle} · ${formatLapTime(ri.claimedLapMs)}`
+        : `SPEEDRUN PROOF CAM · ${ri.handle} · ${ri.carName}${ri.anchor ? ` · ${ri.anchor.slice(0, 18)}` : ''}`;
+      if (this.modeBadgeEl.textContent !== badge) this.modeBadgeEl.textContent = badge;
       this.modeBadgeEl.classList.remove('hidden');
+    } else {
+      this.proofCamEl.classList.add('hidden');
+      this.hintsEl.classList.remove('hidden');
+      if (ctx.p2pBadge) {
+        if (this.modeBadgeEl.textContent !== ctx.p2pBadge) {
+          this.modeBadgeEl.textContent = ctx.p2pBadge;
+        }
+        this.modeBadgeEl.classList.remove('hidden');
+      }
     }
 
     const toast = ctx.lapToast ?? null;
