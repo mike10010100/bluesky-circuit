@@ -7,6 +7,7 @@ import path from 'node:path';
 import { chromium } from 'playwright-core';
 import { ALL_CARS, MILESTONE_1_CARS } from '../src/content/cars';
 import { MILESTONE_1_TRACKS } from '../src/content/tracks';
+import { encodeInputProof, InputProofRecorder, type InputProofData } from '../src/sim/inputProof';
 import { RaceSimulation } from '../src/sim/raceState';
 import { TrackSpline } from '../src/sim/spline';
 import type { CarSpec, GhostReplayData, TrackDefinition } from '../src/sim/types';
@@ -19,7 +20,7 @@ function simSoloGhost(
   handle: string,
   difficulty: 'novice' | 'pro' | 'ace',
   rngSeed: number,
-): GhostReplayData {
+): { ghost: GhostReplayData; proof: InputProofData } {
   const sim = new RaceSimulation({
     track,
     playerSpec: car,
@@ -33,18 +34,26 @@ function simSoloGhost(
     timeAttack: true,
   });
   const rec = new GhostRecorder(track.id, car.id, handle);
-  let out: GhostReplayData | null = null;
-  for (let i = 0; i < 60 * 120 && !out; i++) {
+  const proofRec = new InputProofRecorder(track.id, car.id, handle, false);
+  let outGhost: GhostReplayData | null = null;
+  let outProof: InputProofData | null = null;
+  for (let i = 0; i < 60 * 120 && !outGhost; i++) {
     sim.step(1 / 60, { throttle: 0, brake: 0, steer: 0, drift: false }, {
       autopilotPlayer: true,
       onFixedStep: (dt) => {
+        const p = sim.lastTimeAttackTick
+          ? proofRec.recordTick(sim.lastTimeAttackTick, sim.playerCar)
+          : null;
         const c = rec.recordStep(sim.playerCar, dt);
-        if (c && !out) out = c;
+        if (c && !outGhost) {
+          outGhost = c;
+          outProof = p;
+        }
       },
     });
   }
-  if (!out) throw new Error(`simSoloGhost failed on ${track.id}`);
-  return out;
+  if (!outGhost || !outProof) throw new Error(`simSoloGhost failed on ${track.id}`);
+  return { ghost: outGhost, proof: outProof };
 }
 
 const CHROME_PATH = '/home/mike10010100/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome';
@@ -93,12 +102,16 @@ async function run(): Promise<void> {
   // Hermetic mock ATProto Relay + PDS + Jetstream WS using REAL physics-verified solo laps!
   const synthSpline = new TrackSpline(MILESTONE_1_TRACKS[0]);
   const sartheSpec = ALL_CARS.find((c) => c.id === 'sarthe-proto-v12')!;
-  const pdsMikeGhost = simSoloGhost(MILESTONE_1_TRACKS[0], MILESTONE_1_CARS[0], 'mike10010100.com', 'pro', 101);
+  const pdsMikeRun = simSoloGhost(MILESTONE_1_TRACKS[0], MILESTONE_1_CARS[0], 'mike10010100.com', 'pro', 101);
+  const pdsMikeGhost = pdsMikeRun.ghost;
   const pdsMikeCode = await encodeGhostCode(pdsMikeGhost);
-  const pdsAliceGhost = simSoloGhost(MILESTONE_1_TRACKS[0], MILESTONE_1_CARS[1], 'alice.bsky.social', 'novice', 202);
+  const pdsAliceRun = simSoloGhost(MILESTONE_1_TRACKS[0], MILESTONE_1_CARS[1], 'alice.bsky.social', 'novice', 202);
+  const pdsAliceGhost = pdsAliceRun.ghost;
   const pdsAliceCode = await encodeGhostCode(pdsAliceGhost);
-  const pdsWrGhost = simSoloGhost(MILESTONE_1_TRACKS[0], sartheSpec, 'jetstream.bsky.social', 'ace', 303);
+  const pdsWrRun = simSoloGhost(MILESTONE_1_TRACKS[0], sartheSpec, 'jetstream.bsky.social', 'ace', 303);
+  const pdsWrGhost = pdsWrRun.ghost;
   const pdsWrCode = await encodeGhostCode(pdsWrGhost);
+  const pdsWrBsc2 = await encodeInputProof(pdsWrRun.proof);
 
   const mockPdsData = new Map<string, Array<{ rkey: string; cid: string; value: Record<string, unknown> }>>([
     [
@@ -452,6 +465,8 @@ async function run(): Promise<void> {
           sectorMs: pdsWrGhost.sectorMs,
           simVersion: '0.3.0',
           ghostCode: pdsWrCode,
+          inputProof: pdsWrBsc2,
+          proofHash: pdsWrRun.proof.proofHash,
           handle: 'jetstream.bsky.social',
           createdAt: '2026-12-24T19:35:00.000Z',
         },
@@ -467,12 +482,14 @@ async function run(): Promise<void> {
     assert(
       globalText.includes('ATPROTO LIVE · JETSTREAM') &&
         globalText.includes('@jetstream.bsky.social') &&
+        globalText.includes('SIM ✓') &&
+        globalText.includes('PDS ✓') &&
         globalText.includes('@mike10010100.com') &&
         globalText.includes('@alice.bsky.social'),
-      `Client-side Global ATProto board missing live entries: ${globalText.slice(0, 260)}`,
+      `Client-side Global ATProto board missing live SIM ✓ / PDS ✓ entries: ${globalText.slice(0, 320)}`,
     );
     await friendPage.screenshot({ path: path.join(SCREENSHOT_DIR, '14-global-atproto-leaderboard.png') });
-    console.log('[PASS] 100% Client-Side Global ATProto Leaderboard + live browser Jetstream WR push verified');
+    console.log('[PASS] 100% Client-Side Global ATProto Leaderboard + live browser Web Worker BSC2 SIM ✓ push verified');
 
     // Switch to FOLLOWING & LOCAL tabs
     await friendPage.click('[data-lb-scope="following"]');

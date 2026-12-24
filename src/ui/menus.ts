@@ -1269,11 +1269,17 @@ export function renderGhostLeaderboardDialog(
             const canPublish = scope === 'local' && !isAtproto && Boolean(atprotoSession) && Boolean(r.ghostCode);
             const safeAvatar =
               r.avatar && r.avatar.startsWith('https://cdn.bsky.app/') ? r.avatar : '';
+            const shortProof = r.proofHash ? r.proofHash.slice(7, 15) : '';
+            const badgeHtml = r.replayVerified
+              ? `<span class="sim-verified-badge" title="Cryptographically re-simulated from 120 Hz BSC2 input proof${shortProof ? ` (${shortProof}…)` : ''}">SIM ✓</span>`
+              : isAtproto
+                ? `<span class="pds-badge" title="Kinematically verified sovereign ATProto PDS record (legacy BSC1)">${r.kinematicVerified ? 'PDS ✓' : 'PDS'}</span>`
+                : '';
             const driverHtml = `
               <span class="lb-driver">
                 ${safeAvatar ? `<img class="lb-avatar" src="${escapeAttr(safeAvatar)}" alt="" />` : ''}
                 <span>${isAtproto && !r.handle.startsWith('@') ? `@${escapeHtml(r.handle)}` : escapeHtml(r.handle)}</span>
-                ${isAtproto ? `<span class="pds-badge" title="Kinematically verified sovereign ATProto PDS record">${r.kinematicVerified ? 'PDS ✓' : 'PDS'}</span>` : ''}
+                ${badgeHtml}
                 ${r.isCloneSuspect ? '<span class="pill pill-offline" title="Trajectory matches an earlier published ghost">CLONE?</span>' : ''}
               </span>
             `;
@@ -1368,9 +1374,9 @@ export function renderGhostLeaderboardDialog(
     }
 
     <div class="ghost-section">
-      <label class="ghost-label" for="ghost-import-input">IMPORT GHOST CODE (BSC1:...), AT-URI (at://...) OR #GHOST=... LINK</label>
+      <label class="ghost-label" for="ghost-import-input">IMPORT GHOST / PROOF CODE (BSC1:... / BSC2:...), AT-URI (at://...) OR #GHOST=... LINK</label>
       <div class="import-row">
-        <input id="ghost-import-input" type="text" placeholder="Paste BSC1:... code, at://did/... URI, or share URL" data-ghost-import-input />
+        <input id="ghost-import-input" type="text" placeholder="Paste BSC1:... / BSC2:... code, at://did/... URI, or share URL" data-ghost-import-input />
         <button type="button" class="btn btn-primary" data-ghost-import-btn>IMPORT</button>
       </div>
       <div class="import-feedback" role="status" data-ghost-import-status></div>

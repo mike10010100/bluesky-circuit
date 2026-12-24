@@ -1823,6 +1823,18 @@ dialog.auth-dialog {
   color: #7dd3fc;
 }
 
+.sim-verified-badge {
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(16, 185, 129, 0.28);
+  border: 1px solid rgba(52, 211, 153, 0.72);
+  color: #6ee7b7;
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.28);
+}
+
 .btn-pub-mini {
   border-color: #4eff8f;
   color: #86efac;

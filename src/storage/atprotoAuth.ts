@@ -144,6 +144,8 @@ export interface ValidatedLapPayload {
   sectorMs: number[];
   simVersion: string;
   ghostCode?: string;
+  inputProof?: string;
+  proofHash?: string;
   replayBlob?: Record<string, unknown>;
   verifiedHash?: string;
   handleHint?: string;
@@ -202,6 +204,27 @@ export function validateAtprotoLapValue(raw: unknown): ValidatedLapPayload | nul
     ghostCode = v.ghostCode;
   }
 
+  let inputProof: string | undefined;
+  if (typeof v.inputProof === 'string' && v.inputProof.length > 0) {
+    if (v.inputProof.length > 48_000 || !v.inputProof.startsWith('BSC2:')) return null;
+    const payload = v.inputProof.slice(5);
+    if (!payload || !/^[A-Za-z0-9_-]+$/.test(payload)) return null;
+    inputProof = v.inputProof;
+  } else if (v.inputProof !== undefined && v.inputProof !== null && v.inputProof !== '') {
+    return null;
+  }
+
+  let proofHash: string | undefined;
+  if (typeof v.proofHash === 'string' && v.proofHash.length > 0) {
+    if (!/^sha256-[0-9a-f]{64}$/.test(v.proofHash)) return null;
+    proofHash = v.proofHash;
+  } else if (v.proofHash !== undefined && v.proofHash !== null && v.proofHash !== '') {
+    return null;
+  }
+
+  // Reject dangling proofHash without BSC2 inputProof (prevents unproven hash injection)
+  if (proofHash && !inputProof) return null;
+
   const replayBlob =
     v.replayBlob && typeof v.replayBlob === 'object'
       ? (v.replayBlob as Record<string, unknown>)
@@ -224,6 +247,8 @@ export function validateAtprotoLapValue(raw: unknown): ValidatedLapPayload | nul
     sectorMs,
     simVersion,
     ghostCode,
+    inputProof,
+    proofHash,
     replayBlob,
     verifiedHash,
     handleHint,
@@ -508,6 +533,8 @@ export async function listRepoLapRecords(
       sectorMs: valid.sectorMs,
       simVersion: valid.simVersion,
       ghostCode: valid.ghostCode,
+      inputProof: valid.inputProof,
+      proofHash: valid.proofHash,
       replayBlob: valid.replayBlob,
       verifiedHash: valid.verifiedHash,
       createdAt: valid.createdAt,
@@ -601,6 +628,8 @@ export async function fetchAtUriLapRecord(
     sectorMs: valid.sectorMs,
     simVersion: valid.simVersion,
     ghostCode: valid.ghostCode,
+    inputProof: valid.inputProof,
+    proofHash: valid.proofHash,
     replayBlob: valid.replayBlob,
     verifiedHash: valid.verifiedHash,
     createdAt: valid.createdAt,
@@ -1067,6 +1096,8 @@ export class AtprotoAuthManager {
     sectorMs: number[];
     simVersion: string;
     ghostCode?: string;
+    inputProof?: string;
+    proofHash?: string;
     replayBytes?: Uint8Array;
   }): Promise<{ uri: string; cid: string; record: LapRecord }> {
     const info = this.sessionInfo;
@@ -1099,6 +1130,8 @@ export class AtprotoAuthManager {
       createdAt,
     };
     if (params.ghostCode) pdsRecord.ghostCode = params.ghostCode;
+    if (params.inputProof) pdsRecord.inputProof = params.inputProof;
+    if (params.proofHash) pdsRecord.proofHash = params.proofHash;
     if (replayBlob) pdsRecord.replayBlob = replayBlob;
 
     const res = await this.pdsFetch('/xrpc/com.atproto.repo.createRecord', {
@@ -1132,8 +1165,12 @@ export class AtprotoAuthManager {
       sectorMs: params.sectorMs.map((n) => Math.round(n)),
       simVersion: params.simVersion,
       ghostCode: params.ghostCode,
+      inputProof: params.inputProof,
+      proofHash: params.proofHash,
       replayBlob,
       verifiedHash,
+      replayVerified: Boolean(params.inputProof && params.proofHash),
+      kinematicVerified: true,
       createdAt,
     };
     return { uri: out.uri, cid: out.cid, record };

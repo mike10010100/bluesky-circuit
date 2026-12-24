@@ -365,15 +365,18 @@ export function extractGhostCodeFromHash(hash: string): string | null {
 
 export type GhostHashTarget =
   | { kind: 'code'; value: string }
+  | { kind: 'proof'; value: string }
   | { kind: 'aturi'; value: string };
 
 /**
- * Extract either a `BSC1:...` ghost code OR an ATProto `at://did/.../rkey` URI from `#ghost=...`.
+ * Extract a `BSC1:...` ghost code, `BSC2:...` deterministic input proof, OR an ATProto `at://did/.../rkey` URI from `#ghost=...`.
  */
 export function extractGhostTargetFromHash(hash: string): GhostHashTarget | null {
   if (!hash) return null;
   const code = extractGhostCodeFromHash(hash);
   if (code) return { kind: 'code', value: code };
+  const mProof = hash.match(/(?:^|[#&])ghost=(BSC2:[A-Za-z0-9_-]+)/);
+  if (mProof) return { kind: 'proof', value: mProof[1] };
   const mAt = hash.match(/(?:^|[#&])ghost=(at:\/\/[^\s&#]+)/);
   if (mAt) {
     try {

@@ -1,4 +1,5 @@
 import { AI_PERSONALITY_LIST, computeAiInput } from './ai';
+import { quantizeDriverInput, type QuantizedInputTick } from './inputQuant';
 import type { RemoteCarInterpolator } from '../net/remoteInterpolator';
 import { resolveCarInteractions, stepCarPhysics } from './physics';
 import { TrackSpline } from './spline';
@@ -94,6 +95,8 @@ export class RaceSimulation {
 
   // Event callbacks for audio/HUD feedback
   lastCountdownBeat = 4;
+  /** Exact 4-byte quantized input consumed on the most recent 120 Hz solo Time Attack racing tick. */
+  lastTimeAttackTick: QuantizedInputTick | null = null;
 
   constructor(config: RaceConfig) {
     this.config = config;
@@ -322,7 +325,9 @@ export class RaceSimulation {
     playerLapCompleted: boolean;
     playerFinished: boolean;
   } {
-    const inputsArr = Array.isArray(playerInputs) ? playerInputs : [playerInputs];
+    const rawArr = Array.isArray(playerInputs) ? playerInputs : [playerInputs];
+    // Clone so one-shot shift pulses are consumed on the first 120 Hz substep only
+    const inputsArr = rawArr.map((inp) => ({ ...inp }));
     const clampedDt = Math.min(frameDt, 0.05);
     this.accumulator += clampedDt;
 
@@ -340,6 +345,10 @@ export class RaceSimulation {
         options?.remoteInterpolator ?? null,
         options?.nowMs ?? performance.now(),
       );
+      for (let k = 0; k < inputsArr.length; k++) {
+        inputsArr[k].shiftUp = false;
+        inputsArr[k].shiftDown = false;
+      }
       if (options?.onFixedStep) options.onFixedStep(FIXED_DT);
       if (tick !== null) countdownTick = tick;
       steps++;
@@ -457,6 +466,7 @@ export class RaceSimulation {
     nowMs: number,
   ): number | null {
     this.snapshotPreviousStates();
+    this.lastTimeAttackTick = null;
     let countdownTick: number | null = null;
 
     const zeroInput: DriverInput = { throttle: 0, brake: 0, steer: 0, drift: false };
@@ -510,6 +520,11 @@ export class RaceSimulation {
           this.config.difficulty,
           FIXED_DT,
         );
+      }
+      if (this.config.timeAttack && car.isPlayer) {
+        const q = quantizeDriverInput(input);
+        input = q.quantized;
+        this.lastTimeAttackTick = q.tick;
       }
       stepCarPhysics(
         car,

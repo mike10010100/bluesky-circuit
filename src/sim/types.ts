@@ -316,8 +316,14 @@ export interface LapRecord {
   sectorMs: number[];
   simVersion: string;
   ghostCode?: string;
+  /** Optional 120 Hz deterministic driver input log ('BSC2:...') from standing start t=0 for exact physics re-simulation */
+  inputProof?: string;
+  /** Rolling SHA-256 cryptographic execution chain digest binding inputs, timings, and state checkpoints */
+  proofHash?: string;
   replayBlob?: Record<string, unknown>;
   verifiedHash?: string;
+  /** True when cryptographically re-simulated from 120 Hz BSC2 input proof inside the Web Worker */
+  replayVerified?: boolean;
   /** Client-side kinematic trajectory verification status & clone fingerprint */
   kinematicVerified?: boolean;
   trajectoryFingerprint?: string;

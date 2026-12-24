@@ -4,7 +4,14 @@ import type stream from 'node:stream';
 import { ALL_CARS, PROGRESS_CARS } from '../src/content/cars';
 import { ALL_TRACKS } from '../src/content/tracks';
 import { verifyAtprotoLapRecord } from '../src/sim/ghostVerifier';
+import {
+  encodeInputProof,
+  InputProofRecorder,
+  verifyInputProofDeterministic,
+  type InputProofData,
+} from '../src/sim/inputProof';
 import { RaceSimulation } from '../src/sim/raceState';
+import { sha256Hex } from '../src/sim/sha256';
 import { TrackSpline } from '../src/sim/spline';
 import type { CarSpec, GhostReplayData, TrackDefinition } from '../src/sim/types';
 import {
@@ -12,6 +19,7 @@ import {
   buildBlueskyChallengePost,
   normalizeHandle,
   parseAtUri,
+  validateAtprotoLapValue,
 } from '../src/storage/atprotoAuth';
 import { AtprotoLeaderboardProvider } from '../src/storage/atprotoLeaderboard';
 import {
@@ -31,7 +39,7 @@ function recordSimulatedSoloLap(
   difficulty: 'novice' | 'pro' | 'ace' = 'pro',
   rngSeed = 101,
   targetLapCount = 1,
-): GhostReplayData {
+): { ghost: GhostReplayData; proof: InputProofData } {
   const sim = new RaceSimulation({
     track,
     playerSpec: car,
@@ -45,26 +53,34 @@ function recordSimulatedSoloLap(
     timeAttack: true,
   });
   const rec = new GhostRecorder(track.id, car.id, handle);
-  let completed: GhostReplayData | null = null;
+  const proofRec = new InputProofRecorder(track.id, car.id, handle, false);
+  let completedGhost: GhostReplayData | null = null;
+  let completedProof: InputProofData | null = null;
   let completedCount = 0;
-  for (let i = 0; i < 60 * 180 && !completed; i++) {
+  for (let i = 0; i < 60 * 180 && !completedGhost; i++) {
     sim.step(
       1 / 60,
       { throttle: 0, brake: 0, steer: 0, drift: false },
       {
         autopilotPlayer: true,
         onFixedStep: (dt) => {
+          const p = sim.lastTimeAttackTick
+            ? proofRec.recordTick(sim.lastTimeAttackTick, sim.playerCar)
+            : null;
           const c = rec.recordStep(sim.playerCar, dt);
           if (c) {
             completedCount++;
-            if (completedCount >= targetLapCount && !completed) completed = c;
+            if (completedCount >= targetLapCount && !completedGhost) {
+              completedGhost = c;
+              completedProof = p;
+            }
           }
         },
       },
     );
   }
-  if (!completed) throw new Error(`Simulated solo lap failed on ${track.id}`);
-  return completed;
+  if (!completedGhost || !completedProof) throw new Error(`Simulated solo lap failed on ${track.id}`);
+  return { ghost: completedGhost, proof: completedProof };
 }
 
 function assert(cond: boolean, msg: string): void {
@@ -124,24 +140,117 @@ async function run(): Promise<void> {
   assert(h1.startsWith('v1-') && h1 !== h2, 'Lap verification hash did not detect 1ms mutation');
   console.log('[PASS] ATProto handle normalization, AT-URI hash routing, UTF-8 link facets & verification digest');
 
-  // 2. Build REAL physics-simulated 20 Hz BSC1 ghost codes (must pass 10-gate kinematic anti-cheat!)
+  // 2. Verify FIPS 180-4 SHA-256 implementation bit-for-bit against Node crypto + build REAL BSC1 + BSC2 proofs!
+  for (const vec of ['', 'abc', 'abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq', 'x'.repeat(1025)]) {
+    const expectedHex = crypto.createHash('sha256').update(vec).digest('hex');
+    assert(sha256Hex(vec) === expectedHex, `SHA-256 mismatch on vector len=${vec.length}`);
+  }
+  const randBytes = crypto.randomBytes(777);
+  assert(
+    sha256Hex(new Uint8Array(randBytes)) === crypto.createHash('sha256').update(randBytes).digest('hex'),
+    'SHA-256 binary mismatch',
+  );
+
   const track = ALL_TRACKS[0];
   const spline = new TrackSpline(track);
   const vectra = ALL_CARS.find((c) => c.id === 'vectra-f94')!;
   const sarthe = ALL_CARS.find((c) => c.id === 'sarthe-proto-v12')!;
   const corsa = ALL_CARS.find((c) => c.id === 'corsa-stratos')!;
 
-  const wrGhost = recordSimulatedSoloLap(track, vectra, 'champ.bsky.social', 'ace', 77, 2);
+  const wrRun = recordSimulatedSoloLap(track, vectra, 'champ.bsky.social', 'ace', 77, 2);
+  const wrGhost = wrRun.ghost;
+  const wrProof = wrRun.proof;
   const wrCode = await encodeGhostCode(wrGhost);
+  const wrBsc2 = await encodeInputProof(wrProof);
 
-  const fastGhost = recordSimulatedSoloLap(track, sarthe, 'racer000.bsky.social', 'pro', 101, 1);
+  const fastRun = recordSimulatedSoloLap(track, sarthe, 'racer000.bsky.social', 'pro', 101, 1);
+  const fastGhost = fastRun.ghost;
+  const fastProof = fastRun.proof;
   const fastCode = await encodeGhostCode(fastGhost);
+  const fastBsc2 = await encodeInputProof(fastProof);
 
-  const midGhost = recordSimulatedSoloLap(track, corsa, 'racer001.bsky.social', 'novice', 202, 1);
+  const midRun = recordSimulatedSoloLap(track, corsa, 'racer001.bsky.social', 'novice', 202, 1);
+  const midGhost = midRun.ghost;
   const midCode = await encodeGhostCode(midGhost);
   assert(
     wrGhost.lapMs < fastGhost.lapMs && fastGhost.lapMs < midGhost.lapMs,
     `Expected wr(${wrGhost.lapMs}) < fast(${fastGhost.lapMs}) < mid(${midGhost.lapMs})`,
+  );
+
+  // Verify BSC2 deterministic 120 Hz re-simulation + cryptographic SHA-256 execution chain (both Lap 1 standing & Lap 2 flying!)
+  const detLap1 = await verifyInputProofDeterministic(fastBsc2, {
+    trackId: track.id,
+    carId: sarthe.id,
+    lapMs: fastGhost.lapMs,
+    sectorMs: fastGhost.sectorMs,
+    simVersion: '0.3.0',
+    ghostCode: fastCode,
+    proofHash: fastProof.proofHash,
+  });
+  assert(
+    Boolean(detLap1.ok && detLap1.exactStateMatch && detLap1.simLapMs === fastGhost.lapMs),
+    `Lap 1 BSC2 deterministic verification failed: ${JSON.stringify(detLap1)}`,
+  );
+  const detLap2 = await verifyInputProofDeterministic(wrBsc2, {
+    trackId: track.id,
+    carId: vectra.id,
+    lapMs: wrGhost.lapMs,
+    sectorMs: wrGhost.sectorMs,
+    simVersion: '0.3.0',
+    ghostCode: wrCode,
+    proofHash: wrProof.proofHash,
+  });
+  assert(
+    Boolean(detLap2.ok && detLap2.exactStateMatch && detLap2.simLapMs === wrGhost.lapMs),
+    `Lap 2 flying BSC2 deterministic verification failed: ${JSON.stringify(detLap2)}`,
+  );
+
+  // Adversarial BSC2 attacks — EVERY ONE MUST BE REJECTED!
+  // Attack 1: Random unproven garbage in PDS inputProof/proofHash
+  assert(!(await verifyInputProofDeterministic('BSC2:not_real_random_garbage')).ok, 'Random BSC2 garbage accepted!');
+  assert(
+    validateAtprotoLapValue({
+      trackId: track.id,
+      carId: vectra.id,
+      lapMs: wrGhost.lapMs,
+      sectorMs: wrGhost.sectorMs,
+      simVersion: '0.3.0',
+      ghostCode: wrCode,
+      proofHash: wrProof.proofHash, // dangling proofHash without inputProof!
+      createdAt: new Date().toISOString(),
+    }) === null,
+    'Dangling proofHash without inputProof was NOT rejected by schema validator!',
+  );
+  // Attack 2: 1-character bit flip in BSC2 payload -> CRC32 reject
+  const flippedBsc2 =
+    wrBsc2.slice(0, -4) + (wrBsc2.at(-4) === 'A' ? 'B' : 'A') + wrBsc2.slice(-3);
+  assert(!(await verifyInputProofDeterministic(flippedBsc2)).ok, 'CRC-tampered BSC2 was NOT rejected!');
+  // Attack 3: Forged faster lapMs (-100ms) inside BSC2 header
+  const forgedFasterBsc2 = await encodeInputProof({ ...wrProof, lapMs: wrProof.lapMs - 100 });
+  assert(!(await verifyInputProofDeterministic(forgedFasterBsc2)).ok, 'Forged faster lapMs BSC2 was NOT rejected!');
+  // Attack 4: Forged Class A inputs claimed as Class D `kaze-kei`
+  const forgedKeiBsc2 = await encodeInputProof({ ...wrProof, carId: 'kaze-kei' });
+  assert(!(await verifyInputProofDeterministic(forgedKeiBsc2)).ok, 'Class A -> Class D carId BSC2 spoof was NOT rejected!');
+  // Attack 5: Legitimate BSC2 paired with a visually spoofed BSC1 ghostCode
+  const spoofedVisualCode = await encodeGhostCode({
+    ...wrGhost,
+    samples: wrGhost.samples.map((s, idx) => (idx === 50 ? { ...s, d: s.d + 4.0 } : s)),
+  });
+  assert(
+    !(
+      await verifyInputProofDeterministic(wrBsc2, {
+        trackId: track.id,
+        carId: vectra.id,
+        lapMs: wrGhost.lapMs,
+        simVersion: '0.3.0',
+        ghostCode: spoofedVisualCode,
+        proofHash: wrProof.proofHash,
+      })
+    ).ok,
+    'Spoofed BSC1 ghostCode paired with real BSC2 was NOT rejected!',
+  );
+  console.log(
+    `[PASS] Cryptographic SHA-256 chain & BSC2 120 Hz Deterministic Re-Simulation OK (Lap1=${fastBsc2.length}c/${detLap1.durationMs}ms, Lap2=${wrBsc2.length}c/${detLap2.durationMs}ms, exact 0ms & bit-exact stateHash; 6 forged attacks rejected!)`,
   );
 
   const parGhost = synthesizeParGhost(spline, 'gold', vectra.id);
@@ -434,18 +543,22 @@ async function run(): Promise<void> {
           sectorMs: wrGhost.sectorMs,
           simVersion: '0.3.0',
           ghostCode: wrCode,
+          inputProof: wrBsc2,
+          proofHash: wrProof.proofHash,
           handle: 'champ.bsky.social',
           createdAt: '2026-12-24T19:10:00.000Z',
         },
       },
     });
     for (const s of wsSockets) s.write(encodeWsTextFrame(wrCommit));
-    await new Promise((r) => setTimeout(r, 150));
+    await new Promise((r) => setTimeout(r, 250));
 
     const boardAfterWr = await provider.fetchCachedTrackLeaderboard(track.id, { limit: 10 });
     assert(
-      boardAfterWr[0].did === 'did:plc:worldrecord' && boardAfterWr[0].lapMs === wrGhost.lapMs,
-      `Live Jetstream WR did not hit #1: ${JSON.stringify(boardAfterWr[0])}`,
+      boardAfterWr[0].did === 'did:plc:worldrecord' &&
+        boardAfterWr[0].lapMs === wrGhost.lapMs &&
+        boardAfterWr[0].replayVerified === true,
+      `Live Jetstream BSC2 WR did not hit #1 as replayVerified: ${JSON.stringify(boardAfterWr[0])}`,
     );
 
     // Emit Jetstream delete -> MUST remove the record from the leaderboard!

@@ -1,5 +1,7 @@
 import { verifyAtprotoLapRecord } from '../sim/ghostVerifier';
+import { verifyInputProofAsync } from '../sim/replayVerifyClient';
 import type { GhostReplayData, LapRecord } from '../sim/types';
+import { encodeGhostCode } from './ghostCodec';
 import {
   AtprotoAuthManager,
   DEFAULT_JETSTREAM_URL,
@@ -20,7 +22,7 @@ import {
 import { ATPROTO_LAP_NSID, LocalLeaderboardProvider, type LeaderboardProvider } from './leaderboard';
 
 const CACHE_DB_NAME = 'bluesky_circuit_atproto_cache_v1';
-const CACHE_DB_VERSION = 3;
+const CACHE_DB_VERSION = 4;
 const STORE_RECORDS = 'global_records';
 const STORE_REPOS = 'synced_repos';
 const PDS_ORIGIN_COOLDOWN_MS = 5 * 60 * 1000;
@@ -507,15 +509,19 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
               continue;
             }
 
-            // Enrich verified Bluesky handle + avatar lazily only if this player actually has valid laps
+            // Verify each record: Tier 1 deterministic Web Worker 120 Hz BSC2 re-simulation + SHA-256 chain
+            // when `inputProof` is present (hard-reject if forged!), falling back to Tier 2 10-gate kinematic check
+            // for legacy BSC1-only records.
             const verifiedRecords: LapRecord[] = [];
             for (const rec of records) {
-              const check = await verifyAtprotoLapRecord(rec);
-              if (!check.ok) continue;
+              const verified = await this.verifyUntrustedRecord(rec);
+              if (!verified.ok) continue;
               verifiedRecords.push({
                 ...rec,
+                proofHash: verified.proofHash ?? rec.proofHash,
+                replayVerified: verified.replayVerified,
                 kinematicVerified: true,
-                trajectoryFingerprint: check.fingerprint,
+                trajectoryFingerprint: verified.fingerprint,
               });
             }
 
@@ -662,6 +668,8 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
         sectorMs: entry.sectorMs,
         simVersion: entry.simVersion,
         ghostCode: entry.ghostCode,
+        inputProof: entry.inputProof,
+        proofHash: entry.proofHash,
         replayBytes: opts?.replayBytes,
       });
 
@@ -707,6 +715,8 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
       sectorMs: record.sectorMs,
       simVersion: record.simVersion,
       ghostCode: record.ghostCode,
+      inputProof: record.inputProof,
+      proofHash: record.proofHash,
     });
     if (record.id && record.id !== published.uri) {
       await this.local.deleteRun(record.id);
@@ -721,24 +731,104 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
   }
 
   /**
+   * Import & deterministically re-simulate a raw `BSC2:` cryptographic 120 Hz input proof inside the Web Worker,
+   * synthesizing its 100% authentic 20 Hz ghost trajectory directly from the real physics engine!
+   */
+  async importInputProofCode(rawCode: string): Promise<{ record: LapRecord; ghost: GhostReplayData }> {
+    const trimmed = rawCode.trim();
+    const res = await verifyInputProofAsync(trimmed, undefined, { includeSimulatedGhost: true });
+    if (!res.ok || !res.simulatedGhost) {
+      throw new Error(`BSC2 input proof rejected (${res.reason})`);
+    }
+    const ghost = res.simulatedGhost;
+    const ghostCode = await encodeGhostCode(ghost);
+    const saved = await this.local.submitRun({
+      handle: ghost.handle,
+      trackId: ghost.trackId,
+      carId: ghost.carId,
+      lapMs: ghost.lapMs,
+      sectorMs: ghost.sectorMs,
+      simVersion: ghost.simVersion,
+      ghostCode,
+      inputProof: trimmed,
+      proofHash: res.proofHash,
+      replayVerified: true,
+      kinematicVerified: true,
+      trajectoryFingerprint: res.fingerprint,
+    });
+    return { record: saved, ghost };
+  }
+
+  private async verifyUntrustedRecord(
+    rec: Pick<
+      LapRecord,
+      'trackId' | 'carId' | 'lapMs' | 'sectorMs' | 'simVersion' | 'ghostCode' | 'inputProof' | 'proofHash'
+    >,
+    opts?: { includeSimulatedGhost?: boolean },
+  ): Promise<{
+    ok: boolean;
+    reason: string;
+    replayVerified: boolean;
+    proofHash?: string;
+    fingerprint?: string;
+    ghost?: GhostReplayData;
+  }> {
+    if (rec.inputProof) {
+      // If a record supplies a BSC2 input proof, it MUST pass deterministic 120 Hz re-simulation + SHA-256 chain!
+      // Never allow falling back to BSC1 if the BSC2 proof was forged or mismatched.
+      const simRes = await verifyInputProofAsync(rec.inputProof, rec, {
+        includeSimulatedGhost: opts?.includeSimulatedGhost ?? false,
+      });
+      if (!simRes.ok) {
+        return { ok: false, reason: simRes.reason, replayVerified: false };
+      }
+      return {
+        ok: true,
+        reason: simRes.reason,
+        replayVerified: true,
+        proofHash: simRes.proofHash,
+        fingerprint: simRes.fingerprint,
+        ghost: simRes.simulatedGhost,
+      };
+    }
+
+    if (!rec.ghostCode) {
+      return { ok: false, reason: 'MISSING_GHOST_OR_PROOF', replayVerified: false };
+    }
+    const check = await verifyAtprotoLapRecord(rec);
+    if (!check.ok) {
+      return { ok: false, reason: check.reason, replayVerified: false };
+    }
+    return {
+      ok: true,
+      reason: check.reason,
+      replayVerified: false,
+      fingerprint: check.fingerprint,
+      ghost: check.decoded,
+    };
+  }
+
+  /**
    * Resolve an AT-URI (`at://did:.../com.mike10010100.blueskycircuit.lap/...`) 100% client-side
-   * (IndexedDB cache -> Slingshot -> Author's sovereign PDS), decode its 20 Hz `BSC1:` ghost, and cache it!
+   * (Slingshot -> Author's sovereign PDS), verify cryptographically via Web Worker BSC2 re-simulation
+   * (or 10-gate kinematic check for legacy BSC1 records), and cache it!
    */
   async importAtUriGhost(atUri: string): Promise<{ record: LapRecord; ghost: GhostReplayData }> {
     const record = await fetchAtUriLapRecord(atUri, this.endpoints);
-    if (!record.ghostCode) {
-      throw new Error('This ATProto lap record does not include an inline BSC1 ghost trajectory');
+    const verified = await this.verifyUntrustedRecord(record, { includeSimulatedGhost: true });
+    if (!verified.ok || !verified.ghost) {
+      throw new Error(`ATProto lap record rejected by verifier (${verified.reason})`);
     }
-    const check = await verifyAtprotoLapRecord(record);
-    if (!check.ok || !check.decoded) {
-      throw new Error(`ATProto lap record rejected by kinematic verifier (${check.reason})`);
-    }
-    const ghost = check.decoded;
+    const ghost = verified.ghost;
     ghost.handle = record.handle || ghost.handle;
+    const ghostCode = record.ghostCode ?? (await encodeGhostCode(ghost));
     const verifiedRecord: LapRecord = {
       ...record,
+      ghostCode,
+      proofHash: verified.proofHash ?? record.proofHash,
+      replayVerified: verified.replayVerified,
       kinematicVerified: true,
-      trajectoryFingerprint: check.fingerprint,
+      trajectoryFingerprint: verified.fingerprint,
     };
     await this.local.submitRun({ ...verifiedRecord, id: verifiedRecord.uri ?? verifiedRecord.id });
     await this.putCachedRecord(verifiedRecord);
@@ -857,16 +947,19 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
     if (this.jetstreamLastDidMs.size > 2000) this.jetstreamLastDidMs.clear();
 
     const valid = validateAtprotoLapValue(record);
-    if (!valid || !valid.ghostCode) return;
+    if (!valid || (!valid.ghostCode && !valid.inputProof)) return;
 
-    // Run full 10-gate kinematic anti-cheat verifier BEFORE any network enrichment or IDB write!
-    const check = await verifyAtprotoLapRecord({
+    // Run deterministic Web Worker BSC2 replay verification (or 10-gate kinematic check for legacy BSC1)
+    // BEFORE any network enrichment or IndexedDB write!
+    const check = await this.verifyUntrustedRecord({
       trackId: valid.trackId,
       carId: valid.carId,
       lapMs: valid.lapMs,
       sectorMs: valid.sectorMs,
       simVersion: valid.simVersion,
       ghostCode: valid.ghostCode,
+      inputProof: valid.inputProof,
+      proofHash: valid.proofHash,
     });
     if (!check.ok) return;
 
@@ -919,8 +1012,11 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
       sectorMs: valid.sectorMs,
       simVersion: valid.simVersion,
       ghostCode: valid.ghostCode,
+      inputProof: valid.inputProof,
+      proofHash: check.proofHash ?? valid.proofHash,
       replayBlob: valid.replayBlob,
       verifiedHash: valid.verifiedHash,
+      replayVerified: check.replayVerified,
       kinematicVerified: true,
       trajectoryFingerprint: check.fingerprint,
       createdAt: valid.createdAt,

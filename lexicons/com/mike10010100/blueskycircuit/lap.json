@@ -47,6 +47,16 @@
             "maxLength": 12000,
             "description": "Compact Base64URL planar-delta deflate-raw 20 Hz ghost trajectory with CRC32 ('BSC1:...'). Stored inline for zero-extra-roundtrip global ghost racing."
           },
+          "inputProof": {
+            "type": "string",
+            "maxLength": 48000,
+            "description": "Compressed 120 Hz deterministic driver input log ('BSC2:...') recorded from canonical standing start t=0 for zero-trust physics re-simulation in any client browser."
+          },
+          "proofHash": {
+            "type": "string",
+            "maxLength": 96,
+            "description": "Rolling SHA-256 cryptographic chain commitment ('sha256-...') binding all 120 Hz quantized inputs, track/car metadata, sector splits, and lap time."
+          },
           "replayBlob": {
             "type": "blob",
             "accept": ["application/octet-stream"],

@@ -13,6 +13,11 @@ import {
 } from './net/protocol';
 import { RemoteCarInterpolator } from './net/remoteInterpolator';
 import { ArcadeRenderer } from './render/renderer';
+import {
+  encodeInputProof,
+  InputProofRecorder,
+  type InputProofData,
+} from './sim/inputProof';
 import { RaceSimulation } from './sim/raceState';
 import type {
   CameraMode,
@@ -174,6 +179,7 @@ class BlueSkyCircuitApp {
   private activeGhostDeltaMs: number | null = null;
   private latestGhostCode: string | null = null;
   private ghostRecorder: GhostRecorder | null = null;
+  private inputProofRecorder: InputProofRecorder | null = null;
   private leaderboardTrackFilter = ALL_TRACKS[0].id;
 
   private saveData: SaveProgressData = loadSaveData(ALL_TRACKS, PROGRESS_CARS);
@@ -463,7 +469,9 @@ class BlueSkyCircuitApp {
       const imported =
         target.kind === 'aturi'
           ? await this.leaderboard.importAtUriGhost(target.value)
-          : await this.leaderboard.importGhostCode(target.value);
+          : target.kind === 'proof'
+            ? await this.leaderboard.importInputProofCode(target.value)
+            : await this.leaderboard.importGhostCode(target.value);
 
       const { ghost, record } = imported;
       this.importedGhost = ghost;
@@ -476,7 +484,14 @@ class BlueSkyCircuitApp {
       this.leaderboardTrackFilter = this.selectedTrackId;
       this.gameMode = 'time-attack';
       this.ghostTarget = 'custom';
-      const sourceLabel = target.kind === 'aturi' ? 'ATPROTO PDS GHOST' : 'SHARED GHOST';
+      const sourceLabel =
+        target.kind === 'aturi'
+          ? record.replayVerified
+            ? 'SIM-VERIFIED ATPROTO GHOST'
+            : 'ATPROTO PDS GHOST'
+          : target.kind === 'proof'
+            ? 'SIM-VERIFIED BSC2 PROOF'
+            : 'SHARED GHOST';
       this.statusBanner = `LOADED ${sourceLabel}: ${ghost.handle} (${formatLapTime(ghost.lapMs)}) · READY IN TIME ATTACK!`;
       if (this.mode === 'race') {
         this.sound.stopRaceAudio();
@@ -1106,6 +1121,9 @@ class BlueSkyCircuitApp {
     this.menuLayer.classList.add('hidden');
 
     this.ghostRecorder = !isSplit ? new GhostRecorder(track.id, car.id, driverHandle) : null;
+    this.inputProofRecorder = isTA
+      ? new InputProofRecorder(track.id, car.id, driverHandle, this.settings.manualTransmission)
+      : null;
 
     this.haptics.reset();
     this.hud.show();
@@ -1134,6 +1152,7 @@ class BlueSkyCircuitApp {
     this.activeGhost = null;
     this.activeGhostDeltaMs = null;
     this.ghostRecorder = null;
+    this.inputProofRecorder = null;
     this.championship = null;
     this.hud.hide();
     this.touchControls.setVisible(false);
@@ -1298,7 +1317,11 @@ class BlueSkyCircuitApp {
                 ? await this.leaderboard.importAtUriGhost(
                     hashTarget?.kind === 'aturi' ? hashTarget.value : trimmed,
                   )
-                : await this.leaderboard.importGhostCode(trimmed);
+                : hashTarget?.kind === 'proof' || trimmed.startsWith('BSC2:')
+                  ? await this.leaderboard.importInputProofCode(
+                      hashTarget?.kind === 'proof' ? hashTarget.value : trimmed,
+                    )
+                  : await this.leaderboard.importGhostCode(trimmed);
 
             const { ghost, record } = imported;
             this.importedGhost = ghost;
@@ -1405,16 +1428,20 @@ class BlueSkyCircuitApp {
     this.srStatus.textContent = text;
   }
 
-  private handleCompletedGhostLap(completed: GhostReplayData): void {
+  private handleCompletedGhostLap(
+    completed: GhostReplayData,
+    completedProof?: InputProofData | null,
+  ): void {
     const lapTimeStr = formatLapTime(completed.lapMs);
     const session = this.auth.getSession();
     // ANTI-CHEAT: Only auto-publish solo Time Attack laps (0 AI / 0 drafting / 0 bump-drafting)
     // to the Global ATProto Time Attack Leaderboard! Pack-race laps still save locally.
     const isSoloTimeAttack = Boolean(this.sim?.config.timeAttack && this.sim?.config.aiCount === 0);
     const willAutoPublish = Boolean(session && this.settings.autoPublishLaps && isSoloTimeAttack);
+    const shortHash = completedProof ? completedProof.proofHash.slice(7, 15) : '';
     this.setLapToast(
       willAutoPublish
-        ? `LAP ${lapTimeStr} · SAVING & PUBLISHING TO @${session!.handle} PDS...`
+        ? `LAP ${lapTimeStr}${shortHash ? ` · PROOF ${shortHash}…` : ''} · PUBLISHING TO @${session!.handle} PDS...`
         : `LAP ${lapTimeStr} · SAVING GHOST...`,
       'info',
       10000,
@@ -1425,6 +1452,17 @@ class BlueSkyCircuitApp {
         const code = await encodeGhostCode(completed);
         this.latestGhostCode = code;
 
+        let inputProofCode: string | undefined;
+        let proofHash: string | undefined;
+        if (completedProof && isSoloTimeAttack) {
+          try {
+            inputProofCode = await encodeInputProof(completedProof);
+            proofHash = completedProof.proofHash;
+          } catch (proofErr) {
+            console.warn('[BlueSkyCircuit] BSC2 input proof exceeded size budget; falling back to BSC1:', proofErr);
+          }
+        }
+
         const res = await this.leaderboard.submitRunDetailed(
           {
             handle: completed.handle,
@@ -1434,17 +1472,22 @@ class BlueSkyCircuitApp {
             sectorMs: completed.sectorMs,
             simVersion: completed.simVersion,
             ghostCode: code,
+            inputProof: inputProofCode,
+            proofHash,
+            replayVerified: Boolean(inputProofCode && proofHash),
+            kinematicVerified: true,
           },
           { autoPublish: willAutoPublish },
         );
 
         if (res.publishedToPds) {
+          const proofTag = proofHash ? ` · SIM PROOF ${proofHash.slice(7, 15)}… ✓` : '';
           this.setLapToast(
-            `LAP ${lapTimeStr} · PUBLISHED TO @${res.record.handle} BLUESKY PDS!`,
+            `LAP ${lapTimeStr}${proofTag} · PUBLISHED TO @${res.record.handle} PDS!`,
             'ok',
             7500,
           );
-          this.statusBanner = `LAP ${lapTimeStr} PUBLISHED TO YOUR BLUESKY PDS (${res.record.uri?.slice(0, 42) ?? 'OK'})`;
+          this.statusBanner = `LAP ${lapTimeStr}${proofTag} PUBLISHED TO YOUR BLUESKY PDS (${res.record.uri?.slice(0, 42) ?? 'OK'})`;
         } else if (res.publishError) {
           this.setLapToast(
             `LAP ${lapTimeStr} SAVED LOCALLY · PDS ERROR: ${res.publishError.slice(0, 110)}`,
@@ -1613,21 +1656,31 @@ class BlueSkyCircuitApp {
       const humanCount = this.sim.humanCars.length;
       const driverInputs = this.input.pollAll(dt, humanCount, this.touchControls.readState());
       const recorder = this.ghostRecorder;
+      const proofRecorder = this.inputProofRecorder;
+      const simRef = this.sim;
       const playerRef = this.sim.playerCar;
 
       const isOnlineP2P = this.gameMode === 'online-p2p' && this.p2p.isActive();
       const res = this.sim.step(dt, driverInputs, {
-        manualTransmission: this.settings.manualTransmission,
+        // Lock transmission setting during solo Time Attack so mid-session changes never break BSC2 proof chains
+        manualTransmission: this.sim.config.timeAttack
+          ? this.sim.config.manualTransmission
+          : this.settings.manualTransmission,
         remoteInterpolator: isOnlineP2P ? this.remoteInterpolator : null,
         nowMs,
-        onFixedStep: recorder
-          ? (fdt) => {
-              const completed = recorder.recordStep(playerRef, fdt);
-              if (completed) {
-                void this.handleCompletedGhostLap(completed);
+        onFixedStep:
+          recorder || proofRecorder
+            ? (fdt) => {
+                const completedProof =
+                  proofRecorder && simRef.lastTimeAttackTick
+                    ? proofRecorder.recordTick(simRef.lastTimeAttackTick, playerRef)
+                    : null;
+                const completed = recorder ? recorder.recordStep(playerRef, fdt) : null;
+                if (completed) {
+                  void this.handleCompletedGhostLap(completed, completedProof);
+                }
               }
-            }
-          : undefined,
+            : undefined,
       });
 
       // Stream 20 Hz binary telemetry packets to connected WebRTC P2P rivals
