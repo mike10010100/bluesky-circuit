@@ -1422,8 +1422,11 @@ export function renderGhostLeaderboardDialog(
       btn.disabled = true;
       btn.textContent = 'PUBLISHING...';
       const res = await callbacks.onPublishLocalRun(rec);
-      statusEl.textContent = res.message;
-      statusEl.dataset.state = res.ok ? 'ok' : 'err';
+      const liveStatus = body.querySelector<HTMLElement>('[data-ghost-import-status]');
+      if (liveStatus) {
+        liveStatus.textContent = res.message;
+        liveStatus.dataset.state = res.ok ? 'ok' : 'err';
+      }
     });
   });
 
@@ -1458,14 +1461,20 @@ export function renderGhostLeaderboardDialog(
   body.querySelector<HTMLButtonElement>('[data-ghost-import-btn]')!.addEventListener('click', async () => {
     const raw = inputEl.value.trim();
     if (!raw) {
-      statusEl.textContent = 'Paste a BSC1:... ghost code or at://... URI first.';
+      statusEl.textContent = 'Paste a BSC1:... / BSC2:... code or at://... URI first.';
       statusEl.dataset.state = 'err';
       return;
     }
+    statusEl.textContent = raw.startsWith('BSC2:') ? 'Re-simulating 120 Hz input proof in Web Worker...' : 'Verifying...';
+    statusEl.dataset.state = 'ok';
     const res = await callbacks.onImportGhostOrUri(raw);
-    statusEl.textContent = res.message;
-    statusEl.dataset.state = res.ok ? 'ok' : 'err';
-    if (res.ok) inputEl.value = '';
+    const liveStatus = body.querySelector<HTMLElement>('[data-ghost-import-status]');
+    if (liveStatus) {
+      liveStatus.textContent = res.message;
+      liveStatus.dataset.state = res.ok ? 'ok' : 'err';
+    }
+    const liveInput = body.querySelector<HTMLInputElement>('[data-ghost-import-input]');
+    if (res.ok && liveInput) liveInput.value = '';
   });
 }
 
