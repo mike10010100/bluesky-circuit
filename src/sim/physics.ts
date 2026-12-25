@@ -703,7 +703,25 @@ export function resolveCarInteractions(
     c.speed = detHypot2(c.vLong, c.vLat);
   };
 
-  // Mass-weighted rigid-body contact with real moment-arm torque (zero canned spin triggers!)
+  // Newtonian mass + aerodynamic downforce + rotational inertia (Iz) pairwise contact
+  // (zero canned spin triggers; 100% solo Time Attack compatible since loop is skipped when n === 1)
+  const computeAeroLoad = (c: CarState): number => {
+    const fwd = Math.max(0, c.vLong);
+    const vNorm = fwd / 62.0; // ~1.0 at 223 km/h, ~1.45 at 324 km/h
+    return c.spec.downforce * clamp(vNorm * vNorm, 0, 2.35);
+  };
+  const computeLatEffMass = (c: CarState, aeroLoad: number): number => {
+    const gripPlant = 1.0 - c.spinFactor * 0.72;
+    const offTrackFactor = c.offTrack ? 0.55 : 1.0;
+    return c.spec.massKg * (1.0 + aeroLoad * 0.85 * gripPlant * offTrackFactor);
+  };
+  const computeEffIz = (c: CarState, aeroLoad: number): number => {
+    const baseIz = (c.spec.massKg * (carLength * carLength + carWidth * carWidth)) / 12.0;
+    const gripPlant = 1.0 - c.spinFactor * 0.78;
+    const offTrackFactor = c.offTrack ? 0.55 : 1.0;
+    return baseIz * (1.0 + aeroLoad * 0.90 * gripPlant * offTrackFactor);
+  };
+
   const noRemoteContact = Boolean(options?.noRemoteContact);
   const onRemoteBump = options?.onRemoteBump;
   for (let i = 0; i < n; i++) {
@@ -721,11 +739,21 @@ export function resolveCarInteractions(
       const dd = b.d - a.d; // >0 means b is to the right of a
       if (Math.abs(dd) >= carWidth) continue;
 
-      const invA = 1 / a.spec.massKg;
-      const invB = 1 / b.spec.massKg;
-      const invSum = invA + invB;
-      const shareA = invA / invSum;
-      const shareB = invB / invSum;
+      const invLongA = 1 / a.spec.massKg;
+      const invLongB = 1 / b.spec.massKg;
+      const invLongSum = invLongA + invLongB;
+      const longShareA = invLongA / invLongSum;
+      const longShareB = invLongB / invLongSum;
+
+      const aeroA = computeAeroLoad(a);
+      const aeroB = computeAeroLoad(b);
+      const invLatA = 1 / computeLatEffMass(a, aeroA);
+      const invLatB = 1 / computeLatEffMass(b, aeroB);
+      const invLatSum = invLatA + invLatB;
+      const latShareA = invLatA / invLatSum;
+      const latShareB = invLatB / invLatSum;
+      const izEffA = computeEffIz(a, aeroA);
+      const izEffB = computeEffIz(b, aeroB);
 
       const overlapS = carLength - Math.abs(ds);
       const overlapD = carWidth - Math.abs(dd);
@@ -742,7 +770,7 @@ export function resolveCarInteractions(
       let hitMag = 0;
 
       if (overlapD < overlapS) {
-        // Side / quarter-panel contact
+        // Side / quarter-panel contact with mass + downforce tire planting + Iz lever-arm torque
         const pushDir = dd >= 0 ? 1 : -1; // points from A -> B (+1 right, -1 left)
 
         if (hasRemote) {
@@ -751,35 +779,62 @@ export function resolveCarInteractions(
           if (!aRemote) a.d -= pushDir * solidSep;
           if (!bRemote) b.d += pushDir * solidSep;
         } else {
-          // Elastic positional separation: soft enough that fenders press together during a committed PIT push
-          const sep = Math.min(0.24, overlapD * 0.48);
-          a.d -= pushDir * sep * shareA * 2.0;
-          b.d += pushDir * sep * shareB * 2.0;
+          // Mass & downforce-weighted positional separation (soft enough for sustained fender-to-fender PIT engagement)
+          const sep = Math.min(0.22, overlapD * 0.42);
+          a.d -= pushDir * sep * latShareA;
+          b.d += pushDir * sep * latShareB;
         }
 
-        const closingLat = Math.max(0, (velA.vr - velB.vr) * pushDir);
-        const impactImpulse = closingLat * (hasRemote ? 0.58 : 0.22);
-        const sustainedPushImpulse = Math.min(0.65, overlapD) * (hasRemote ? 46.0 : 26.0) * dt;
-        const contactImpulse = clamp(impactImpulse + sustainedPushImpulse, hasRemote ? 0.45 : 0.01, hasRemote ? 6.5 : 2.8);
-
-        dVrA = -pushDir * contactImpulse * shareA * 1.45;
-        dVrB = +pushDir * contactImpulse * shareB * 1.45;
-        if (!aRemote) applyTrackVelDelta(a, 0, dVrA);
-        if (!bRemote) applyTrackVelDelta(b, 0, dVrB);
-
-        // REAL LEVER-ARM ROTATIONAL TORQUE: d(omega) = (r x F / Iz) * dt
         const absDs = Math.abs(ds);
-        const lever = clamp((absDs - 0.85) / 2.25, 0, 1.0);
-        if (lever > 0.05) {
-          const signDs = ds >= 0 ? 1 : -1;
-          const bIsVictim = ds > 0;
-          const victimShare = (bIsVictim ? shareB : shareA) * 2.0;
-          const attackerShare = (bIsVictim ? shareA : shareB) * 2.0;
+        const leverArm = clamp(absDs - 0.85, 0, 2.25);
+        const bIsVictim = ds > 0;
+        const victimIz = bIsVictim ? izEffB : izEffA;
+        const attackerIz = bIsVictim ? izEffA : izEffB;
 
-          const torqueImpulse =
-            lever * (closingLat * (hasRemote ? 0.24 : 0.14) + Math.min(0.7, overlapD) * 24.0 * dt);
-          const victimYawDelta = pushDir * signDs * torqueImpulse * 1.15 * victimShare;
-          const attackerYawDelta = pushDir * signDs * torqueImpulse * 0.22 * attackerShare;
+        // Textbook 2D rigid-body contact compliance denominator: 1/mA + 1/mB + r_victim^2/Iz_victim
+        // Center door-to-door hits (leverArm ~ 0) transfer pure linear momentum; off-center rear-quarter
+        // hits naturally partition energy into yaw rotation instead of bouncing fenders apart like pinballs!
+        const rotCompliance = leverArm > 0.12 ? (leverArm * leverArm) / victimIz : 0;
+        const invContactMass = invLatSum + rotCompliance;
+        const mEffContact = 1.0 / invContactMass;
+
+        const closingLat = Math.max(0, (velA.vr - velB.vr) * pushDir);
+        const eLat = hasRemote ? 0.28 : 0.08; // Inelastic sheet-metal door rub (zero bouncy pinball!)
+        const jImpact = (1.0 + eLat) * closingLat * mEffContact;
+        const jPush = Math.min(0.65, overlapD) * (hasRemote ? 36.0 : 32.0) * mEffContact * dt;
+        const jLat = clamp(jImpact + jPush, hasRemote ? 0.45 * mEffContact : 0, (hasRemote ? 7.5 : 5.8) * mEffContact);
+
+        // Linear center-of-mass impulse (exact conservation: mLatA * dVrA + mLatB * dVrB = 0)
+        // Attenuate linear rebound during sustained quarter-panel PIT contact so fenders stay engaged
+        const linScale = leverArm > 0.6 && !hasRemote ? 0.62 : 1.0;
+        dVrA = -pushDir * (jLat * invLatA) * linScale;
+        dVrB = +pushDir * (jLat * invLatB) * linScale;
+
+        // Tangential fender-rubbing friction (conserves longitudinal momentum!)
+        if (overlapD > 0.04) {
+          const relVa = velA.va - velB.va;
+          const jRub = clamp(relVa * 0.08, -1.5, 1.5) / invLongSum;
+          dVaA = -jRub * invLongA;
+          dVaB = +jRub * invLongB;
+        }
+
+        if (!aRemote) {
+          applyTrackVelDelta(a, dVaA, dVrA);
+          a.bodyRollVel = clamp(a.bodyRollVel + dVrA * 0.24, -2.6, 2.6);
+        }
+        if (!bRemote) {
+          applyTrackVelDelta(b, dVaB, dVrB);
+          b.bodyRollVel = clamp(b.bodyRollVel + dVrB * 0.24, -2.6, 2.6);
+        }
+
+        // REAL LEVER-ARM ROTATIONAL TORQUE: d(omega) = (r x J) / IzEff
+        // Heavy & high-downforce cars resist deflection proportionally to IzEff, while committed PIT pushes
+        // break rear tire peak slip organically past ~40°!
+        if (leverArm > 0.12) {
+          const signDs = ds >= 0 ? 1 : -1;
+          const tauImpulse = leverArm * (jImpact * (hasRemote ? 0.58 : 0.48) + jPush * 9.6);
+          const victimYawDelta = pushDir * signDs * (tauImpulse / victimIz);
+          const attackerYawDelta = pushDir * signDs * ((tauImpulse * 0.16) / attackerIz);
 
           if (bIsVictim) {
             dYawB = victimYawDelta;
@@ -796,7 +851,7 @@ export function resolveCarInteractions(
         a.collisionImpulse = Math.max(a.collisionImpulse, hitMag);
         b.collisionImpulse = Math.max(b.collisionImpulse, hitMag);
       } else {
-        // Rear-end / glancing rear-corner bump
+        // Rear-end / bump-drafting contact with EXACT Newtonian linear momentum conservation (mA*dVaA + mB*dVaB = 0)
         const pushDir = ds >= 0 ? 1 : -1;
         if (hasRemote) {
           const solidSep = Math.min(1.4, overlapS * 0.92 + 0.06);
@@ -804,30 +859,44 @@ export function resolveCarInteractions(
           if (!bRemote) b.s = spline.wrapS(b.s + pushDir * solidSep);
         } else {
           const sep = Math.min(0.45, overlapS * 0.65);
-          a.s = spline.wrapS(a.s - pushDir * sep * shareA * 2.0);
-          b.s = spline.wrapS(b.s + pushDir * sep * shareB * 2.0);
+          a.s = spline.wrapS(a.s - pushDir * sep * longShareA);
+          b.s = spline.wrapS(b.s + pushDir * sep * longShareB);
         }
 
         const relLong = (velA.va - velB.va) * pushDir;
         if (relLong > 0 || hasRemote) {
           const effRel = Math.max(relLong, hasRemote ? 2.5 : 0);
-          const impulse = effRel * 0.78;
-          dVaA = -pushDir * impulse * shareA * 1.15;
-          dVaB = +pushDir * impulse * shareB * 0.92;
-          if (!aRemote) applyTrackVelDelta(a, dVaA, 0);
-          if (!bRemote) applyTrackVelDelta(b, dVaB, 0);
+          const eLong = 0.22;
+          const jLong = ((1.0 + eLong) * effRel) / invLongSum;
+          const rawDVaA = -pushDir * (jLong * invLongA);
+          const rawDVaB = +pushDir * (jLong * invLongB);
+          const peakDelta = Math.max(Math.abs(rawDVaA), Math.abs(rawDVaB));
+          const capScale = peakDelta > 24.0 ? 24.0 / peakDelta : 1.0;
 
-          if (Math.abs(dd) > 0.65 && relLong > 3.5) {
-            const latOffset = clamp((Math.abs(dd) - 0.55) / 1.35, 0, 1);
+          dVaA = rawDVaA * capScale;
+          dVaB = rawDVaB * capScale;
+          if (!aRemote) {
+            applyTrackVelDelta(a, dVaA, 0);
+            a.bodyPitchVel = clamp(a.bodyPitchVel - dVaA * 0.055, -1.2, 1.2);
+          }
+          if (!bRemote) {
+            applyTrackVelDelta(b, dVaB, 0);
+            b.bodyPitchVel = clamp(b.bodyPitchVel - dVaB * 0.055, -1.2, 1.2);
+          }
+
+          if (Math.abs(dd) > 0.60 && relLong > 3.2) {
+            const latArm = clamp(Math.abs(dd) - 0.50, 0, 1.45);
             const sideSign = dd >= 0 ? 1 : -1;
-            const cornerTorque = latOffset * clamp(relLong * 0.14, 0, 2.2);
+            const cornerTau = latArm * jLong * capScale * 0.18;
             if (ds > 0) {
-              dYawB = -sideSign * cornerTorque * shareB * 2.0;
-              if (!bRemote) b.yawVel = clamp(b.yawVel + dYawB, -10.5, 10.5);
+              dYawB = -sideSign * clamp(cornerTau / izEffB, 0, 2.8);
+              dYawA = +sideSign * clamp((cornerTau * 0.18) / izEffA, 0, 1.2);
             } else {
-              dYawA = +sideSign * cornerTorque * shareA * 2.0;
-              if (!aRemote) a.yawVel = clamp(a.yawVel + dYawA, -10.5, 10.5);
+              dYawA = +sideSign * clamp(cornerTau / izEffA, 0, 2.8);
+              dYawB = -sideSign * clamp((cornerTau * 0.18) / izEffB, 0, 1.2);
             }
+            if (!aRemote) a.yawVel = clamp(a.yawVel + dYawA, -10.5, 10.5);
+            if (!bRemote) b.yawVel = clamp(b.yawVel + dYawB, -10.5, 10.5);
           }
         }
         hitMag = clamp(0.24 + Math.max(0, relLong) * 0.05, 0.24, 0.95);

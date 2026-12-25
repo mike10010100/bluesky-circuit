@@ -115,6 +115,11 @@ export class ClientErrorTelemetry {
             ? reason
             : 'Unhandled promise rejection';
       const stack = reason instanceof Error ? reason.stack : undefined;
+      // Ignore benign iOS WebKit background-tab IndexedDB handle closure inside @atproto/oauth-client-browser cleanup
+      if (msg === 'Database closed' && stack && stack.includes('cleanup')) {
+        ev.preventDefault();
+        return;
+      }
       this.report('unhandledrejection', msg, stack);
     });
 

@@ -459,6 +459,100 @@ async function run(): Promise<void> {
     assert(committedPit.withinWall, 'Spun rival escaped wall limit');
   }
 
+  // 3d. Newtonian collision mass, momentum conservation, downforce planting & rotational inertia (Iz) contract:
+  {
+    const raidSpec = ALL_CARS.find((c) => c.id === 'dakar-raid-x')!; // 1760 kg, downforce 0.16
+    const keiSpec = ALL_CARS.find((c) => c.id === 'kaze-kei')!; // 680 kg, downforce 0.22
+    const vectraSpec = ALL_CARS.find((c) => c.id === 'vectra-f94')!; // 620 kg, downforce 1.25
+
+    // (a) Rear-end momentum conservation & mass asymmetry (1760 kg Raid Truck bumps 680 kg Kei)
+    const rearSim = new RaceSimulation({
+      track: MILESTONE_1_TRACKS[0],
+      playerSpec: raidSpec,
+      allSpecs: [keiSpec],
+      aiCount: 1,
+      difficulty: 'pro',
+      laps: 3,
+      manualTransmission: false,
+      rngSeed: 51,
+    });
+    rearSim.phase = 'racing';
+    rearSim.countdownSec = 0;
+    const truck = rearSim.playerCar;
+    const kei = rearSim.cars.find((c) => !c.isPlayer)!;
+    truck.s = 30.0;
+    truck.d = 0;
+    truck.psi = 0;
+    truck.vLong = 52.0;
+    truck.vLat = 0;
+    truck.speed = 52.0;
+    kei.s = 34.1; // overlapping longitudinally (carLength=4.45m)
+    kei.d = 0;
+    kei.psi = 0;
+    kei.vLong = 36.0;
+    kei.vLat = 0;
+    kei.speed = 36.0;
+
+    // Directly test single collision resolution tick
+    const { resolveCarInteractions } = await import('../src/sim/physics');
+    const vTruckBefore = truck.vLong;
+    const vKeiBefore = kei.vLong;
+    resolveCarInteractions(rearSim.cars, rearSim.spline, FIXED_DT);
+    const dVTruck = truck.vLong - vTruckBefore;
+    const dVKei = kei.vLong - vKeiBefore;
+    const momentumErr = Math.abs(raidSpec.massKg * dVTruck + keiSpec.massKg * dVKei);
+    const massRatio = Math.abs(dVKei / Math.min(-0.001, dVTruck));
+    assert(
+      momentumErr < 0.05,
+      `Rear-end collision violated linear momentum conservation: err=${momentumErr.toFixed(4)} kg*m/s`,
+    );
+    assert(
+      massRatio > 2.3 && massRatio < 2.9,
+      `Expected ~2.59x velocity-delta asymmetry (1760kg vs 680kg), got ${massRatio.toFixed(2)}x`,
+    );
+
+    // (b) High-speed aerodynamic downforce planting on side contact:
+    //     Identical lateral hit on Vectra F-94 (downforce 1.25) at 300 km/h vs 70 km/h!
+    const runSideImpact = (forwardSpeed: number) => {
+      const sim = new RaceSimulation({
+        track: MILESTONE_1_TRACKS[0],
+        playerSpec: vectraSpec,
+        allSpecs: [raidSpec],
+        aiCount: 1,
+        difficulty: 'pro',
+        laps: 3,
+        manualTransmission: false,
+        rngSeed: 52,
+      });
+      sim.phase = 'racing';
+      const victim = sim.playerCar;
+      const hitter = sim.cars.find((c) => !c.isPlayer)!;
+      hitter.s = 30.0;
+      hitter.d = -1.75; // overlaps victim laterally (carWidth=2.1m) on rear-left quarter (ds=1.8m)
+      hitter.psi = 0;
+      hitter.vLong = forwardSpeed;
+      hitter.vLat = 5.5;
+      victim.s = 31.8;
+      victim.d = 0.0;
+      victim.psi = 0;
+      victim.vLong = forwardSpeed;
+      victim.vLat = 0;
+      victim.yawVel = 0;
+      resolveCarInteractions(sim.cars, sim.spline, FIXED_DT);
+      return { dVLat: Math.abs(victim.vLat), dYaw: Math.abs(victim.yawVel) };
+    };
+    const lowSpeedHit = runSideImpact(20.0); // 72 km/h (minimal downforce)
+    const highSpeedHit = runSideImpact(86.0); // 310 km/h (heavy aero downforce)
+    assert(
+      highSpeedHit.dVLat < lowSpeedHit.dVLat * 0.82 && highSpeedHit.dYaw < lowSpeedHit.dYaw * 0.80,
+      `High-speed downforce failed to plant Vectra F-94 on contact: lowSpd=(${lowSpeedHit.dVLat.toFixed(2)}, ${lowSpeedHit.dYaw.toFixed(2)}) vs highSpd=(${highSpeedHit.dVLat.toFixed(2)}, ${highSpeedHit.dYaw.toFixed(2)})`,
+    );
+    console.log(
+      `[COLL]  Momentum err=${momentumErr.toFixed(4)} kg·m/s | 1760kg vs 680kg delta ratio=${massRatio.toFixed(2)}x | ` +
+        `Vectra aero planting (72->310km/h): dVLat ${lowSpeedHit.dVLat.toFixed(2)}->${highSpeedHit.dVLat.toFixed(2)} m/s, dYaw ${lowSpeedHit.dYaw.toFixed(2)}->${highSpeedHit.dYaw.toFixed(2)} rad/s`,
+    );
+  }
+
   // 4. Zero-jitter render interpolation regression test at jittery 60 Hz & 144 Hz refresh rates
   for (const hz of [60, 144]) {
     const sim = new RaceSimulation({

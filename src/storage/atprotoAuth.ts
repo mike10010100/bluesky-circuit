@@ -14,6 +14,7 @@ export const ATPROTO_LOBBY_NSID = 'com.mike10010100.blueskycircuit.lobby';
 export const ATPROTO_SIGNAL_NSID = 'com.mike10010100.blueskycircuit.signal';
 
 const APP_PASS_SESSION_KEY = 'bsc_atproto_pds_session_v1';
+const OAUTH_ACTIVE_KEY = 'bsc_atproto_oauth_active_v1';
 const MIN_LAP_MS = 5_000;
 const MAX_LAP_MS = 600_000;
 const MAX_GHOST_CODE_LEN = 12_000;
@@ -877,12 +878,31 @@ export class AtprotoAuthManager {
   }
 
   async init(): Promise<AtprotoSessionInfo | null> {
-    if (this.isOAuthAvailable().ok) {
+    // Only instantiate BrowserOAuthClient on startup if returning from an OAuth redirect or a prior
+    // OAuth session exists — avoids spawning idle IndexedDB cleanup timers for anonymous iOS Safari visitors.
+    const hasOAuthCallback =
+      typeof window !== 'undefined' &&
+      /[?&#](code|state|iss|error)=/.test(`${window.location.search}${window.location.hash}`);
+    let hasPriorOAuth = false;
+    try {
+      hasPriorOAuth =
+        localStorage.getItem(OAUTH_ACTIVE_KEY) === '1' ||
+        Object.keys(localStorage).some((k) => k.includes('atproto/oauth-client-browser'));
+    } catch {
+      hasPriorOAuth = false;
+    }
+
+    if (this.isOAuthAvailable().ok && (hasOAuthCallback || hasPriorOAuth)) {
       try {
         const client = await this.ensureOAuthClient();
         const result = await client.init();
         if (result?.session) {
           this.oauthSession = result.session;
+          try {
+            localStorage.setItem(OAUTH_ACTIVE_KEY, '1');
+          } catch {
+            // ignore storage errors
+          }
           const did = result.session.did;
           const [profile, pdsUrl] = await Promise.all([
             fetchPublicProfile(did),
@@ -897,6 +917,12 @@ export class AtprotoAuthManager {
             authMethod: 'oauth',
           };
           return this.sessionInfo;
+        } else {
+          try {
+            localStorage.removeItem(OAUTH_ACTIVE_KEY);
+          } catch {
+            // ignore storage errors
+          }
         }
       } catch {
         // Non-fatal; allow fallback check below
@@ -933,6 +959,11 @@ export class AtprotoAuthManager {
   async signInWithOAuth(handleInput: string): Promise<void> {
     const normalized = normalizeHandle(handleInput);
     if (!normalized) throw new Error('Enter your Bluesky handle (e.g. alice.bsky.social)');
+    try {
+      localStorage.setItem(OAUTH_ACTIVE_KEY, '1');
+    } catch {
+      // ignore storage errors
+    }
     const client = await this.ensureOAuthClient();
     await client.signIn(normalized, { prompt: 'login' });
   }
@@ -1007,6 +1038,7 @@ export class AtprotoAuthManager {
     try {
       sessionStorage.removeItem(APP_PASS_SESSION_KEY);
       localStorage.removeItem(APP_PASS_SESSION_KEY);
+      localStorage.removeItem(OAUTH_ACTIVE_KEY);
     } catch {
       // Ignore storage issues
     }
