@@ -1,6 +1,6 @@
 import { verifyAtprotoLapRecord } from '../sim/ghostVerifier';
 import { verifyInputProofAsync } from '../sim/replayVerifyClient';
-import type { GhostReplayData, LapRecord } from '../sim/types';
+import { SIM_VERSION, type GhostReplayData, type LapRecord } from '../sim/types';
 import { encodeGhostCode } from './ghostCodec';
 import { verifyRefereeStamp } from './refereeClient';
 import {
@@ -806,9 +806,9 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
     fingerprint?: string;
     ghost?: GhostReplayData;
   }> {
-    if (rec.inputProof) {
-      // If a record supplies a BSC2 input proof, it MUST pass deterministic 120 Hz re-simulation + SHA-256 chain!
-      // Never allow falling back to BSC1 if the BSC2 proof was forged or mismatched.
+    if (rec.inputProof && rec.simVersion === SIM_VERSION) {
+      // If a current-sim-version record supplies a BSC2 input proof, it MUST pass deterministic
+      // 120 Hz re-simulation + SHA-256 chain! Never fall back to BSC1 on forged proofs.
       const simRes = await verifyInputProofAsync(rec.inputProof, rec, {
         includeSimulatedGhost: opts?.includeSimulatedGhost ?? false,
       });

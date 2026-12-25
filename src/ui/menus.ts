@@ -1,3 +1,4 @@
+import { CLASS_TIER_META, computeOffroadAffinity, SURFACE_META } from '../sim/surface';
 import type {
   AspectPreset,
   CameraMode,
@@ -13,6 +14,7 @@ import type {
   SplitScreenLayout,
   TrackCupDefinition,
   TrackDefinition,
+  TrackSurfaceKind,
 } from '../sim/types';
 import {
   buildBlueskyChallengePost,
@@ -58,11 +60,8 @@ export interface MenuState {
 export interface MenuCallbacks {
   onSelectMode: (mode: GameMode) => void;
   onStartDailyChallenge: () => void;
-  onSelectCup: (cupId: string) => void;
-  onSelectTrack: (trackId: string) => void;
-  onSelectCar: (carId: string) => void;
-  onSelectCarClassFilter: (filter: CarClass | 'ALL') => void;
-  onToggleAllVariants: (showAll: boolean) => void;
+  onOpenTrackPicker: () => void;
+  onOpenCarPicker: () => void;
   onSelectSplitCar: (slot: number, carId: string) => void;
   onChangeSplitAi: (count: number) => void;
   onSelectGhostTarget: (target: GhostTargetKind) => void;
@@ -92,6 +91,28 @@ const CUP_SHORT_NAMES: Record<string, string> = {
   'fantasy-cup': 'FANTASY',
 };
 
+function renderSurfaceSynergy(track: TrackDefinition, car: CarSpec): string {
+  const aff = computeOffroadAffinity(car.offroadGrip);
+  if (track.surface === 'asphalt') {
+    if (car.downforce >= 0.9) {
+      return '<div class="synergy-tip synergy-good">✓ HIGH-DOWNFORCE BUILD EXCELS ON ASPHALT</div>';
+    }
+    return '';
+  }
+  const surfName = SURFACE_META[track.surface].shortLabel;
+  if (aff >= 0.72) {
+    return `<div class="synergy-tip synergy-good">✓ OFFROAD / RALLY CHASSIS EXCELS ON ${surfName}</div>`;
+  }
+  if (aff <= 0.25) {
+    return `<div class="synergy-tip synergy-warn">⚠ LOW ${surfName} GRIP — TRY RALLYE DELTA 4X OR NOMAD RAID</div>`;
+  }
+  return `<div class="synergy-tip synergy-mid">• BALANCED BUILD FOR ${surfName} SURFACE</div>`;
+}
+
+function offroadRating(car: CarSpec): number {
+  return Math.max(18, Math.min(100, Math.round(computeOffroadAffinity(car.offroadGrip) * 86 + 14)));
+}
+
 export function renderMainMenu(
   container: HTMLElement,
   state: MenuState,
@@ -104,8 +125,6 @@ export function renderMainMenu(
     tracks,
     allCars,
     progressCars,
-    carClassFilter,
-    showAllVariants,
     selectedTrackId,
     selectedCarId,
     splitCarIds,
@@ -135,111 +154,16 @@ export function renderMainMenu(
   const isSplit = activeMode === 'split-screen';
   const isP2P = activeMode === 'online-p2p';
 
-  // Build 8-Cup regional selector strip
-  const cupButtons = cups
-    .map((cup) => {
-      const cTracks = tracks.filter((t) => t.cupId === cup.id);
-      const unlockedInCup = cTracks.filter((t) => saveData.unlockedTrackIds.includes(t.id)).length;
-      const cupUnlocked = !isChamp || unlockedInCup > 0;
-      const cupRes = saveData.cupResults[cup.id];
-      const selected = cup.id === activeCup.id ? 'selected' : '';
-      const shortName = CUP_SHORT_NAMES[cup.id] ?? cup.name;
-      const medalDot =
-        cupRes && cupRes.medal !== 'none'
-          ? `<span class="cup-medal-dot medal-${cupRes.medal}" title="${cupRes.medal.toUpperCase()} CUP"></span>`
-          : '';
-      const countText = isChamp ? `${unlockedInCup}/${cTracks.length}` : `${cTracks.length} TRK`;
-      return `
-        <button type="button" class="cup-pill cup-${cup.theme} ${selected} ${!cupUnlocked ? 'is-locked' : ''}" data-cup-id="${cup.id}" ${!cupUnlocked ? 'disabled' : ''}>
-          <span class="cup-pill-name">${shortName}${medalDot}</span>
-          <span class="cup-pill-meta">${cupUnlocked ? countText : 'LOCKED'}</span>
-        </button>
-      `;
-    })
-    .join('');
-
-  const trackCards = cupTracks
-    .map((t) => {
-      const pb = bestRecords[t.id];
-      const medal = saveData.trackMedals[t.id] ?? 'none';
-      const unlocked = !isChamp || saveData.unlockedTrackIds.includes(t.id);
-      const selected = t.id === activeTrack.id ? 'selected' : '';
-      const medalTag =
-        medal !== 'none'
-          ? `<span class="medal-badge medal-${medal}">${medal.toUpperCase()}</span>`
-          : '';
-      const lockTag = !unlocked ? '<span class="lock-tag">LOCKED IN CUP</span>' : '';
-      return `
-        <button type="button" class="pick-card ${selected} ${!unlocked ? 'is-locked' : ''}" data-track-id="${t.id}" ${!unlocked ? 'disabled' : ''}>
-          <div class="pick-top">
-            <span class="pill pill-${t.theme}">${t.location}</span>
-            <span class="pick-meta">${medalTag} ${lockTag || `${t.laps} LAPS`}</span>
-          </div>
-          <div class="pick-title">${t.name}</div>
-          <div class="pick-sub">${t.tagline}</div>
-          <div class="pick-pb">PB: <strong>${pb ? formatLapTime(pb.lapMs) : '--:--.--'}</strong> · GOLD: <span>${formatLapTime(t.parTimesMs.gold)}</span></div>
-        </button>
-      `;
-    })
-    .join('');
-
-  // Car roster filtering (20 Progress Chassis vs All 75 Livery/Spec Variants + Class D/C/B/A filter)
-  const baseRoster = isChamp ? progressCars : showAllVariants ? allCars : progressCars;
-  const classRank: Record<CarClass, number> = isChamp
-    ? { D: 0, C: 1, B: 2, A: 3 }
-    : { A: 0, B: 1, C: 2, D: 3 };
-  const visibleCars = (
-    carClassFilter === 'ALL'
-      ? [...baseRoster]
-      : baseRoster.filter((c) => c.carClass === carClassFilter)
-  ).sort((a, b) => classRank[a.carClass] - classRank[b.carClass]);
-
-  const carCards = visibleCars
-    .map((c) => {
-      const unlocked = !isChamp || saveData.unlockedCarIds.includes(c.id);
-      const selected = c.id === activeCar.id ? 'selected' : '';
-      const tagLabel = !unlocked
-        ? 'TOP-3 UNLOCK'
-        : `CLASS ${c.carClass}${c.isProgressChassis === false ? ' · SPEC' : ''}`;
-      return `
-        <button type="button" class="pick-card car-card ${selected} ${!unlocked ? 'is-locked' : ''}" data-car-id="${c.id}" ${!unlocked ? 'disabled' : ''}>
-          <div class="pick-top">
-            <span class="car-swatch" style="background:${c.primaryColor};border-color:${c.accentColor}"></span>
-            <span class="pill">${tagLabel}</span>
-          </div>
-          <div class="pick-title">${c.name}</div>
-          <div class="pick-sub">${c.subtitle}</div>
-          <div class="stat-bars">
-            <div><span>SPD</span><i style="width:${c.ratings.speed}%"></i></div>
-            <div><span>ACC</span><i style="width:${c.ratings.accel}%"></i></div>
-            <div><span>HND</span><i style="width:${c.ratings.handling}%"></i></div>
-            <div><span>DRF</span><i style="width:${c.ratings.drift}%"></i></div>
-          </div>
-        </button>
-      `;
-    })
-    .join('');
-
-  const classFilterBar = `
-    <div class="car-filter-bar">
-      <div class="class-pills">
-        ${(['ALL', 'D', 'C', 'B', 'A'] as const)
-          .map(
-            (cls) =>
-              `<button type="button" class="filter-chip ${carClassFilter === cls ? 'active' : ''}" data-class-filter="${cls}">${cls === 'ALL' ? 'ALL' : `CLS ${cls}`}</button>`,
-          )
-          .join('')}
-      </div>
-      ${
-        isChamp
-          ? `<span class="roster-count">${saveData.unlockedCarIds.filter((id) => progressCars.some((c) => c.id === id)).length}/${progressCars.length} UNLOCKED</span>`
-          : `<div class="roster-toggle">
-              <button type="button" class="filter-chip ${!showAllVariants ? 'active' : ''}" data-roster-mode="chassis">20 CHASSIS</button>
-              <button type="button" class="filter-chip ${showAllVariants ? 'active' : ''}" data-roster-mode="all">ALL ${allCars.length}</button>
-            </div>`
-      }
-    </div>
-  `;
+  const surfMeta = SURFACE_META[activeTrack.surface];
+  const tierMeta = CLASS_TIER_META[activeCar.carClass];
+  const activePb = bestRecords[activeTrack.id];
+  const activeMedal = saveData.trackMedals[activeTrack.id] ?? 'none';
+  const topKmh = Math.round(activeCar.topSpeed * (settings.speedUnit === 'mph' ? 2.23694 : 3.6));
+  const unitTag = settings.speedUnit === 'mph' ? 'MPH' : 'KM/H';
+  const unlockedTracksCount = saveData.unlockedTrackIds.length;
+  const unlockedCarsCount = saveData.unlockedCarIds.filter((id) =>
+    progressCars.some((c) => c.id === id),
+  ).length;
 
   const cupResult = saveData.cupResults[activeCup.id];
   const splitPlayerCount = settings.splitLayout === '4p-quad' ? 4 : 2;
@@ -278,12 +202,11 @@ export function renderMainMenu(
     `;
   } else if (isChamp) {
     modeConfigHtml = `
-      <div class="mode-info-card">
+      <div class="mode-compact-block">
         <div class="mode-info-top">
           <strong>${escapeHtml(activeCup.name)} · ${cupTracks.length} ROUNDS</strong>
           ${cupResult ? `<span class="medal-badge medal-${cupResult.medal}">${cupResult.medal.toUpperCase()} · ${cupResult.bestPoints} PTS</span>` : '<span class="pill">10-6-4-3-2-1 PTS</span>'}
         </div>
-        <p>${escapeHtml(activeCup.description)}. Place Top 3 to unlock new circuits &amp; all 20 chassis!</p>
         <div class="quick-config two-col">
           <label>
             <span>DIFFICULTY</span>
@@ -294,8 +217,8 @@ export function renderMainMenu(
             </select>
           </label>
           <label>
-            <span>RACER TAG</span>
-            <input type="text" maxlength="18" value="${escapeAttr(atprotoSession ? `@${atprotoSession.handle}` : settings.playerTag)}" data-player-tag placeholder="YOU" ${atprotoSession ? 'readonly' : ''} />
+            <span>PROGRESS</span>
+            <div class="stat-pill-val">${unlockedTracksCount}/${tracks.length} TRK · ${unlockedCarsCount}/${progressCars.length} CARS</div>
           </label>
         </div>
       </div>
@@ -304,13 +227,9 @@ export function renderMainMenu(
     const customLabel =
       importedGhost && importedGhost.trackId === activeTrack.id
         ? `IMPORTED: ${importedGhost.handle} (${formatLapTime(importedGhost.lapMs)})`
-        : 'IMPORTED GHOST (NONE LOADED)';
+        : 'IMPORTED GHOST (NONE)';
     modeConfigHtml = `
-      <div class="mode-info-card">
-        <div class="mode-info-top">
-          <strong>TIME ATTACK · 20 HZ GHOST HOT-LAP</strong>
-          <button type="button" class="hud-chip-btn" data-open-ghost>GLOBAL BOARDS &amp; GHOSTS</button>
-        </div>
+      <div class="mode-compact-block">
         <div class="quick-config two-col">
           <label>
             <span>RIVAL GHOST</span>
@@ -318,9 +237,9 @@ export function renderMainMenu(
               <option value="gold" ${ghostTarget === 'gold' ? 'selected' : ''}>GOLD PAR (${formatLapTime(activeTrack.parTimesMs.gold)})</option>
               <option value="silver" ${ghostTarget === 'silver' ? 'selected' : ''}>SILVER PAR (${formatLapTime(activeTrack.parTimesMs.silver)})</option>
               <option value="bronze" ${ghostTarget === 'bronze' ? 'selected' : ''}>BRONZE PAR (${formatLapTime(activeTrack.parTimesMs.bronze)})</option>
-              <option value="pb" ${ghostTarget === 'pb' ? 'selected' : ''}>PERSONAL BEST GHOST</option>
+              <option value="pb" ${ghostTarget === 'pb' ? 'selected' : ''}>PERSONAL BEST</option>
               <option value="custom" ${ghostTarget === 'custom' ? 'selected' : ''} ${!(importedGhost && importedGhost.trackId === activeTrack.id) ? 'disabled' : ''}>${escapeHtml(customLabel)}</option>
-              <option value="none" ${ghostTarget === 'none' ? 'selected' : ''}>NO GHOST (SOLO)</option>
+              <option value="none" ${ghostTarget === 'none' ? 'selected' : ''}>SOLO (NO GHOST)</option>
             </select>
           </label>
           <label>
@@ -331,29 +250,8 @@ export function renderMainMenu(
       </div>
     `;
   } else if (isSplit) {
-    const groupedCarOptions = (selectedId: string) =>
-      (['A', 'B', 'C', 'D'] as const)
-        .map((cls) => {
-          const group = allCars.filter((c) => c.carClass === cls);
-          return `<optgroup label="CLASS ${cls}">${group
-            .map((c) => `<option value="${c.id}" ${c.id === selectedId ? 'selected' : ''}>${escapeHtml(c.name)}</option>`)
-            .join('')}</optgroup>`;
-        })
-        .join('');
-
-    const playerSelects = Array.from({ length: splitPlayerCount }, (_, slot) => {
-      const picked = splitCarIds[slot] ?? progressCars[slot % progressCars.length].id;
-      return `
-        <label>
-          <span>P${slot + 1} CAR</span>
-          <select data-split-car="${slot}">
-            ${groupedCarOptions(picked)}
-          </select>
-        </label>
-      `;
-    }).join('');
     modeConfigHtml = `
-      <div class="mode-info-card">
+      <div class="mode-compact-block">
         <div class="quick-config two-col">
           <label>
             <span>SPLIT LAYOUT</span>
@@ -364,7 +262,7 @@ export function renderMainMenu(
             </select>
           </label>
           <label>
-            <span>AI PACK FILL</span>
+            <span>AI PACK</span>
             <select data-split-ai>
               <option value="0" ${splitAiCount === 0 ? 'selected' : ''}>HUMANS ONLY</option>
               <option value="10" ${splitAiCount === 10 ? 'selected' : ''}>+10 AI CARS</option>
@@ -372,21 +270,15 @@ export function renderMainMenu(
             </select>
           </label>
         </div>
-        <div class="split-car-pickers">${playerSelects}</div>
         <div class="split-controls-hint">
-          P1: <kbd>WASD</kbd>+Space · P2: <kbd>Arrows</kbd>+RShift · P3: <kbd>IJKL</kbd>+N · P4: <kbd>Numpad</kbd> · + Multi-Gamepad Haptics
+          P1: <kbd>WASD</kbd>+Space · P2: <kbd>Arrows</kbd>+RShift · + Multi-Gamepad
         </div>
       </div>
     `;
   } else if (isP2P) {
     const p2pActive = p2pSnapshot.role !== 'idle';
     modeConfigHtml = `
-      <div class="mode-info-card">
-        <div class="mode-info-top">
-          <strong>LIVE P2P WEBRTC · ZERO SERVER · UP TO 8P</strong>
-          <span class="pill ${p2pActive ? 'pill-live' : ''}">${p2pActive ? `ROOM ${escapeHtml(p2pSnapshot.roomId)} · ${p2pSnapshot.peers.length}P` : '20 HZ BINARY UDP'}</span>
-        </div>
-        <p>Race friends live browser-to-browser! Sign in with Bluesky for instant 1-click <code>#race=at://...</code> Jetstream rooms, or use Direct Invite Codes with zero account required.</p>
+      <div class="mode-compact-block">
         <div class="quick-config">
           <label>
             <span>LAPS</span>
@@ -400,41 +292,89 @@ export function renderMainMenu(
           <label>
             <span>AI PACK</span>
             <select data-p2p-ai>
-              <option value="0" ${p2pAiCount === 0 ? 'selected' : ''}>HUMANS ONLY (DUEL)</option>
-              <option value="8" ${p2pAiCount === 8 ? 'selected' : ''}>+8 AI PACK</option>
-              <option value="16" ${p2pAiCount === 16 ? 'selected' : ''}>+16 AI PACK</option>
+              <option value="0" ${p2pAiCount === 0 ? 'selected' : ''}>DUEL (0 AI)</option>
+              <option value="8" ${p2pAiCount === 8 ? 'selected' : ''}>+8 AI</option>
+              <option value="16" ${p2pAiCount === 16 ? 'selected' : ''}>+16 AI</option>
             </select>
           </label>
           <label>
             <span>COLLISION</span>
             <select data-p2p-contact>
               <option value="contact" ${!p2pNoContact ? 'selected' : ''}>FULL CONTACT</option>
-              <option value="ghost" ${p2pNoContact ? 'selected' : ''}>GHOST (NO CONTACT)</option>
+              <option value="ghost" ${p2pNoContact ? 'selected' : ''}>GHOST</option>
             </select>
           </label>
         </div>
         <div class="p2p-menu-actions">
           ${
             p2pActive
-              ? `<button type="button" class="btn btn-primary" data-open-p2p-lobby>OPEN ACTIVE LOBBY (${escapeHtml(p2pSnapshot.roomId)})</button>`
+              ? `<button type="button" class="btn btn-primary" data-open-p2p-lobby>OPEN LOBBY (${escapeHtml(p2pSnapshot.roomId)})</button>`
               : `
-                <button type="button" class="btn btn-bsky" data-host-p2p-atproto ${atprotoSession ? '' : 'title="Sign in with Bluesky first for 1-click ATProto Jetstream rooms"'}>
-                  HOST ATPROTO LINK (1-CLICK)
-                </button>
-                <button type="button" class="btn" data-host-p2p-manual>
-                  HOST DIRECT CODE (NO LOGIN)
-                </button>
+                <button type="button" class="btn btn-bsky" data-host-p2p-atproto>HOST ATPROTO</button>
+                <button type="button" class="btn" data-host-p2p-manual>DIRECT CODE</button>
               `
           }
         </div>
         <div class="import-row">
-          <input type="text" placeholder="Paste #race=at://... invite URL or BSCR1:... code" data-p2p-join-input autocomplete="off" data-bwignore="true" />
+          <input type="text" placeholder="Paste #race=at://... or BSCR1:... to join" data-p2p-join-input autocomplete="off" data-bwignore="true" />
           <button type="button" class="btn btn-primary" data-p2p-join-btn>JOIN</button>
         </div>
         <div class="import-feedback" role="status" data-p2p-join-status></div>
       </div>
     `;
   }
+
+  const groupedCarOptions = (selectedId: string) =>
+    (['A', 'B', 'C', 'D'] as const)
+      .map((cls) => {
+        const group = allCars.filter((c) => c.carClass === cls);
+        return `<optgroup label="${CLASS_TIER_META[cls].label}">${group
+          .map((c) => `<option value="${c.id}" ${c.id === selectedId ? 'selected' : ''}>${escapeHtml(c.name)}</option>`)
+          .join('')}</optgroup>`;
+      })
+      .join('');
+
+  const machineHeroHtml = isSplit
+    ? `
+      <section class="lobby-card lobby-hero-card">
+        <div class="hero-card-head">
+          <span class="hero-kicker">SPLIT-SCREEN GARAGE</span>
+          <span class="pill">${splitPlayerCount} PLAYERS</span>
+        </div>
+        <div class="split-car-pickers">
+          ${Array.from({ length: splitPlayerCount }, (_, slot) => {
+            const picked = splitCarIds[slot] ?? progressCars[slot % progressCars.length].id;
+            return `<label><span>P${slot + 1} CAR</span><select data-split-car="${slot}">${groupedCarOptions(picked)}</select></label>`;
+          }).join('')}
+        </div>
+      </section>
+    `
+    : `
+      <section class="lobby-card lobby-hero-card">
+        <div class="hero-card-head">
+          <span class="hero-kicker">SELECTED MACHINE</span>
+          <span class="tier-pill tier-${activeCar.carClass.toLowerCase()}">${tierMeta.label}</span>
+        </div>
+        <div class="hero-title-row">
+          <span class="car-swatch" style="background:${activeCar.primaryColor};border-color:${activeCar.accentColor}"></span>
+          <div class="hero-title">${escapeHtml(activeCar.name)}</div>
+        </div>
+        <div class="hero-meta-row">
+          ${activeCar.traitBadge ? `<span class="trait-pill">${escapeHtml(activeCar.traitBadge)}</span>` : ''}
+          <span class="hero-sub">TOP ~${topKmh} ${unitTag}</span>
+        </div>
+        <div class="stat-bars compact-stats">
+          <div><span>SPD</span><i style="width:${activeCar.ratings.speed}%"></i></div>
+          <div><span>ACC</span><i style="width:${activeCar.ratings.accel}%"></i></div>
+          <div><span>HND</span><i style="width:${activeCar.ratings.handling}%"></i></div>
+          <div><span>DRF</span><i style="width:${activeCar.ratings.drift}%"></i></div>
+          <div><span>OFF</span><i class="bar-offroad" style="width:${offroadRating(activeCar)}%"></i></div>
+        </div>
+        <button type="button" class="btn hero-picker-btn" data-open-car-picker>
+          OPEN GARAGE (${isChamp ? `${unlockedCarsCount}/${progressCars.length}` : `${allCars.length} CARS`})
+        </button>
+      </section>
+    `;
 
   const authBtnHtml = atprotoSession
     ? `<button type="button" class="btn btn-bsky-signed" data-open-auth title="Connected to ${escapeAttr(atprotoSession.pdsUrl)}">
@@ -445,69 +385,75 @@ export function renderMainMenu(
 
   const startBtnLabel = isP2P
     ? p2pSnapshot.role !== 'idle'
-      ? `OPEN LIVE P2P LOBBY <span>ROOM ${escapeHtml(p2pSnapshot.roomId)} · ${p2pSnapshot.peers.length} DRIVERS</span>`
+      ? `OPEN LIVE LOBBY <span>ROOM ${escapeHtml(p2pSnapshot.roomId)} · ${p2pSnapshot.peers.length} DRIVERS</span>`
       : atprotoSession
-        ? `HOST LIVE ATPROTO RACE <span>${activeTrack.name} · ${activeCar.name}</span>`
-        : `HOST DIRECT P2P CODE <span>${activeTrack.name} · ${activeCar.name}</span>`
+        ? `HOST LIVE RACE <span>${escapeHtml(activeTrack.name)} · ${escapeHtml(activeCar.name)}</span>`
+        : `HOST P2P CODE <span>${escapeHtml(activeTrack.name)} · ${escapeHtml(activeCar.name)}</span>`
     : isChamp
-      ? `START ${activeCup.name} <span>${cupTracks.length}-ROUND CHAMPIONSHIP · ${activeCar.name}</span>`
+      ? `START ${escapeHtml(activeCup.name)} <span>${cupTracks.length} ROUNDS · ${escapeHtml(activeCar.name)}</span>`
       : isTA
-        ? `START TIME ATTACK <span>${activeTrack.name} · ${activeCar.name}</span>`
+        ? `START TIME ATTACK <span>${escapeHtml(activeTrack.name)} · ${surfMeta.shortLabel}</span>`
         : isSplit
-          ? `START ${splitPlayerCount}P SPLIT-SCREEN <span>${activeTrack.name}</span>`
-          : `START RACE <span>${activeTrack.name} · ${activeCar.name}</span>`;
+          ? `START ${splitPlayerCount}P SPLIT-SCREEN <span>${escapeHtml(activeTrack.name)}</span>`
+          : `START RACE <span>${escapeHtml(activeTrack.name)} · ${tierMeta.shortLabel}</span>`;
 
   container.innerHTML = `
-    <div class="menu-shell">
-      <header class="menu-header">
-        <div class="logo-block">
-          <div class="logo-kicker">48 CIRCUITS · 75 MACHINES · ATPROTO GLOBAL BOARDS ${jetstreamConnected ? '· JETSTREAM LIVE' : ''}</div>
-          <h1 class="logo-title">BLUE SKY <span>CIRCUIT</span></h1>
+    <div class="menu-shell lobby-shell">
+      <div class="lobby-top-group">
+        <header class="menu-header">
+          <div class="logo-block">
+            <div class="logo-kicker">BLUE SKY CIRCUIT ${jetstreamConnected ? '· JETSTREAM LIVE' : '· ATPROTO'}</div>
+            <h1 class="logo-title">BLUE SKY <span>CIRCUIT</span></h1>
+          </div>
+          <div class="header-actions">
+            ${authBtnHtml}
+            ${vrSupported ? '<button type="button" class="btn btn-primary" data-enter-vr>VR</button>' : ''}
+            <button type="button" class="btn btn-ghost" data-open-ghost>LEADERBOARD</button>
+            <button type="button" class="btn btn-ghost" data-open-settings>SETTINGS</button>
+          </div>
+        </header>
+
+        <div class="lobby-nav-row">
+          <nav class="mode-tabs" aria-label="Game Modes">
+            <button type="button" class="mode-tab ${activeMode === 'quick-race' ? 'active' : ''}" data-mode="quick-race">QUICK RACE</button>
+            <button type="button" class="mode-tab ${isChamp ? 'active' : ''}" data-mode="championship">CHAMPIONSHIP</button>
+            <button type="button" class="mode-tab ${isTA ? 'active' : ''}" data-mode="time-attack">TIME ATTACK</button>
+            <button type="button" class="mode-tab ${isSplit ? 'active' : ''}" data-mode="split-screen">SPLIT-SCREEN</button>
+            <button type="button" class="mode-tab ${isP2P ? 'active' : ''}" data-mode="online-p2p">ONLINE P2P ${p2pSnapshot.role !== 'idle' ? '●' : ''}</button>
+          </nav>
+
+          ${
+            dailyChallenge
+              ? `<button type="button" class="daily-chip-btn" data-start-daily title="Play today's drand-anchored Daily Circuit Challenge">
+                  <span class="daily-badge">${dailyChallenge.anchored ? `DRAND #${dailyChallenge.round} ✓` : 'DAILY'}</span>
+                  <span class="daily-chip-text">${escapeHtml(dailyChallenge.track.name)} · ${escapeHtml(dailyChallenge.car.name)}</span>
+                  <span class="daily-chip-go">PLAY →</span>
+                </button>`
+              : ''
+          }
         </div>
-        <div class="header-actions">
-          ${authBtnHtml}
-          ${vrSupported ? '<button type="button" class="btn btn-primary" data-enter-vr>ENTER VR</button>' : ''}
-          <button type="button" class="btn btn-ghost" data-open-ghost>LEADERBOARD &amp; GHOSTS</button>
-          <button type="button" class="btn btn-ghost" data-retro-quick>
-            RETRO CRT: <strong>${settings.retroFilter ? 'ON' : 'OFF'}</strong>
+
+        ${statusBanner ? `<div class="menu-toast" role="status">${escapeHtml(statusBanner)}</div>` : ''}
+      </div>
+
+      <div class="lobby-dock">
+        <section class="lobby-card lobby-hero-card">
+          <div class="hero-card-head">
+            <span class="hero-kicker">${escapeHtml(activeCup.name)}</span>
+            <span class="surface-pill surface-${activeTrack.surface}">${surfMeta.label}</span>
+          </div>
+          <div class="hero-title">${escapeHtml(activeTrack.name)}</div>
+          <div class="hero-sub">${escapeHtml(activeTrack.location)} · ${activeTrack.laps} LAPS${activeMedal !== 'none' ? ` · ${activeMedal.toUpperCase()}` : ''}</div>
+          <div class="pick-pb">PB: <strong>${activePb ? formatLapTime(activePb.lapMs) : '--:--.--'}</strong> · GOLD: <span>${formatLapTime(activeTrack.parTimesMs.gold)}</span></div>
+          ${!isSplit ? renderSurfaceSynergy(activeTrack, activeCar) : ''}
+          <button type="button" class="btn hero-picker-btn" data-open-track-picker>
+            CHANGE CIRCUIT (${isChamp ? `${unlockedTracksCount}/${tracks.length}` : `${tracks.length} TRACKS`})
           </button>
-          <button type="button" class="btn btn-ghost" data-open-settings>SETTINGS</button>
-        </div>
-      </header>
-
-      <nav class="mode-tabs" aria-label="Game Modes">
-        <button type="button" class="mode-tab ${activeMode === 'quick-race' ? 'active' : ''}" data-mode="quick-race">QUICK RACE</button>
-        <button type="button" class="mode-tab ${isChamp ? 'active' : ''}" data-mode="championship">CHAMPIONSHIP</button>
-        <button type="button" class="mode-tab ${isTA ? 'active' : ''}" data-mode="time-attack">TIME ATTACK</button>
-        <button type="button" class="mode-tab ${isSplit ? 'active' : ''}" data-mode="split-screen">SPLIT-SCREEN (2P/4P)</button>
-        <button type="button" class="mode-tab ${isP2P ? 'active' : ''}" data-mode="online-p2p">ONLINE P2P ${p2pSnapshot.role !== 'idle' ? '●' : ''}</button>
-      </nav>
-
-      ${
-        dailyChallenge
-          ? `<div class="daily-banner">
-              <div class="daily-banner-info">
-                <span class="daily-badge">${dailyChallenge.anchored ? `DRAND #${dailyChallenge.round} ✓` : 'DAILY SEED'}</span>
-                <strong>DAILY CIRCUIT (${escapeHtml(dailyChallenge.dateUtc)} UTC):</strong>
-                <span>${escapeHtml(dailyChallenge.track.name)} · ${escapeHtml(dailyChallenge.car.name)}</span>
-              </div>
-              <button type="button" class="btn btn-primary daily-race-btn" data-start-daily>RACE DAILY CHALLENGE</button>
-            </div>`
-          : ''
-      }
-
-      ${statusBanner ? `<div class="menu-toast" role="status">${escapeHtml(statusBanner)}</div>` : ''}
-
-      <div class="menu-grid">
-        <section class="menu-panel menu-panel-left">
-          <h2 class="panel-label">1. ${escapeHtml(activeCup.name)} (${cupTracks.length} CIRCUITS)</h2>
-          <div class="cup-strip" role="tablist" aria-label="Regional Cups">${cupButtons}</div>
-          <div class="card-stack track-scroll">${trackCards}</div>
         </section>
 
-        <section class="menu-panel menu-panel-right">
-          <h2 class="panel-label">${isSplit ? '2. SPLIT-SCREEN SETUP' : `2. SELECT MACHINE (${visibleCars.length})`}</h2>
-          ${!isSplit ? `${classFilterBar}<div class="car-grid car-scroll">${carCards}</div>` : ''}
+        ${machineHeroHtml}
+
+        <section class="lobby-card lobby-launch-card">
           ${modeConfigHtml}
           <button type="button" class="btn btn-start" data-start-race>${startBtnLabel}</button>
         </section>
@@ -518,25 +464,8 @@ export function renderMainMenu(
   container.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((btn) => {
     btn.addEventListener('click', () => callbacks.onSelectMode(btn.dataset.mode as GameMode));
   });
-  container.querySelectorAll<HTMLButtonElement>('[data-cup-id]').forEach((btn) => {
-    btn.addEventListener('click', () => callbacks.onSelectCup(btn.dataset.cupId!));
-  });
-  container.querySelectorAll<HTMLButtonElement>('[data-track-id]').forEach((btn) => {
-    btn.addEventListener('click', () => callbacks.onSelectTrack(btn.dataset.trackId!));
-  });
-  container.querySelectorAll<HTMLButtonElement>('[data-car-id]').forEach((btn) => {
-    btn.addEventListener('click', () => callbacks.onSelectCar(btn.dataset.carId!));
-  });
-  container.querySelectorAll<HTMLButtonElement>('[data-class-filter]').forEach((btn) => {
-    btn.addEventListener('click', () =>
-      callbacks.onSelectCarClassFilter(btn.dataset.classFilter as CarClass | 'ALL'),
-    );
-  });
-  container.querySelectorAll<HTMLButtonElement>('[data-roster-mode]').forEach((btn) => {
-    btn.addEventListener('click', () =>
-      callbacks.onToggleAllVariants(btn.dataset.rosterMode === 'all'),
-    );
-  });
+  container.querySelector('[data-open-track-picker]')?.addEventListener('click', () => callbacks.onOpenTrackPicker());
+  container.querySelector('[data-open-car-picker]')?.addEventListener('click', () => callbacks.onOpenCarPicker());
   container.querySelector('[data-start-race]')!.addEventListener('click', () => callbacks.onStartRace());
   container.querySelector('[data-start-daily]')?.addEventListener('click', () => callbacks.onStartDailyChallenge());
   container.querySelector('[data-open-settings]')!.addEventListener('click', () => callbacks.onOpenSettings());
@@ -545,9 +474,6 @@ export function renderMainMenu(
     el.addEventListener('click', () => callbacks.onOpenGhostDialog());
   });
   container.querySelector('[data-enter-vr]')?.addEventListener('click', () => callbacks.onEnterVR());
-  container.querySelector('[data-retro-quick]')!.addEventListener('click', () => {
-    callbacks.onUpdateSettings({ retroFilter: !settings.retroFilter });
-  });
   container.querySelector<HTMLSelectElement>('[data-diff]')?.addEventListener('change', (e) => {
     callbacks.onUpdateSettings({ difficulty: (e.target as HTMLSelectElement).value as Difficulty });
   });
@@ -609,6 +535,231 @@ export function renderMainMenu(
       if (res.ok) p2pJoinInput.value = '';
     });
   }
+}
+
+export function renderTrackPickerDialog(
+  body: HTMLElement,
+  params: {
+    activeMode: GameMode;
+    cups: TrackCupDefinition[];
+    selectedCupId: string;
+    surfaceFilter: TrackSurfaceKind | 'ALL';
+    tracks: TrackDefinition[];
+    selectedTrackId: string;
+    saveData: SaveProgressData;
+    bestRecords: Record<string, LapRecord>;
+  },
+  callbacks: {
+    onSelectCup: (cupId: string) => void;
+    onSelectSurfaceFilter: (filter: TrackSurfaceKind | 'ALL') => void;
+    onSelectTrack: (trackId: string) => void;
+  },
+): void {
+  const { activeMode, cups, selectedCupId, surfaceFilter, tracks, selectedTrackId, saveData, bestRecords } = params;
+  const isChamp = activeMode === 'championship';
+  const activeCup = cups.find((c) => c.id === selectedCupId) ?? cups[0];
+
+  const cupButtons = cups
+    .map((cup) => {
+      const cTracks = tracks.filter((t) => t.cupId === cup.id);
+      const unlockedInCup = cTracks.filter((t) => saveData.unlockedTrackIds.includes(t.id)).length;
+      const cupUnlocked = !isChamp || unlockedInCup > 0;
+      const cupRes = saveData.cupResults[cup.id];
+      const selected = surfaceFilter === 'ALL' && cup.id === activeCup.id ? 'selected' : '';
+      const shortName = CUP_SHORT_NAMES[cup.id] ?? cup.name;
+      const medalDot =
+        cupRes && cupRes.medal !== 'none'
+          ? `<span class="cup-medal-dot medal-${cupRes.medal}" title="${cupRes.medal.toUpperCase()} CUP"></span>`
+          : '';
+      const countText = isChamp ? `${unlockedInCup}/${cTracks.length}` : `${cTracks.length} TRK`;
+      return `
+        <button type="button" class="cup-pill cup-${cup.theme} ${selected} ${!cupUnlocked ? 'is-locked' : ''}" data-cup-id="${cup.id}" ${!cupUnlocked ? 'disabled' : ''}>
+          <span class="cup-pill-name">${shortName}${medalDot}</span>
+          <span class="cup-pill-meta">${cupUnlocked ? countText : 'LOCKED'}</span>
+        </button>
+      `;
+    })
+    .join('');
+
+  const surfaceFilters: Array<{ id: TrackSurfaceKind | 'ALL'; label: string }> = [
+    { id: 'ALL', label: 'BY CUP' },
+    { id: 'asphalt', label: 'ASPHALT' },
+    { id: 'gravel', label: 'GRAVEL · DIRT' },
+    { id: 'ice', label: 'SNOW · ICE' },
+    { id: 'mixed', label: 'MIXED RALLY' },
+  ];
+
+  const visibleTracks =
+    surfaceFilter === 'ALL'
+      ? tracks.filter((t) => t.cupId === activeCup.id)
+      : tracks.filter((t) => t.surface === surfaceFilter);
+
+  const trackCards = visibleTracks
+    .map((t) => {
+      const pb = bestRecords[t.id];
+      const medal = saveData.trackMedals[t.id] ?? 'none';
+      const unlocked = !isChamp || saveData.unlockedTrackIds.includes(t.id);
+      const selected = t.id === selectedTrackId ? 'selected' : '';
+      const surf = SURFACE_META[t.surface];
+      const medalTag =
+        medal !== 'none'
+          ? `<span class="medal-badge medal-${medal}">${medal.toUpperCase()}</span>`
+          : '';
+      const lockTag = !unlocked ? '<span class="lock-tag">LOCKED IN CUP</span>' : '';
+      return `
+        <button type="button" class="pick-card ${selected} ${!unlocked ? 'is-locked' : ''}" data-track-id="${t.id}" ${!unlocked ? 'disabled' : ''}>
+          <div class="pick-top">
+            <span class="surface-pill surface-${t.surface}">${surf.label}</span>
+            <span class="pick-meta">${medalTag} ${lockTag || `${t.laps} LAPS`}</span>
+          </div>
+          <div class="pick-title">${escapeHtml(t.name)}</div>
+          <div class="pick-sub">${escapeHtml(t.location)} · ${escapeHtml(t.tagline)}</div>
+          <div class="pick-pb">PB: <strong>${pb ? formatLapTime(pb.lapMs) : '--:--.--'}</strong> · GOLD: <span>${formatLapTime(t.parTimesMs.gold)}</span></div>
+        </button>
+      `;
+    })
+    .join('');
+
+  body.innerHTML = `
+    <div class="picker-toolbar">
+      <div class="class-pills">
+        ${surfaceFilters
+          .map(
+            (sf) =>
+              `<button type="button" class="filter-chip ${surfaceFilter === sf.id ? 'active' : ''}" data-surface-filter="${sf.id}">${sf.label}</button>`,
+          )
+          .join('')}
+      </div>
+      <span class="roster-count">${visibleTracks.length} CIRCUITS</span>
+    </div>
+    <div class="cup-strip" role="tablist" aria-label="Regional Cups">${cupButtons}</div>
+    <div class="picker-grid track-picker-grid">${trackCards}</div>
+  `;
+
+  body.querySelectorAll<HTMLButtonElement>('[data-surface-filter]').forEach((btn) => {
+    btn.addEventListener('click', () =>
+      callbacks.onSelectSurfaceFilter(btn.dataset.surfaceFilter as TrackSurfaceKind | 'ALL'),
+    );
+  });
+  body.querySelectorAll<HTMLButtonElement>('[data-cup-id]').forEach((btn) => {
+    btn.addEventListener('click', () => callbacks.onSelectCup(btn.dataset.cupId!));
+  });
+  body.querySelectorAll<HTMLButtonElement>('[data-track-id]').forEach((btn) => {
+    btn.addEventListener('click', () => callbacks.onSelectTrack(btn.dataset.trackId!));
+  });
+}
+
+export function renderCarPickerDialog(
+  body: HTMLElement,
+  params: {
+    activeMode: GameMode;
+    allCars: CarSpec[];
+    progressCars: CarSpec[];
+    carClassFilter: CarClass | 'ALL';
+    showAllVariants: boolean;
+    selectedCarId: string;
+    activeTrack: TrackDefinition;
+    speedUnit: 'kmh' | 'mph';
+    saveData: SaveProgressData;
+  },
+  callbacks: {
+    onSelectCarClassFilter: (filter: CarClass | 'ALL') => void;
+    onToggleAllVariants: (showAll: boolean) => void;
+    onSelectCar: (carId: string) => void;
+  },
+): void {
+  const {
+    activeMode,
+    allCars,
+    progressCars,
+    carClassFilter,
+    showAllVariants,
+    selectedCarId,
+    activeTrack,
+    speedUnit,
+    saveData,
+  } = params;
+  const isChamp = activeMode === 'championship';
+  const baseRoster = isChamp ? progressCars : showAllVariants ? allCars : progressCars;
+  const classRank: Record<CarClass, number> = isChamp
+    ? { D: 0, C: 1, B: 2, A: 3 }
+    : { A: 0, B: 1, C: 2, D: 3 };
+  const visibleCars = (
+    carClassFilter === 'ALL'
+      ? [...baseRoster]
+      : baseRoster.filter((c) => c.carClass === carClassFilter)
+  ).sort((a, b) => classRank[a.carClass] - classRank[b.carClass]);
+
+  const surf = SURFACE_META[activeTrack.surface];
+  const unitTag = speedUnit === 'mph' ? 'MPH' : 'KM/H';
+
+  const carCards = visibleCars
+    .map((c) => {
+      const unlocked = !isChamp || saveData.unlockedCarIds.includes(c.id);
+      const selected = c.id === selectedCarId ? 'selected' : '';
+      const tier = CLASS_TIER_META[c.carClass];
+      const topSpd = Math.round(c.topSpeed * (speedUnit === 'mph' ? 2.23694 : 3.6));
+      return `
+        <button type="button" class="pick-card car-card ${selected} ${!unlocked ? 'is-locked' : ''}" data-car-id="${c.id}" ${!unlocked ? 'disabled' : ''}>
+          <div class="pick-top">
+            <span class="car-swatch" style="background:${c.primaryColor};border-color:${c.accentColor}"></span>
+            <span class="tier-pill tier-${c.carClass.toLowerCase()}">${!unlocked ? 'TOP-3 UNLOCK' : tier.label}</span>
+          </div>
+          <div class="pick-title">${escapeHtml(c.name)}</div>
+          <div class="pick-sub">
+            ${c.traitBadge ? `<span class="trait-pill">${escapeHtml(c.traitBadge)}</span> ` : ''}~${topSpd} ${unitTag}
+          </div>
+          <div class="stat-bars">
+            <div><span>SPD</span><i style="width:${c.ratings.speed}%"></i></div>
+            <div><span>ACC</span><i style="width:${c.ratings.accel}%"></i></div>
+            <div><span>HND</span><i style="width:${c.ratings.handling}%"></i></div>
+            <div><span>DRF</span><i style="width:${c.ratings.drift}%"></i></div>
+            <div><span>OFF</span><i class="bar-offroad" style="width:${offroadRating(c)}%"></i></div>
+          </div>
+        </button>
+      `;
+    })
+    .join('');
+
+  body.innerHTML = `
+    <div class="picker-surface-note">
+      <span class="surface-pill surface-${activeTrack.surface}">${surf.label}</span>
+      <span>${escapeHtml(activeTrack.name)} — ${escapeHtml(surf.tip)}</span>
+    </div>
+    <div class="picker-toolbar">
+      <div class="class-pills">
+        ${(['ALL', 'D', 'C', 'B', 'A'] as const)
+          .map((cls) => {
+            const label = cls === 'ALL' ? 'ALL TIERS' : `${CLASS_TIER_META[cls].cc} (${cls})`;
+            return `<button type="button" class="filter-chip ${carClassFilter === cls ? 'active' : ''}" data-class-filter="${cls}">${label}</button>`;
+          })
+          .join('')}
+      </div>
+      ${
+        isChamp
+          ? `<span class="roster-count">${saveData.unlockedCarIds.filter((id) => progressCars.some((c) => c.id === id)).length}/${progressCars.length} UNLOCKED</span>`
+          : `<div class="roster-toggle">
+              <button type="button" class="filter-chip ${!showAllVariants ? 'active' : ''}" data-roster-mode="chassis">20 CHASSIS</button>
+              <button type="button" class="filter-chip ${showAllVariants ? 'active' : ''}" data-roster-mode="all">ALL ${allCars.length}</button>
+            </div>`
+      }
+    </div>
+    <div class="picker-grid car-picker-grid">${carCards}</div>
+  `;
+
+  body.querySelectorAll<HTMLButtonElement>('[data-class-filter]').forEach((btn) => {
+    btn.addEventListener('click', () =>
+      callbacks.onSelectCarClassFilter(btn.dataset.classFilter as CarClass | 'ALL'),
+    );
+  });
+  body.querySelectorAll<HTMLButtonElement>('[data-roster-mode]').forEach((btn) => {
+    btn.addEventListener('click', () =>
+      callbacks.onToggleAllVariants(btn.dataset.rosterMode === 'all'),
+    );
+  });
+  body.querySelectorAll<HTMLButtonElement>('[data-car-id]').forEach((btn) => {
+    btn.addEventListener('click', () => callbacks.onSelectCar(btn.dataset.carId!));
+  });
 }
 
 export function renderP2PLobbyDialog(

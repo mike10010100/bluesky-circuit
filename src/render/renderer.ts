@@ -522,24 +522,43 @@ export class ArcadeRenderer {
       updateCarVisualRig(rig, car, pose, isSingleCockpit, settings.speedUnit, nowMs);
 
       if (sim.phase !== 'countdown') {
+        const speedMag = Math.hypot(car.vLong, car.vLat);
         const spinning = car.spinFactor > 0.35;
+        const looseSurface = car.activeSurface !== 'asphalt' && speedMag > 20;
         const smokingTires =
           spinning ||
           (car.isDrifting && Math.abs(car.slipAngle) > 0.14) ||
-          (car.tireSlip > 0.56 && Math.hypot(car.vLong, car.vLat) > 20);
-        const smokeProb = spinning ? 0.90 : car.isPlayer ? 0.68 : 0.22;
+          (car.tireSlip > 0.56 && speedMag > 20) ||
+          looseSurface;
+        const smokeProb = spinning
+          ? 0.90
+          : car.isPlayer
+            ? car.isDrifting || car.tireSlip > 0.5
+              ? 0.72
+              : looseSurface
+                ? 0.42
+                : 0.68
+            : looseSurface
+              ? 0.16
+              : 0.22;
         if (smokingTires && Math.random() < smokeProb) {
-          const offsetBack = spinning ? (Math.random() - 0.5) * 2.8 : -1.45;
+          const offsetBack = spinning ? (Math.random() - 0.5) * 2.8 : -1.55;
+          const particleColor =
+            car.activeSurface === 'gravel'
+              ? '#d48b52'
+              : car.activeSurface === 'ice'
+                ? '#d8f3ff'
+                : '#edf4ff';
           this.spawnParticle(
             pose.pos.x + pose.forward.x * offsetBack + (Math.random() - 0.5) * 1.4,
-            pose.pos.y + 0.26,
+            pose.pos.y + 0.28,
             pose.pos.z + pose.forward.z * offsetBack + (Math.random() - 0.5) * 1.4,
-            (Math.random() - 0.5) * (spinning ? 4.5 : 2.5),
-            1.8 + Math.random() * 2.2,
-            (Math.random() - 0.5) * (spinning ? 4.5 : 2.5),
-            spinning ? 0.52 : 0.38,
-            spinning ? 0.78 : 0.48 + car.tireSlip * 0.22,
-            '#edf4ff',
+            (Math.random() - 0.5) * (spinning ? 4.5 : 2.8),
+            1.8 + Math.random() * (looseSurface ? 2.8 : 2.2),
+            (Math.random() - 0.5) * (spinning ? 4.5 : 2.8),
+            spinning ? 0.52 : looseSurface ? 0.44 : 0.38,
+            spinning ? 0.78 : (looseSurface ? 0.58 : 0.48) + car.tireSlip * 0.22,
+            particleColor,
           );
         }
         if (car.wallScraping > 0.35 && Math.random() < 0.7) {

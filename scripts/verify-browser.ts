@@ -309,16 +309,20 @@ async function run(): Promise<void> {
     );
     console.log('[PASS] Main Menu rendered + direct browser Jetstream connected (8 Cups / 48 Circuits / 75 Machines)');
 
-    // 1b. Verify 75-car roster toggle + Class filters in Menu UI
-    await page.click('[data-roster-mode="all"]');
+    // 1b. Verify Streamlined Arcade Lobby -> Garage <dialog> 75-car roster toggle + CC speed tier filters
+    await page.click('[data-open-car-picker]');
     await page.waitForTimeout(200);
-    const all75Count = await page.locator('.car-card').count();
-    assert(all75Count === 75, `Expected 75 car cards in ALL 75 view, got ${all75Count}`);
-    await page.click('[data-roster-mode="chassis"]');
+    await page.click('#car-picker-dialog [data-roster-mode="all"]');
+    await page.waitForTimeout(200);
+    const all75Count = await page.locator('#car-picker-dialog .car-card').count();
+    assert(all75Count === 75, `Expected 75 car cards in ALL 75 Garage view, got ${all75Count}`);
+    await page.click('#car-picker-dialog [data-roster-mode="chassis"]');
     await page.waitForTimeout(150);
-    const chassis20Count = await page.locator('.car-card').count();
-    assert(chassis20Count === 20, `Expected 20 chassis cards in 20 CHASSIS view, got ${chassis20Count}`);
-    console.log('[PASS] Car browser toggle verified (20 Progress Chassis <-> 75 Total Machines)');
+    const chassis20Count = await page.locator('#car-picker-dialog .car-card').count();
+    assert(chassis20Count === 20, `Expected 20 chassis cards in 20 CHASSIS Garage view, got ${chassis20Count}`);
+    await page.click('#car-picker-dialog button[value="close"]');
+    await page.waitForTimeout(150);
+    console.log('[PASS] Garage <dialog> roster toggle verified (20 Progress Chassis <-> 75 Total Machines)');
 
     // 2. Start race on Riviera Sunway (Coastal)
     await page.click('[data-start-race]');
@@ -371,18 +375,27 @@ async function run(): Promise<void> {
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '04-race-coastal-retro.png') });
     console.log('[PASS] Native <dialog> Pause/Settings + Retro CRT toggle verified');
 
-    // Turn Retro OFF and return to menu
+    // Turn Retro OFF via Settings and return to menu
     await page.keyboard.press('Escape');
     await page.waitForTimeout(200);
     await page.click('#pause-dialog button[value="menu"]');
     await page.waitForTimeout(300);
-    await page.click('[data-retro-quick]');
-    await page.waitForTimeout(250);
-
-    // 4. Test Frost & Borealis Cup (Aurora + Snow + Sarthe LMP-94)
-    await page.click('[data-cup-id="frost-cup"]');
+    await page.click('[data-open-settings]');
     await page.waitForTimeout(150);
-    await page.click('[data-car-id="sarthe-proto-v12"]');
+    await page.click('#set-retro');
+    await page.click('#settings-dialog button[value="close"]');
+    await page.waitForTimeout(200);
+
+    // 4. Test Frost & Borealis Cup (Snow/Ice surface + Aurora + Snow + Rallye Delta 4X) via Track & Garage <dialog>s
+    await page.click('[data-open-track-picker]');
+    await page.waitForTimeout(200);
+    await page.click('#track-picker-dialog [data-surface-filter="ice"]');
+    await page.waitForTimeout(150);
+    await page.click('#track-picker-dialog [data-track-id="nordic-aurora-loop"]');
+    await page.waitForTimeout(200);
+    await page.click('[data-open-car-picker]');
+    await page.waitForTimeout(200);
+    await page.click('#car-picker-dialog [data-car-id="sarthe-proto-v12"]');
     await page.waitForTimeout(250);
     await page.click('[data-start-race]');
     await page.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: 25000 });
@@ -390,16 +403,21 @@ async function run(): Promise<void> {
     await page.waitForFunction(() => (window.__BSC_DEBUG__?.().speedKmh ?? 0) >= 120, null, { timeout: 20000 });
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '10-race-frost-aurora.png') });
     await page.keyboard.up('ArrowUp');
-    console.log('[PASS] Frost & Borealis Cup (Aurora + Snow) + Sarthe LMP-94 rendered & driven');
+    console.log('[PASS] Frost & Borealis Cup (Snow/Ice + Aurora) + Track/Garage <dialog> pickers verified');
 
-    // 5. Return to menu (capture clean 3D showcase menu!) & test Time Attack GOLD PAR Ghost
+    // 5. Return to menu (capture clean 3D showcase Streamlined Arcade Lobby!) & test Time Attack GOLD PAR Ghost
     await page.keyboard.press('Escape');
     await page.waitForTimeout(200);
     await page.click('#pause-dialog button[value="menu"]');
     await page.waitForTimeout(250);
-    await page.click('[data-cup-id="coastal-cup"]');
-    await page.click('[data-track-id="riviera-sunway"]');
-    await page.click('[data-car-id="vectra-f94"]');
+    await page.click('[data-open-track-picker]');
+    await page.waitForTimeout(150);
+    await page.click('#track-picker-dialog [data-cup-id="coastal-cup"]');
+    await page.click('#track-picker-dialog [data-track-id="riviera-sunway"]');
+    await page.waitForTimeout(150);
+    await page.click('[data-open-car-picker]');
+    await page.waitForTimeout(150);
+    await page.click('#car-picker-dialog [data-car-id="vectra-f94"]');
     await page.waitForTimeout(350);
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '01-menu-m4.png') });
 
@@ -633,11 +651,14 @@ async function run(): Promise<void> {
     await friendPage.click('#settings-dialog button[value="close"]');
     console.log('[PASS] PWA manifest, 1200x630 og-banner.jpg & Mobile Touch Controls overlay verified');
 
-    // Championship progression lock check
+    // Championship progression lock check inside Garage <dialog>
     await friendPage.click('[data-mode="championship"]');
     await friendPage.waitForTimeout(200);
-    const lockedCount = await friendPage.locator('.pick-card.is-locked').count();
+    await friendPage.click('[data-open-car-picker]');
+    await friendPage.waitForTimeout(200);
+    const lockedCount = await friendPage.locator('#car-picker-dialog .pick-card.is-locked').count();
     assert(lockedCount >= 2, `Expected Championship progression locks on fresh save, got ${lockedCount}`);
+    await friendPage.click('#car-picker-dialog button[value="close"]');
     console.log(`[PASS] Championship Mode progression UI verified (${lockedCount} locked progression tiers on fresh save)`);
     await friendPage.close();
 

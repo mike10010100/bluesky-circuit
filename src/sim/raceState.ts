@@ -1,8 +1,10 @@
 import { AI_PERSONALITY_LIST, computeAiInput } from './ai';
+import { detCos, detHypot2, detSin } from './detMath';
 import { quantizeDriverInput, type QuantizedInputTick } from './inputQuant';
 import type { RemoteCarInterpolator } from '../net/remoteInterpolator';
-import { resolveCarInteractions, stepCarPhysics } from './physics';
+import { resolveCarInteractions, stepCarPhysics, type RemoteBumpEvent } from './physics';
 import { TrackSpline } from './spline';
+import { getActiveSurfaceAtS } from './surface';
 import {
   FIXED_DT,
   type CarSpec,
@@ -265,6 +267,7 @@ export class RaceSimulation {
         braking: false,
         onCurb: false,
         offTrack: false,
+        activeSurface: getActiveSurfaceAtS(config.track, startS, this.spline.totalLength),
         wallScraping: 0,
         collisionImpulse: 0,
         spinFactor: 0,
@@ -320,6 +323,7 @@ export class RaceSimulation {
       onFixedStep?: (dt: number) => void;
       remoteInterpolator?: RemoteCarInterpolator | null;
       nowMs?: number;
+      onRemoteBump?: (evt: RemoteBumpEvent) => void;
     },
   ): {
     steps: number;
@@ -346,6 +350,7 @@ export class RaceSimulation {
         options?.manualTransmission ?? this.config.manualTransmission,
         options?.remoteInterpolator ?? null,
         options?.nowMs ?? performance.now(),
+        options?.onRemoteBump,
       );
       for (let k = 0; k < inputsArr.length; k++) {
         inputsArr[k].shiftUp = false;
@@ -376,6 +381,36 @@ export class RaceSimulation {
     if (!car.name.endsWith(' (AI)')) {
       car.name = `${car.name} (AI)`;
     }
+  }
+
+  /**
+   * Apply a proximity-validated physical bump impulse sent by a remote P2P human peer
+   * over WebRTC DataChannel so BOTH drivers feel solid contact, sparks, and PIT wiggles!
+   */
+  applyRemoteBump(fromSlot: number, dVa: number, dVr: number, dYaw: number, hitMag: number): boolean {
+    if (this.config.noRemoteContact || this.phase !== 'racing') return false;
+    const sender = this.cars.find((c) => c.remotePeerId === `slot-${fromSlot}`);
+    const p = this.playerCar;
+    if (!sender || sender.p2pSuspect) return false;
+
+    // Anti-grief proximity gate: account for ~120ms netcode latency at 350 km/h (~12m) + car length
+    const ds = Math.abs(this.spline.deltaS(p.s, sender.s));
+    const dd = Math.abs(p.d - sender.d);
+    if (ds > 24.0 || dd > 6.5) return false;
+
+    const clampedVa = Math.max(-16, Math.min(16, dVa));
+    const clampedVr = Math.max(-12, Math.min(12, dVr));
+    const clampedYaw = Math.max(-4.5, Math.min(4.5, dYaw));
+    const clampedHit = Math.max(0.15, Math.min(0.95, hitMag));
+
+    const cp = detCos(p.psi);
+    const sp = detSin(p.psi);
+    p.vLong += clampedVa * cp - clampedVr * sp;
+    p.vLat += clampedVa * sp + clampedVr * cp;
+    p.speed = detHypot2(p.vLong, p.vLat);
+    p.yawVel = Math.max(-9.5, Math.min(9.5, p.yawVel + clampedYaw));
+    p.collisionImpulse = Math.max(p.collisionImpulse, clampedHit);
+    return true;
   }
 
   /**
@@ -466,6 +501,7 @@ export class RaceSimulation {
     manualTransmission: boolean,
     remoteInterpolator: RemoteCarInterpolator | null,
     nowMs: number,
+    onRemoteBump?: (evt: RemoteBumpEvent) => void,
   ): number | null {
     this.snapshotPreviousStates();
     this.lastTimeAttackTick = null;
@@ -541,6 +577,7 @@ export class RaceSimulation {
 
     resolveCarInteractions(this.cars, this.spline, FIXED_DT, {
       noRemoteContact: this.config.noRemoteContact,
+      onRemoteBump,
     });
     this.updateStandings();
 

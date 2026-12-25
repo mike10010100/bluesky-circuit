@@ -2408,6 +2408,385 @@ dialog.p2p-dialog {
   filter: brightness(1.25);
 }
 
+/* ==================== STREAMLINED ARCADE LOBBY & PICKER DIALOGS ==================== */
+.menu-layer {
+  background: linear-gradient(
+    180deg,
+    rgba(5, 12, 32, 0.72) 0%,
+    rgba(5, 12, 32, 0.06) 36%,
+    rgba(5, 12, 32, 0.08) 58%,
+    rgba(5, 12, 32, 0.84) 100%
+  );
+}
+
+.lobby-shell {
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.lobby-top-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lobby-nav-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  pointer-events: auto;
+}
+
+.daily-chip-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(8, 22, 52, 0.82);
+  backdrop-filter: blur(10px);
+  color: var(--text-main);
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.1s ease;
+}
+
+.daily-chip-btn:hover {
+  border-color: var(--accent-gold);
+  background: rgba(14, 38, 86, 0.94);
+  transform: translateY(-1px);
+}
+
+.daily-chip-text {
+  color: #dbeafe;
+  letter-spacing: 0.03em;
+}
+
+.daily-chip-go {
+  color: var(--accent-gold);
+  font-weight: 900;
+}
+
+.lobby-dock {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.05fr) minmax(0, 1.1fr);
+  gap: 14px;
+  align-items: stretch;
+  pointer-events: auto;
+}
+
+.lobby-card {
+  background: rgba(7, 16, 38, 0.80);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(125, 211, 252, 0.30);
+  border-radius: 13px;
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+}
+
+.hero-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hero-kicker {
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  color: var(--accent-cyan);
+}
+
+.hero-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hero-title {
+  font-size: 18px;
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: 0.01em;
+  color: #fff;
+  line-height: 1.1;
+}
+
+.hero-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hero-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
+.hero-picker-btn {
+  width: 100%;
+  padding: 8px 12px;
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  background: rgba(15, 38, 84, 0.88);
+  border-color: rgba(125, 211, 252, 0.45);
+}
+
+.compact-stats {
+  margin-top: 2px;
+  gap: 3px;
+}
+
+.stat-bars i.bar-offroad {
+  background: linear-gradient(90deg, #f59e0b, #84cc16);
+}
+
+.surface-pill {
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.surface-asphalt {
+  background: rgba(56, 189, 248, 0.22);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.42);
+}
+
+.surface-gravel {
+  background: rgba(245, 158, 11, 0.24);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.5);
+}
+
+.surface-ice {
+  background: rgba(103, 232, 249, 0.22);
+  color: #cffafe;
+  border: 1px solid rgba(103, 232, 249, 0.55);
+}
+
+.surface-mixed {
+  background: rgba(163, 230, 53, 0.22);
+  color: #d9f99d;
+  border: 1px solid rgba(163, 230, 53, 0.5);
+}
+
+.tier-pill {
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.07em;
+  padding: 2px 7px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.tier-d {
+  background: rgba(52, 211, 153, 0.2);
+  color: #6ee7b7;
+}
+
+.tier-c {
+  background: rgba(56, 189, 248, 0.22);
+  color: #7dd3fc;
+}
+
+.tier-b {
+  background: rgba(192, 132, 252, 0.24);
+  color: #e9d5ff;
+}
+
+.tier-a {
+  background: rgba(251, 146, 60, 0.25);
+  color: #fed7aa;
+}
+
+.trait-pill {
+  display: inline-block;
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(255, 212, 59, 0.18);
+  color: var(--accent-gold);
+  border: 1px solid rgba(255, 212, 59, 0.35);
+}
+
+.synergy-tip {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+
+.synergy-good {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+  border: 1px solid rgba(16, 185, 129, 0.38);
+}
+
+.synergy-warn {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fde68a;
+  border: 1px solid rgba(245, 158, 11, 0.42);
+}
+
+.synergy-mid {
+  background: rgba(56, 189, 248, 0.14);
+  color: #bae6fd;
+  border: 1px solid rgba(56, 189, 248, 0.3);
+}
+
+.mode-compact-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stat-pill-val {
+  background: #0d1d3d;
+  border: 1px solid rgba(125, 211, 252, 0.32);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 11px;
+  font-weight: 800;
+  color: #e0f2fe;
+}
+
+/* Native <dialog> Track & Garage Pickers + smooth top-layer entry/exit (modern-web-guidance) */
+dialog.arcade-dialog {
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 0.2s;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog.arcade-dialog {
+    transform: translateY(8px) scale(0.97);
+  }
+}
+
+dialog.arcade-dialog[open] {
+  opacity: 1;
+}
+
+@starting-style {
+  dialog.arcade-dialog[open] {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog.arcade-dialog[open] {
+    transform: translateY(0) scale(1);
+  }
+  @starting-style {
+    dialog.arcade-dialog[open] {
+      transform: translateY(8px) scale(0.97);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog.arcade-dialog {
+    transition-duration: 0.08s;
+  }
+}
+
+dialog.picker-dialog {
+  width: min(980px, 94vw);
+  max-height: 86vh;
+  padding: 20px 22px;
+}
+
+.picker-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.picker-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.picker-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.picker-surface-note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(15, 31, 68, 0.72);
+  border: 1px solid rgba(125, 211, 252, 0.22);
+  font-size: 12px;
+  color: #dbeafe;
+}
+
+.picker-grid {
+  display: grid;
+  gap: 10px;
+}
+
+.track-picker-grid {
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+}
+
+.car-picker-grid {
+  grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+}
+
+/* HUD live surface chips */
+.chip-gravel {
+  background: rgba(180, 83, 9, 0.88);
+  color: #fef3c7;
+  border: 1px solid #f59e0b;
+}
+
+.chip-ice {
+  background: rgba(8, 145, 178, 0.88);
+  color: #ecfeff;
+  border: 1px solid #67e8f9;
+}
+
+@media (max-width: 980px) {
+  .lobby-dock {
+    grid-template-columns: 1fr;
+    max-height: 62vh;
+    overflow-y: auto;
+  }
+}
+
 /* Mobile viewport adaptations (safe areas + compact HUD + menu scroll down to 320px) */
 @media (max-width: 760px) {
   .menu-shell {

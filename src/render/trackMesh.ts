@@ -42,9 +42,26 @@ export function buildTrackScene(spline: TrackSpline): BuiltTrackScene {
   group.add(skyMesh);
   disposables.push(skyGeo, skyMaterial);
 
-  // 2. Road + Integrated Curbs Ribbon
+  // 2. Road + Integrated Curbs Ribbon (with real Asphalt / Gravel / Snow-Ice / Mixed Rally shader!)
   const roadGeo = buildRoadRibbonGeometry(spline);
-  const roadMat = createRoadShaderMaterial(theme, spline.totalLength);
+  const surfMode: 0 | 1 | 2 | 3 =
+    spline.def.surface === 'gravel'
+      ? 1
+      : spline.def.surface === 'ice'
+        ? 2
+        : spline.def.surface === 'mixed'
+          ? 3
+          : 0;
+  const encodeZone = (idx: number): [number, number, number] => {
+    const z = spline.def.surfaceZones?.[idx];
+    if (!z) return [-1, -1, 0];
+    return [z.startFrac, z.endFrac, z.surface === 'gravel' ? 1 : z.surface === 'ice' ? 2 : 0];
+  };
+  const roadMat = createRoadShaderMaterial(theme, spline.totalLength, {
+    mode: surfMode,
+    zone0: encodeZone(0),
+    zone1: encodeZone(1),
+  });
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
   group.add(roadMesh);
   disposables.push(roadGeo, roadMat);
@@ -315,8 +332,8 @@ function buildGroundAndHorizon(
     disposables.push(waterGeo, waterMat);
   }
 
-  // Concrete bridge pillars underneath elevated track sections (y > 4.5m)
-  const pillarGeo = new THREE.BoxGeometry(2.6, 1.0, 2.6);
+  // Concrete bridge pillars underneath elevated track sections (strictly anchored below banked deck underside!)
+  const pillarGeo = new THREE.BoxGeometry(2.4, 1.0, 2.4);
   const pillarMat = createArcadeFacetMaterial(theme, {
     color: theme.isNight ? '#2b324a' : '#8590a2',
     specStrength: 0.1,
@@ -326,15 +343,25 @@ function buildGroundAndHorizon(
   const dummy = new THREE.Object3D();
   const floorY = theme.waterY !== undefined ? theme.waterY - 2 : -4;
   const pillarStep = Math.max(1, Math.round(42 / spline.sampleStep));
-  for (let i = 0; i < spline.sampleCount; i += pillarStep) {
+  const N = spline.sampleCount;
+  for (let i = 0; i < N; i += pillarStep) {
     const smp = spline.samples[i];
     if (smp.pos.y < 5.0) continue;
-    const h = smp.pos.y - floorY;
+    const prevSmp = spline.samples[(i - 2 + N) % N];
+    const nextSmp = spline.samples[(i + 2) % N];
     for (const side of [-1, 1]) {
       const off = side * (smp.halfWidth * 0.78);
+      // Sample actual banked deck elevation across [i-2, i, i+2] so pillars NEVER poke through banked curves or crests!
+      const deckYCurr = smp.pos.y + smp.right.y * off;
+      const deckYPrev = prevSmp.pos.y + prevSmp.right.y * off;
+      const deckYNext = nextSmp.pos.y + nextSmp.right.y * off;
+      const minDeckY = Math.min(deckYCurr, deckYPrev, deckYNext);
+      const topY = minDeckY - 2.35; // cleanly recessed inside the -2.2m bridge skirt apron
+      const h = topY - floorY;
+      if (h < 1.5) continue;
       dummy.position.set(
         smp.pos.x + smp.right.x * off,
-        floorY + h * 0.5 - 1.0,
+        floorY + h * 0.5,
         smp.pos.z + smp.right.z * off,
       );
       dummy.rotation.set(0, Math.atan2(smp.tangent.x, smp.tangent.z), 0);

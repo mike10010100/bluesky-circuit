@@ -47,6 +47,7 @@ export interface P2PSessionCallbacks {
   onStateChange: (snapshot: P2PSessionSnapshot) => void;
   onRaceStart: (payload: P2PRaceStartPayload, localSlot: number) => void;
   onTelemetry: (packet: TelemetryPacket) => void;
+  onBump?: (evt: { fromSlot: number; dVa: number; dVr: number; dYaw: number; hitMag: number }) => void;
   onFinishReport: (slot: number, finishTimeMs: number, bestLapMs: number | null) => void;
   onPeerDisconnected: (peer: P2PPeerSummary) => void;
   onReturnLobby: () => void;
@@ -160,6 +161,8 @@ export class P2PRaceSession {
   private lastLobbyBroadcastMs = 0;
   private nextSlotCounter = 1;
   private telemetrySeq = 0;
+  private lastBumpSentByTarget = new Map<number, number>();
+  private lastBumpRecvBySender = new Map<number, number>();
 
   constructor(
     auth: AtprotoAuthManager,
@@ -762,6 +765,38 @@ export class P2PRaceSession {
     }
   }
 
+  /**
+   * Relay a physical contact impulse to a remote peer over WebRTC DataChannel (throttled per target).
+   */
+  sendBumpImpulse(evt: { targetSlot: number; dVa: number; dVr: number; dYaw: number; hitMag: number }): void {
+    if (this.role === 'idle' || this.config.noContact) return;
+    if (evt.targetSlot === this.localSlot) return;
+    const now = performance.now();
+    const prev = this.lastBumpSentByTarget.get(evt.targetSlot) ?? 0;
+    if (now - prev < 65) return;
+    this.lastBumpSentByTarget.set(evt.targetSlot, now);
+
+    const msg: P2PControlMessage = {
+      type: 'bump',
+      fromSlot: this.localSlot,
+      targetSlot: evt.targetSlot,
+      dVa: Math.round(Math.max(-16, Math.min(16, evt.dVa)) * 100) / 100,
+      dVr: Math.round(Math.max(-12, Math.min(12, evt.dVr)) * 100) / 100,
+      dYaw: Math.round(Math.max(-4.5, Math.min(4.5, evt.dYaw)) * 100) / 100,
+      hitMag: Math.round(Math.max(0.15, Math.min(0.95, evt.hitMag)) * 100) / 100,
+    };
+    if (this.role === 'host') {
+      for (const link of this.links.values()) {
+        if (link.slot === evt.targetSlot) {
+          this.sendControl(link, msg);
+          break;
+        }
+      }
+    } else {
+      this.sendControlToHost(msg);
+    }
+  }
+
   async leave(): Promise<void> {
     if (this.pingTimer !== null) {
       clearInterval(this.pingTimer);
@@ -1094,6 +1129,62 @@ export class P2PRaceSession {
         };
         for (const other of this.links.values()) {
           if (other.peerId !== link.peerId) this.sendControl(other, verifiedMsg);
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'bump') {
+      if (this.config.noContact) return;
+      const fromSlot = this.role === 'host' ? link.slot : msg.fromSlot;
+      const targetSlot = Math.floor(Number(msg.targetSlot));
+      if (
+        !Number.isFinite(fromSlot) ||
+        fromSlot < 0 ||
+        fromSlot > 7 ||
+        !Number.isFinite(targetSlot) ||
+        targetSlot < 0 ||
+        targetSlot > 7 ||
+        fromSlot === targetSlot
+      ) {
+        return;
+      }
+      const dVa = Number(msg.dVa);
+      const dVr = Number(msg.dVr);
+      const dYaw = Number(msg.dYaw);
+      const hitMag = Number(msg.hitMag);
+      if (!Number.isFinite(dVa) || !Number.isFinite(dVr) || !Number.isFinite(dYaw) || !Number.isFinite(hitMag)) {
+        return;
+      }
+      const now = performance.now();
+      const prevRecv = this.lastBumpRecvBySender.get(fromSlot) ?? 0;
+      if (now - prevRecv < 50) return;
+      this.lastBumpRecvBySender.set(fromSlot, now);
+
+      const cleanMsg: P2PControlMessage = {
+        type: 'bump',
+        fromSlot,
+        targetSlot,
+        dVa: Math.max(-16, Math.min(16, dVa)),
+        dVr: Math.max(-12, Math.min(12, dVr)),
+        dYaw: Math.max(-4.5, Math.min(4.5, dYaw)),
+        hitMag: Math.max(0.15, Math.min(0.95, hitMag)),
+      };
+
+      if (targetSlot === this.localSlot) {
+        this.callbacks.onBump?.({
+          fromSlot: cleanMsg.fromSlot,
+          dVa: cleanMsg.dVa,
+          dVr: cleanMsg.dVr,
+          dYaw: cleanMsg.dYaw,
+          hitMag: cleanMsg.hitMag,
+        });
+      } else if (this.role === 'host') {
+        for (const other of this.links.values()) {
+          if (other.slot === targetSlot) {
+            this.sendControl(other, cleanMsg);
+            break;
+          }
         }
       }
       return;

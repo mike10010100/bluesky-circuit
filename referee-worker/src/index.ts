@@ -73,7 +73,7 @@ const MIN_PACING_SLACK_MS = 1000;
 const MAX_PACING_SLACK_MS = 14_000;
 const SLUG_RE = /^[A-Za-z0-9._-]{2,64}$/;
 const SHA256_RE = /^sha256-[0-9a-f]{64}$/;
-const ALLOWED_VERSIONS = new Set(['0.3.0', '0.4.0']);
+const ALLOWED_VERSIONS = new Set(['0.3.0', '0.4.0', '0.5.0']);
 
 let ephemeralKeyPairPromise: Promise<{ privateKey: CryptoKey; publicJwk: JsonWebKey }> | null = null;
 let ephemeralHmacSecret: string | null = null;

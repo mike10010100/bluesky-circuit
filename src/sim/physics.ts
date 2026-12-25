@@ -1,5 +1,6 @@
 import { detAtan, detAtan2, detCos, detHypot2, detPow, detSin } from './detMath';
 import { TrackSpline } from './spline';
+import { computeOffroadAffinity, getActiveSurfaceAtS } from './surface';
 import type { CarState, DriverInput } from './types';
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -55,11 +56,14 @@ export function stepCarPhysics(
     car.vLat = 0;
   }
 
-  // Surface classification
+  // Surface classification (real Asphalt / Gravel / Snow-Ice / Mixed-Surface physics!)
   const curbOuter = sample.halfWidth + 1.8;
   const wallLimit = sample.halfWidth + spline.def.wallOffset;
   car.onCurb = absD > sample.halfWidth - 0.35 && absD <= curbOuter;
   car.offTrack = absD > curbOuter;
+  const activeSurface = getActiveSurfaceAtS(spline.def, car.s, spline.totalLength);
+  car.activeSurface = activeSurface;
+  const offroadAff = computeOffroadAffinity(spec.offroadGrip);
 
   // Slipstream & drift boost bonuses
   const draftSpeedBonus = car.draftAmount * 6.4;
@@ -108,17 +112,37 @@ export function stepCarPhysics(
   const spinF = car.spinFactor;
   const gripControl = 1.0 - spinF;
 
+  // Surface lateral traction:
+  // - Asphalt: full 1.00 grip (aero rails dominate)
+  // - Gravel: 0.60..0.98 based on offroadGrip (Rally & Raid 4x4 shred dirt; F1 slides!)
+  // - Snow/Ice: 0.52..0.88 based on offroadGrip (wide sweeping slides; 4WD Rally/Raid hook up!)
+  let roadSurfaceLatGrip = 1.0;
+  let roadSurfaceSpeedCap = 1.0;
+  let roadSurfaceBrakeScale = 1.0;
+  let roadSurfaceDrag = 0.0;
+  if (activeSurface === 'gravel') {
+    roadSurfaceLatGrip = 0.60 + offroadAff * 0.38;
+    roadSurfaceSpeedCap = 0.72 + offroadAff * 0.28;
+    roadSurfaceBrakeScale = 0.78 + offroadAff * 0.20;
+    roadSurfaceDrag = (1.0 - offroadAff) * 9.5;
+  } else if (activeSurface === 'ice') {
+    roadSurfaceLatGrip = 0.52 + offroadAff * 0.36;
+    roadSurfaceSpeedCap = 0.76 + offroadAff * 0.24;
+    roadSurfaceBrakeScale = 0.70 + offroadAff * 0.24;
+    roadSurfaceDrag = (1.0 - offroadAff) * 5.0;
+  }
+
   const surfaceLatGrip = car.offTrack
-    ? 0.44 + spec.offroadGrip * 0.52
+    ? Math.min(roadSurfaceLatGrip, 0.44 + spec.offroadGrip * 0.54)
     : car.onCurb
-      ? 0.93
-      : 1.0;
+      ? roadSurfaceLatGrip * 0.94
+      : roadSurfaceLatGrip;
 
   const brakeFrictionCircle = 1.0 - input.brake * 0.15;
   const maxLatAccel = 56.0 * spec.grip * surfaceLatGrip * totalTireLoad * brakeFrictionCircle;
 
   // ---- 3. POWER-DRIFT ENGAGEMENT, NATURAL MOMENTUM BREAKAWAY & ARC CONTROL ----
-  const minDriftSpeed = 24.0;
+  const minDriftSpeed = activeSurface === 'asphalt' ? 24.0 : 18.0;
   const canStartDrift = !car.offTrack || spec.offroadGrip >= 0.80;
   const canKeepDrift = absD <= sample.halfWidth + 3.4 || spec.offroadGrip >= 0.80;
   const counterSteerExit = car.isDrifting && !input.drift && steer * car.driftDir < -0.52;
@@ -126,9 +150,9 @@ export function stepCarPhysics(
   const naturalBreakaway =
     !car.isDrifting &&
     spinF < 0.2 &&
-    spec.driftFactor >= 1.08 &&
-    Math.abs(slipAngle) > 0.20 &&
-    Math.abs(steer) > 0.55 &&
+    (spec.driftFactor >= 1.08 || activeSurface !== 'asphalt') &&
+    Math.abs(slipAngle) > (activeSurface === 'asphalt' ? 0.20 : 0.15) &&
+    Math.abs(steer) > 0.52 &&
     Math.sign(steer) === Math.sign(slipAngle);
 
   const wantsDrift =
@@ -259,17 +283,21 @@ export function stepCarPhysics(
   car.tireSlip += (rawTireSlip - car.tireSlip) * Math.min(1, dt * 12.0);
 
   // ---- 5. LONGITUDINAL POWERTRAIN, BRAKING & ISOTROPIC SPIN FRICTION ----
-  const surfaceCap = car.offTrack ? spec.offroadGrip : 1.0;
+  const surfaceCap = car.offTrack ? Math.min(roadSurfaceSpeedCap, spec.offroadGrip) : roadSurfaceSpeedCap;
   const slopeGravity = -sample.slope * 9.81 * 0.88 * detCos(car.psi);
   const effectiveTopSpeed = (spec.topSpeed + draftSpeedBonus + boostSpeedBonus) * surfaceCap;
 
   const speedRatio = clamp(Math.max(0, car.vLong) / Math.max(1, effectiveTopSpeed), 0, 1.2);
   const torqueCurve = Math.max(0.32, 1.18 - 0.72 * speedRatio * speedRatio);
   const draftAccelBonus = car.draftAmount * 5.2;
+  const surfaceDriveTraction = activeSurface === 'asphalt' ? 1.0 : 0.74 + offroadAff * 0.28;
 
   let accelForce = 0;
   if (!airborne && input.throttle > 0.01) {
-    const driveTraction = (car.isDrifting ? 0.90 + (spec.offroadGrip - 0.5) * 0.18 : 1.0) * (1.0 - spinF * 0.75);
+    const driveTraction =
+      (car.isDrifting ? 0.90 + (spec.offroadGrip - 0.5) * 0.18 : 1.0) *
+      surfaceDriveTraction *
+      (1.0 - spinF * 0.75);
     accelForce += input.throttle * (spec.accel * torqueCurve * driveTraction + draftAccelBonus + boostAccelBonus);
   }
 
@@ -277,7 +305,7 @@ export function stepCarPhysics(
   if (!airborne && input.brake > 0.01) {
     if (car.vLong > 1.0) {
       const driftBrakeScale = car.isDrifting ? 0.42 : 1.0;
-      accelForce -= input.brake * spec.brakePower * driftBrakeScale * gripControl;
+      accelForce -= input.brake * spec.brakePower * roadSurfaceBrakeScale * driftBrakeScale * gripControl;
     } else if (groundSpeedPrev < 5.0 && Math.abs(car.psi) < 1.25) {
       accelForce -= input.brake * 13.0;
     }
@@ -286,7 +314,12 @@ export function stepCarPhysics(
   const aeroDrag = 0.00125 * car.vLong * Math.abs(car.vLong);
   const rollingDrag = car.vLong > 0.1 ? 1.4 : car.vLong < -0.1 ? -1.4 : 0;
   const coastDrag = input.throttle < 0.05 && car.vLong > 1.0 && spinF < 0.3 ? 5.0 : 0;
-  const offroadDrag = car.offTrack && groundSpeedPrev > 14 ? (1.0 - spec.offroadGrip) * 24.0 * Math.sign(car.vLong || 1) : 0;
+  const offroadDrag =
+    car.offTrack && groundSpeedPrev > 14
+      ? (1.0 - spec.offroadGrip) * 24.0 * Math.sign(car.vLong || 1)
+      : roadSurfaceDrag > 0 && groundSpeedPrev > 18
+        ? roadSurfaceDrag * Math.sign(car.vLong || 1)
+        : 0;
   const slipMag = Math.abs(slipAngle);
   const overcookScrub = !car.isDrifting && spinF < 0.2 && Math.abs(normSlip) > 0.9 ? (Math.abs(normSlip) - 0.9) * 3.8 : 0;
   const tireScrubDrag =
@@ -597,18 +630,35 @@ function updateLapProgress(
       : effectiveLap * trackLength;
 }
 
+export interface RemoteBumpEvent {
+  targetSlot: number;
+  dVa: number;
+  dVr: number;
+  dYaw: number;
+  hitMag: number;
+}
+
+function parseRemoteSlot(car: CarState): number | null {
+  if (!car.isRemoteHuman || !car.remotePeerId) return null;
+  const m = car.remotePeerId.match(/^slot-(\d+)$/);
+  return m ? Number(m[1]) : null;
+}
+
 /**
  * Resolve continuous rigid-body pairwise collisions with REAL lever-arm torque (tau = r x F / Iz)
  * and slipstream drafting.
  * - Light taps on a rear quarter give a realistic 10-15° wiggle that the rival catches.
  * - Sustained firm pressure pushing through a rival's rear quarter continuously applies torque
  *   until their rear tires break past peak slip (~40°), causing an authentic physics-driven spinout!
+ * - In live P2P FULL CONTACT mode, collisions with `isRemoteHuman` cars apply solid 100% separation
+ *   to the local car (zero phasing through remote telemetry!) and emit a bounded `RemoteBumpEvent`
+ *   so the remote player also receives the real physical bump impulse over WebRTC!
  */
 export function resolveCarInteractions(
   cars: CarState[],
   spline: TrackSpline,
   dt: number,
-  options?: { noRemoteContact?: boolean },
+  options?: { noRemoteContact?: boolean; onRemoteBump?: (evt: RemoteBumpEvent) => void },
 ): void {
   const carLength = 4.45;
   const carWidth = 2.1;
@@ -655,11 +705,15 @@ export function resolveCarInteractions(
 
   // Mass-weighted rigid-body contact with real moment-arm torque (zero canned spin triggers!)
   const noRemoteContact = Boolean(options?.noRemoteContact);
+  const onRemoteBump = options?.onRemoteBump;
   for (let i = 0; i < n; i++) {
     const a = cars[i];
     for (let j = i + 1; j < n; j++) {
       const b = cars[j];
-      if (noRemoteContact && (a.isRemoteHuman || b.isRemoteHuman)) continue;
+      const aRemote = Boolean(a.isRemoteHuman);
+      const bRemote = Boolean(b.isRemoteHuman);
+      if (noRemoteContact && (aRemote || bRemote)) continue;
+      if (aRemote && bRemote) continue;
       // Disable collision impulses from teleporting/speed-hacking P2P griefers
       if (a.p2pSuspect || b.p2pSuspect) continue;
       const ds = spline.deltaS(a.s, b.s); // >0 means b is ahead of a
@@ -677,85 +731,128 @@ export function resolveCarInteractions(
       const overlapD = carWidth - Math.abs(dd);
       const velA = getTrackVel(a);
       const velB = getTrackVel(b);
+      const hasRemote = aRemote || bRemote;
+
+      let dVaA = 0;
+      let dVrA = 0;
+      let dYawA = 0;
+      let dVaB = 0;
+      let dVrB = 0;
+      let dYawB = 0;
+      let hitMag = 0;
 
       if (overlapD < overlapS) {
         // Side / quarter-panel contact
         const pushDir = dd >= 0 ? 1 : -1; // points from A -> B (+1 right, -1 left)
 
-        // Elastic positional separation: soft enough that fenders press together during a committed PIT push
-        const sep = Math.min(0.24, overlapD * 0.48);
-        a.d -= pushDir * sep * shareA * 2.0;
-        b.d += pushDir * sep * shareB * 2.0;
+        if (hasRemote) {
+          // Solid 100% local separation against remote human cars so local car CANNOT phase through telemetry!
+          const solidSep = Math.min(0.95, overlapD * 0.92 + 0.04);
+          if (!aRemote) a.d -= pushDir * solidSep;
+          if (!bRemote) b.d += pushDir * solidSep;
+        } else {
+          // Elastic positional separation: soft enough that fenders press together during a committed PIT push
+          const sep = Math.min(0.24, overlapD * 0.48);
+          a.d -= pushDir * sep * shareA * 2.0;
+          b.d += pushDir * sep * shareB * 2.0;
+        }
 
-        // Real continuous rigid-body contact impulse:
-        // - closingLat term absorbs relative impact velocity once
-        // - penetrationForce (N * dt) scales properly with dt so sustained fender pressure builds torque progressively!
         const closingLat = Math.max(0, (velA.vr - velB.vr) * pushDir);
-        const impactImpulse = closingLat * 0.22;
-        const sustainedPushImpulse = Math.min(0.65, overlapD) * 26.0 * dt;
-        const contactImpulse = clamp(impactImpulse + sustainedPushImpulse, 0.01, 2.8);
+        const impactImpulse = closingLat * (hasRemote ? 0.58 : 0.22);
+        const sustainedPushImpulse = Math.min(0.65, overlapD) * (hasRemote ? 46.0 : 26.0) * dt;
+        const contactImpulse = clamp(impactImpulse + sustainedPushImpulse, hasRemote ? 0.45 : 0.01, hasRemote ? 6.5 : 2.8);
 
-        applyTrackVelDelta(a, 0, -pushDir * contactImpulse * shareA * 1.45);
-        applyTrackVelDelta(b, 0, +pushDir * contactImpulse * shareB * 1.45);
+        dVrA = -pushDir * contactImpulse * shareA * 1.45;
+        dVrB = +pushDir * contactImpulse * shareB * 1.45;
+        if (!aRemote) applyTrackVelDelta(a, 0, dVrA);
+        if (!bRemote) applyTrackVelDelta(b, 0, dVrB);
 
         // REAL LEVER-ARM ROTATIONAL TORQUE: d(omega) = (r x F / Iz) * dt
-        // Lever arm is 0 on door-to-door rubs (|ds| < 0.85m), rising smoothly to 1.0 on the rear quarter panel!
         const absDs = Math.abs(ds);
         const lever = clamp((absDs - 0.85) / 2.25, 0, 1.0);
         if (lever > 0.05) {
           const signDs = ds >= 0 ? 1 : -1;
           const bIsVictim = ds > 0;
-          const victim = bIsVictim ? b : a;
-          const attacker = bIsVictim ? a : b;
           const victimShare = (bIsVictim ? shareB : shareA) * 2.0;
           const attackerShare = (bIsVictim ? shareA : shareB) * 2.0;
 
-          // Only apply sustained PIT torque when attacker is genuinely pushing into victim's rear quarter
-          // (either closing speed or steering/pressing through the rear bumper)
           const torqueImpulse =
-            lever * (closingLat * 0.14 + Math.min(0.7, overlapD) * 24.0 * dt);
-
-          // Victim's rear tires fight torque until slip breaks past ~38° (spinFactor rises!);
-          // attacker's front tires feel a smaller counter-resistance nudge.
+            lever * (closingLat * (hasRemote ? 0.24 : 0.14) + Math.min(0.7, overlapD) * 24.0 * dt);
           const victimYawDelta = pushDir * signDs * torqueImpulse * 1.15 * victimShare;
           const attackerYawDelta = pushDir * signDs * torqueImpulse * 0.22 * attackerShare;
 
-          victim.yawVel = clamp(victim.yawVel + victimYawDelta, -9.5, 9.5);
-          attacker.yawVel = clamp(attacker.yawVel + attackerYawDelta, -9.5, 9.5);
+          if (bIsVictim) {
+            dYawB = victimYawDelta;
+            dYawA = attackerYawDelta;
+          } else {
+            dYawA = victimYawDelta;
+            dYawB = attackerYawDelta;
+          }
+          if (!aRemote) a.yawVel = clamp(a.yawVel + dYawA, -9.5, 9.5);
+          if (!bRemote) b.yawVel = clamp(b.yawVel + dYawB, -9.5, 9.5);
         }
 
-        const hitMag = clamp(0.14 + closingLat * 0.07 + overlapD * 0.18, 0.14, 0.88);
+        hitMag = clamp(0.14 + closingLat * 0.07 + overlapD * 0.18, 0.14, 0.88);
         a.collisionImpulse = Math.max(a.collisionImpulse, hitMag);
         b.collisionImpulse = Math.max(b.collisionImpulse, hitMag);
       } else {
         // Rear-end / glancing rear-corner bump
         const pushDir = ds >= 0 ? 1 : -1;
-        const sep = Math.min(0.45, overlapS * 0.65);
-        a.s = spline.wrapS(a.s - pushDir * sep * shareA * 2.0);
-        b.s = spline.wrapS(b.s + pushDir * sep * shareB * 2.0);
+        if (hasRemote) {
+          const solidSep = Math.min(1.4, overlapS * 0.92 + 0.06);
+          if (!aRemote) a.s = spline.wrapS(a.s - pushDir * solidSep);
+          if (!bRemote) b.s = spline.wrapS(b.s + pushDir * solidSep);
+        } else {
+          const sep = Math.min(0.45, overlapS * 0.65);
+          a.s = spline.wrapS(a.s - pushDir * sep * shareA * 2.0);
+          b.s = spline.wrapS(b.s + pushDir * sep * shareB * 2.0);
+        }
 
         const relLong = (velA.va - velB.va) * pushDir;
-        if (relLong > 0) {
-          const impulse = relLong * 0.78;
-          applyTrackVelDelta(a, -pushDir * impulse * shareA * 1.15, 0);
-          applyTrackVelDelta(b, +pushDir * impulse * shareB * 0.92, 0);
+        if (relLong > 0 || hasRemote) {
+          const effRel = Math.max(relLong, hasRemote ? 2.5 : 0);
+          const impulse = effRel * 0.78;
+          dVaA = -pushDir * impulse * shareA * 1.15;
+          dVaB = +pushDir * impulse * shareB * 0.92;
+          if (!aRemote) applyTrackVelDelta(a, dVaA, 0);
+          if (!bRemote) applyTrackVelDelta(b, dVaB, 0);
 
-          // Glancing offset rear-corner tap (|dd| > 0.65m) imparts realistic off-center yaw nudge on the leading car!
           if (Math.abs(dd) > 0.65 && relLong > 3.5) {
             const latOffset = clamp((Math.abs(dd) - 0.55) / 1.35, 0, 1);
             const sideSign = dd >= 0 ? 1 : -1;
             const cornerTorque = latOffset * clamp(relLong * 0.14, 0, 2.2);
             if (ds > 0) {
-              // A hit B's left-rear corner (dd > 0) -> pushes B's left-rear forward -> turns B's nose RIGHT (-1)!
-              b.yawVel = clamp(b.yawVel - sideSign * cornerTorque * shareB * 2.0, -10.5, 10.5);
+              dYawB = -sideSign * cornerTorque * shareB * 2.0;
+              if (!bRemote) b.yawVel = clamp(b.yawVel + dYawB, -10.5, 10.5);
             } else {
-              a.yawVel = clamp(a.yawVel + sideSign * cornerTorque * shareA * 2.0, -10.5, 10.5);
+              dYawA = +sideSign * cornerTorque * shareA * 2.0;
+              if (!aRemote) a.yawVel = clamp(a.yawVel + dYawA, -10.5, 10.5);
             }
           }
         }
-        const hitMag = clamp(0.24 + Math.max(0, relLong) * 0.05, 0.24, 0.95);
+        hitMag = clamp(0.24 + Math.max(0, relLong) * 0.05, 0.24, 0.95);
         a.collisionImpulse = Math.max(a.collisionImpulse, hitMag);
         b.collisionImpulse = Math.max(b.collisionImpulse, hitMag);
+      }
+
+      // Notify WebRTC P2P session when our local player car physically bumps a remote human peer!
+      if (hasRemote && onRemoteBump && (a.isPlayer || b.isPlayer)) {
+        const remoteCar = bRemote ? b : a;
+        const targetSlot = parseRemoteSlot(remoteCar);
+        if (targetSlot !== null) {
+          const rVa = bRemote ? dVaB : dVaA;
+          const rVr = bRemote ? dVrB : dVrA;
+          const rYaw = bRemote ? dYawB : dYawA;
+          if (Math.abs(rVa) + Math.abs(rVr) + Math.abs(rYaw) > 0.25) {
+            onRemoteBump({
+              targetSlot,
+              dVa: clamp(rVa, -16, 16),
+              dVr: clamp(rVr, -12, 12),
+              dYaw: clamp(rYaw, -4.5, 4.5),
+              hitMag: clamp(hitMag, 0.15, 0.95),
+            });
+          }
+        }
       }
     }
   }

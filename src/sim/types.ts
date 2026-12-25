@@ -30,6 +30,13 @@ export type TrackThemeId =
   | 'outback'
   | 'frost'
   | 'fantasy';
+export type TrackSurfaceKind = 'asphalt' | 'gravel' | 'ice' | 'mixed';
+export type ActiveSurfaceKind = 'asphalt' | 'gravel' | 'ice';
+export interface TrackSurfaceZone {
+  startFrac: number; // 0..1 normalized lap arc-length start
+  endFrac: number;   // 0..1 normalized lap arc-length end
+  surface: ActiveSurfaceKind;
+}
 export type WeatherKind = 'clear' | 'snow' | 'dust' | 'neon-rain';
 export type Difficulty = 'novice' | 'pro' | 'ace';
 export type AiPersonality =
@@ -109,6 +116,8 @@ export interface TrackDefinition {
   location: string;
   tagline: string;
   theme: TrackThemeId;
+  surface: TrackSurfaceKind;
+  surfaceZones?: TrackSurfaceZone[];
   laps: number;
   defaultWidth: number;
   vergeWidth: number;
@@ -126,6 +135,7 @@ export interface CarSpec {
   id: string;
   name: string;
   subtitle: string;
+  traitBadge?: string;
   carClass: CarClass;
   archetype: ChassisArchetype;
   /** True for the 20 core chassis unlockable in Championship/Progress mode; false for the 55 bonus livery/spec variants in Arcade & Time Attack */
@@ -240,6 +250,7 @@ export interface CarState {
   braking: boolean;
   onCurb: boolean;
   offTrack: boolean;
+  activeSurface: ActiveSurfaceKind;
   wallScraping: number;  // 0..1 intensity for sparks & audio
   collisionImpulse: number; // transient hit impulse for audio/shake
   spinFactor: number;       // 0..1 real physical traction loss during high-angle spinouts (>38 deg slip)
@@ -296,7 +307,7 @@ export interface GameSettings {
   autoPublishLaps: boolean; // auto-publish new Time Attack PBs to sovereign PDS when signed in
 }
 
-export const SIM_VERSION = '0.4.0';
+export const SIM_VERSION = '0.5.0';
 export const FIXED_DT = 1 / 120;
 
 /**

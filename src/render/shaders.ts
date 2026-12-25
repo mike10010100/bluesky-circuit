@@ -147,17 +147,33 @@ export function createArcadeFacetMaterial(
   });
 }
 
+export interface RoadSurfaceShaderConfig {
+  mode: 0 | 1 | 2 | 3; // 0=asphalt, 1=gravel, 2=ice, 3=mixed
+  zone0: [number, number, number]; // [startFrac, endFrac, kind (1=gravel, 2=ice)]
+  zone1: [number, number, number];
+}
+
 /**
- * Procedural anti-aliased asphalt, rumble-curb, racing-groove & start-line shader.
- * uv.x in [-1.18, +1.18] where |uv.x| <= 1.0 is asphalt and > 1.0 is rumble curb.
+ * Procedural anti-aliased asphalt, gravel, snow-ice & mixed-rally road shader with curbs & start grid.
+ * uv.x in [-1.18, +1.18] where |uv.x| <= 1.0 is drivable road and > 1.0 is rumble curb.
  * uv.y is track arc length s in meters.
  */
-export function createRoadShaderMaterial(theme: TrackThemePalette, trackLength: number): THREE.ShaderMaterial {
+export function createRoadShaderMaterial(
+  theme: TrackThemePalette,
+  trackLength: number,
+  surfaceCfg?: RoadSurfaceShaderConfig,
+): THREE.ShaderMaterial {
   const sunDir = new THREE.Vector3(
     theme.sunDirection.x,
     theme.sunDirection.y,
     theme.sunDirection.z,
   ).normalize();
+
+  const cfg: RoadSurfaceShaderConfig = surfaceCfg ?? {
+    mode: 0,
+    zone0: [-1, -1, 0],
+    zone1: [-1, -1, 0],
+  };
 
   return new THREE.ShaderMaterial({
     uniforms: {
@@ -173,6 +189,9 @@ export function createRoadShaderMaterial(theme: TrackThemePalette, trackLength: 
       uWetness: { value: theme.wetness },
       uTrackLength: { value: trackLength },
       uIsNight: { value: theme.isNight ? 1.0 : 0.0 },
+      uSurfaceMode: { value: cfg.mode },
+      uZone0: { value: new THREE.Vector3(cfg.zone0[0], cfg.zone0[1], cfg.zone0[2]) },
+      uZone1: { value: new THREE.Vector3(cfg.zone1[0], cfg.zone1[1], cfg.zone1[2]) },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -200,6 +219,9 @@ export function createRoadShaderMaterial(theme: TrackThemePalette, trackLength: 
       uniform float uWetness;
       uniform float uTrackLength;
       uniform float uIsNight;
+      uniform float uSurfaceMode;
+      uniform vec3 uZone0;
+      uniform vec3 uZone1;
 
       varying vec2 vUv;
       varying vec3 vWorldPos;
@@ -209,6 +231,12 @@ export function createRoadShaderMaterial(theme: TrackThemePalette, trackLength: 
         p = fract(p * vec2(123.34, 456.21));
         p += dot(p, p + 45.32);
         return fract(p.x * p.y);
+      }
+
+      float zoneBlend(float frac, float a, float b) {
+        if (b <= a) return 0.0;
+        float edge = 0.008;
+        return smoothstep(a - edge, a + edge, frac) * (1.0 - smoothstep(b - edge, b + edge, frac));
       }
 
       void main() {
@@ -221,24 +249,53 @@ export function createRoadShaderMaterial(theme: TrackThemePalette, trackLength: 
         vec3 V = normalize(cameraPosition - vWorldPos);
         vec3 L = normalize(uSunDir);
 
-        // Subtle high-frequency asphalt grain for crisp sense of velocity
+        // Compute gravel / ice weights (smooth 15m transitions on Mixed Rally tracks!)
+        float sWrap = mod(s, uTrackLength);
+        float sFrac = sWrap / max(1.0, uTrackLength);
+        float gravelW = uSurfaceMode > 0.5 && uSurfaceMode < 1.5 ? 1.0 : 0.0;
+        float iceW = uSurfaceMode > 1.5 && uSurfaceMode < 2.5 ? 1.0 : 0.0;
+        if (uSurfaceMode > 2.5) {
+          float w0 = zoneBlend(sFrac, uZone0.x, uZone0.y);
+          float w1 = zoneBlend(sFrac, uZone1.x, uZone1.y);
+          if (uZone0.z > 0.5 && uZone0.z < 1.5) gravelW = max(gravelW, w0);
+          if (uZone0.z > 1.5) iceW = max(iceW, w0);
+          if (uZone1.z > 0.5 && uZone1.z < 1.5) gravelW = max(gravelW, w1);
+          if (uZone1.z > 1.5) iceW = max(iceW, w1);
+        }
+        float looseW = clamp(gravelW + iceW, 0.0, 1.0);
+
+        // High-frequency asphalt grain + coarse gravel pebble / snow grain
         vec2 grainCoord = floor(vec2(u * 36.0, s * 2.4));
         float grain = (hash21(grainCoord) - 0.5) * 0.065;
-        // Subtle dual rubberized racing grooves
-        float groove = exp(-pow((absU - 0.36) * 4.5, 2.0)) * 0.095;
-        vec3 roadCol = uAsphaltColor * (1.0 + grain - groove);
+        vec2 coarseCoord = floor(vec2(u * 18.0, s * 1.15));
+        float pebble = (hash21(coarseCoord) - 0.5) * 0.16;
 
-        // Anti-aliased solid edge stripes near |u| = 0.94
+        // Dual rubberized racing grooves (darker on asphalt, rutted packed tracks on gravel/snow!)
+        float groove = exp(-pow((absU - 0.36) * 4.5, 2.0));
+        vec3 asphaltCol = uAsphaltColor * (1.0 + grain - groove * 0.095);
+
+        // Warm ochre/terracotta rally gravel with packed darker tire ruts & dusty chalk shoulders
+        vec3 gravelBase = mix(vec3(0.68, 0.43, 0.25), vec3(0.50, 0.29, 0.16), groove * 0.65);
+        gravelBase = mix(gravelBase, vec3(0.80, 0.56, 0.34), smoothstep(0.75, 1.0, absU) * 0.45);
+        vec3 gravelCol = gravelBase * (1.0 + pebble + grain * 0.8);
+
+        // Frosty Arctic snow & packed blue glacier ice tracks
+        vec3 iceBase = mix(vec3(0.80, 0.90, 0.98), vec3(0.46, 0.72, 0.90), groove * 0.72);
+        iceBase = mix(iceBase, vec3(0.92, 0.96, 1.0), smoothstep(0.72, 1.0, absU) * 0.55);
+        vec3 iceCol = iceBase * (1.0 + grain * 1.1 + pebble * 0.35);
+
+        vec3 roadCol = mix(asphaltCol, gravelCol, gravelW);
+        roadCol = mix(roadCol, iceCol, iceW);
+
+        // Anti-aliased solid edge stripes & dashed center divider (faded out on pure gravel/ice sectors)
         float edgeStripe = smoothstep(0.91 - fwU, 0.91 + fwU, absU) * (1.0 - smoothstep(0.975 - fwU, 0.975 + fwU, absU));
-
-        // Anti-aliased dashed center divider
         float dashPhase = fract(s / 14.0);
         float fwS = max(fwidth(s / 14.0), 0.005);
         float dashMask = smoothstep(0.0, fwS, dashPhase) * (1.0 - smoothstep(0.45 - fwS, 0.45 + fwS, dashPhase));
         float centerLine = (1.0 - smoothstep(0.018 - fwU, 0.018 + fwU, absU)) * dashMask * 0.85;
+        float lineVisibility = 1.0 - looseW * 0.82;
 
-        // Painted checkered start/finish strip at s in [0, 6.0]
-        float sWrap = mod(s, uTrackLength);
+        // Painted checkered start/finish strip at s in [0, 5.5]
         float inStart = step(sWrap, 5.5) * step(absU, 0.98);
         if (inStart > 0.5) {
           float cx = floor((u + 1.0) * 8.0);
@@ -246,34 +303,34 @@ export function createRoadShaderMaterial(theme: TrackThemePalette, trackLength: 
           float chk = mod(cx + cy, 2.0);
           roadCol = mix(vec3(0.08, 0.09, 0.12), vec3(0.98, 0.99, 1.0), chk);
         } else {
-          roadCol = mix(roadCol, uLineColor, clamp(edgeStripe + centerLine, 0.0, 1.0));
+          roadCol = mix(roadCol, uLineColor, clamp((edgeStripe + centerLine) * lineVisibility, 0.0, 1.0));
         }
 
         // Rumble curbs on |u| > 1.0
         float curbMask = smoothstep(1.0 - fwU, 1.0 + fwU, absU);
         float curbStripe = step(0.5, fract(s / 5.5));
         vec3 curbCol = mix(uCurbA, uCurbB, curbStripe);
-        // Dark outer lip on curb edge
         float outerLip = smoothstep(1.13, 1.18, absU);
         curbCol *= (1.0 - outerLip * 0.25);
 
         vec3 baseCol = mix(roadCol, curbCol, curbMask);
 
-        // Lighting + sun-angle / wet-road specular sheen
+        // Lighting + surface-aware specular sheen (matte dusty gravel vs glassy glacier ice!)
         float ndotl = max(dot(N, L), 0.0);
         vec3 light = mix(vec3(0.44, 0.52, 0.72), uSunColor * 1.12, smoothstep(0.0, 0.75, ndotl));
-        light = mix(light, light * 0.72, uIsNight);
+        light = mix(light, light * 0.72, uIsNight * (1.0 - iceW * 0.35));
 
         vec3 H = normalize(L + V);
-        float shininess = mix(24.0, 72.0, uWetness);
-        float spec = pow(max(dot(N, H), 0.0), shininess) * mix(0.22, 0.95, uWetness) * (1.0 - curbMask * 0.5);
+        float effWetness = clamp(mix(uWetness, 0.04, gravelW) + iceW * 0.55, 0.0, 1.0);
+        float shininess = mix(24.0, 76.0, effWetness);
+        float spec = pow(max(dot(N, H), 0.0), shininess) * mix(0.20, 0.95, effWetness) * (1.0 - curbMask * 0.5);
 
-        // Grazing sky reflection on wet night asphalt
+        // Grazing sky reflection on wet night asphalt & glacier ice
         float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.2);
-        vec3 wetReflect = uSkyColor * fresnel * uWetness * 0.58 * (1.0 - curbMask * 0.6);
+        vec3 wetReflect = uSkyColor * fresnel * effWetness * 0.55 * (1.0 - curbMask * 0.6);
 
         // Subtle glowing lane strip boost on Neo-Tokyo night circuit
-        vec3 nightGlow = uLineColor * (edgeStripe * 0.45 + centerLine * 0.28) * uIsNight;
+        vec3 nightGlow = uLineColor * (edgeStripe * 0.45 + centerLine * 0.28) * uIsNight * lineVisibility;
 
         vec3 col = baseCol * light + uSunColor * spec + wetReflect + nightGlow;
 

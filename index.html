@@ -90,6 +90,32 @@
           <button value="minimize" class="btn">HIDE LOBBY</button>
         </form>
       </dialog>
+
+      <dialog id="track-picker-dialog" class="arcade-dialog picker-dialog" aria-labelledby="track-picker-title" closedby="any">
+        <div class="picker-header">
+          <div>
+            <h1 id="track-picker-title">SELECT CIRCUIT</h1>
+            <p class="dialog-sub">8 REGIONAL CUPS · 48 CIRCUITS · ASPHALT · GRAVEL · SNOW &amp; ICE · MIXED RALLY</p>
+          </div>
+          <form method="dialog">
+            <button value="close" class="btn btn-primary" autofocus>DONE</button>
+          </form>
+        </div>
+        <div id="track-picker-body" class="picker-body"></div>
+      </dialog>
+
+      <dialog id="car-picker-dialog" class="arcade-dialog picker-dialog" aria-labelledby="car-picker-title" closedby="any">
+        <div class="picker-header">
+          <div>
+            <h1 id="car-picker-title">GARAGE · SELECT MACHINE</h1>
+            <p class="dialog-sub">100CC – 300CC SPEED TIERS · 20 FLAGSHIP CHASSIS · 75 TEAM SPECS</p>
+          </div>
+          <form method="dialog">
+            <button value="close" class="btn btn-primary" autofocus>DONE</button>
+          </form>
+        </div>
+        <div id="car-picker-body" class="picker-body"></div>
+      </dialog>
     </div>
 
     <script type="module" src="/src/main.ts"></script>

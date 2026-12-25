@@ -1,4 +1,5 @@
 import { TrackSpline } from './spline';
+import { computeOffroadAffinity, getActiveSurfaceAtS } from './surface';
 import type { AiPersonality, CarState, Difficulty, DriverInput } from './types';
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -226,10 +227,18 @@ export function computeAiInput(
   // Counter-steer damping term on slipAngle lets AI organically catch minor rear-quarter bumps!
   const desiredYawVel = curvatureFF + psiErr * 2.25 - car.slipAngle * 0.72;
 
-  // Match the real front-tire grip-limited yaw authority (including aero downforce)
+  // Match the real front-tire grip-limited yaw authority (including aero downforce & road surface)
+  const surfNow = getActiveSurfaceAtS(spline.def, car.s, spline.totalLength);
+  const surfAhead = getActiveSurfaceAtS(spline.def, car.s + lookaheadDist, spline.totalLength);
+  const offAff = computeOffroadAffinity(car.spec.offroadGrip);
+  const surfGripNow =
+    surfNow === 'gravel' ? 0.60 + offAff * 0.38 : surfNow === 'ice' ? 0.52 + offAff * 0.36 : 1.0;
+  const surfGripAhead =
+    surfAhead === 'gravel' ? 0.60 + offAff * 0.38 : surfAhead === 'ice' ? 0.52 + offAff * 0.36 : 1.0;
+  const surfGripEff = Math.min(surfGripNow, surfGripAhead);
   const vNorm = speedSafe / 80.0;
   const aeroLoad = car.spec.downforce * vNorm * vNorm * 0.54;
-  const estFrontLatCap = 56.0 * car.spec.grip * (1.0 + aeroLoad) * (0.56 + car.frontLoadBias * 0.92);
+  const estFrontLatCap = 56.0 * car.spec.grip * surfGripNow * (1.0 + aeroLoad) * (0.56 + car.frontLoadBias * 0.92);
   const maxYawAvail = Math.max(0.45, Math.min(2.2, (estFrontLatCap / Math.max(17.0, speedSafe)) * 1.12));
   const rawSteer = (desiredYawVel + (desiredYawVel - car.yawVel) * 0.24) / maxYawAvail;
 
@@ -249,8 +258,8 @@ export function computeAiInput(
     }
   }
 
-  // Scale cornering speed limit by each chassis' real grip & aero downforce envelope
-  const gripSpeedBonus = Math.sqrt(car.spec.grip * (1.0 + car.spec.downforce * 0.22));
+  // Scale cornering speed limit by each chassis' real grip, aero downforce & active surface envelope
+  const gripSpeedBonus = Math.sqrt(car.spec.grip * surfGripEff * (1.0 + car.spec.downforce * 0.22));
   const cornerCap =
     Math.min(targetNear.speed, targetAhead.speed) * gripSpeedBonus * car.aiBrakingMargin * prof.brakeAggression;
   const desiredSpeed = Math.min(

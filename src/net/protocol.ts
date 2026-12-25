@@ -115,6 +115,15 @@ export type P2PControlMessage =
       bestLapMs: number | null;
     }
   | {
+      type: 'bump';
+      fromSlot: number;
+      targetSlot: number;
+      dVa: number;
+      dVr: number;
+      dYaw: number;
+      hitMag: number;
+    }
+  | {
       type: 'return_lobby';
     };
 

@@ -1,5 +1,5 @@
-import { MILESTONE_1_CARS } from '../src/content/cars';
-import { MILESTONE_1_TRACKS } from '../src/content/tracks';
+import { ALL_CARS, MILESTONE_1_CARS } from '../src/content/cars';
+import { ALL_TRACKS, MILESTONE_1_TRACKS } from '../src/content/tracks';
 import { RaceSimulation } from '../src/sim/raceState';
 import { TrackSpline } from '../src/sim/spline';
 import { FIXED_DT, type GhostReplayData } from '../src/sim/types';
@@ -279,7 +279,76 @@ async function run(): Promise<void> {
     assert(gotBoost, `${carSpec.id} failed to earn drift exit boost`);
   }
 
-  // 3b. Cross-chassis differentiation contract: Vectra high-speed aero downforce > Banzai street aero
+  // 3b. Cross-chassis differentiation & Mixed/Offroad Surface contract:
+  //     (a) Wider 100cc-300cc speed tier spread (Class A Vectra >> Class D Kaze on Asphalt)
+  //     (b) Vectra high-speed aero downforce >> Banzai street aero on Asphalt
+  //     (c) On Gravel (Outback), Rallye Delta 4X beats Vectra F-94 in speed & cornering grip!
+  //     (d) On Mixed Rally (Matterhorn Pass), car.activeSurface transitions cleanly across asphalt/ice/gravel!
+  {
+    const vectraSpec = ALL_CARS.find((c) => c.id === 'vectra-f94')!;
+    const kazeSpec = ALL_CARS.find((c) => c.id === 'kaze-kei')!;
+    const rallySpec = ALL_CARS.find((c) => c.id === 'rallye-delta')!;
+    const gravelTrack = ALL_TRACKS.find((t) => t.id === 'uluru-sunset-run')!;
+    const mixedTrack = ALL_TRACKS.find((t) => t.id === 'matterhorn-pass')!;
+
+    assert(
+      vectraSpec.topSpeed > kazeSpec.topSpeed * 1.45,
+      `Expected wide 300cc vs 100cc spread (>45%), got ${vectraSpec.topSpeed} vs ${kazeSpec.topSpeed}`,
+    );
+
+    const runTopSpeedOnTrack = (track: (typeof ALL_TRACKS)[number], spec: (typeof ALL_CARS)[number]) => {
+      const sim = new RaceSimulation({
+        track,
+        playerSpec: spec,
+        allSpecs: [spec],
+        aiCount: 0,
+        difficulty: 'pro',
+        laps: 3,
+        manualTransmission: false,
+        rngSeed: 7,
+      });
+      sim.phase = 'racing';
+      sim.countdownSec = 0;
+      for (let i = 0; i < Math.ceil(6.0 / FIXED_DT); i++) {
+        sim.step(FIXED_DT, { throttle: 1, brake: 0, steer: 0, drift: false });
+      }
+      return sim.playerCar.vLong;
+    };
+
+    const rallyGravelV = runTopSpeedOnTrack(gravelTrack, rallySpec);
+    const vectraGravelV = runTopSpeedOnTrack(gravelTrack, vectraSpec);
+    assert(
+      rallyGravelV > vectraGravelV + 2.5,
+      `Expected Rallye Delta 4X (${rallyGravelV.toFixed(1)}m/s) to beat Vectra F-94 (${vectraGravelV.toFixed(1)}m/s) on Gravel!`,
+    );
+
+    // Check Mixed Rally transitions across asphalt, ice & gravel
+    const mSim = new RaceSimulation({
+      track: mixedTrack,
+      playerSpec: rallySpec,
+      allSpecs: [rallySpec],
+      aiCount: 0,
+      difficulty: 'pro',
+      laps: 2,
+      manualTransmission: false,
+      rngSeed: 11,
+    });
+    const seenSurfaces = new Set<string>();
+    for (let i = 0; i < Math.ceil(45 / FIXED_DT); i++) {
+      mSim.step(FIXED_DT, { throttle: 0, brake: 0, steer: 0, drift: false }, { autopilotPlayer: true });
+      seenSurfaces.add(mSim.playerCar.activeSurface);
+      if (seenSurfaces.size === 3) break;
+    }
+    assert(
+      seenSurfaces.has('asphalt') && seenSurfaces.has('ice') && seenSurfaces.has('gravel'),
+      `Mixed track Matterhorn Pass missing surfaces: ${[...seenSurfaces].join(',')}`,
+    );
+    console.log(
+      `[SURF]  Gravel rally speed: Rallye Delta 4X=${(rallyGravelV * 3.6).toFixed(0)}km/h > Vectra F-94=${(vectraGravelV * 3.6).toFixed(0)}km/h | ` +
+        `300cc vs 100cc=${(vectraSpec.topSpeed * 3.6).toFixed(0)}/${(kazeSpec.topSpeed * 3.6).toFixed(0)}km/h | Mixed surfaces=${[...seenSurfaces].join('+')}`,
+    );
+  }
+
   const measureHighSpeedLatG = (specIdx: number): number => {
     const sim = new RaceSimulation({
       track: MILESTONE_1_TRACKS[0],

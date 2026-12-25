@@ -4,7 +4,7 @@ import { TrackSpline } from './spline';
 import { SIM_VERSION, type CarSpec, type GhostReplayData, type LapRecord, type TrackDefinition } from './types';
 import { crc32, decodeGhostCode, GHOST_SAMPLE_HZ, synthesizeParGhost } from '../storage/ghostCodec';
 
-export const ALLOWED_SIM_VERSIONS = new Set<string>(['0.3.0', SIM_VERSION]);
+export const ALLOWED_SIM_VERSIONS = new Set<string>(['0.3.0', '0.4.0', SIM_VERSION]);
 
 export interface GhostVerificationResult {
   ok: boolean;

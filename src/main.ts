@@ -33,6 +33,7 @@ import {
   type LapRecord,
   type ParMedal,
   type SaveProgressData,
+  type TrackSurfaceKind,
 } from './sim/types';
 import { AtprotoAuthManager } from './storage/atprotoAuth';
 import {
@@ -72,10 +73,12 @@ import { formatLapTime, RaceHud, type ReplayInspectHudState } from './ui/hud';
 import {
   installCopyCommandHandlers,
   renderAuthDialog,
+  renderCarPickerDialog,
   renderGhostLeaderboardDialog,
   renderMainMenu,
   renderP2PLobbyDialog,
   renderSettingsForm,
+  renderTrackPickerDialog,
   type LeaderboardScope,
 } from './ui/menus';
 
@@ -152,6 +155,10 @@ class BlueSkyCircuitApp {
   private authBody = document.getElementById('auth-body')!;
   private p2pDialog = document.getElementById('p2p-dialog') as HTMLDialogElement;
   private p2pBody = document.getElementById('p2p-body')!;
+  private trackPickerDialog = document.getElementById('track-picker-dialog') as HTMLDialogElement;
+  private trackPickerBody = document.getElementById('track-picker-body')!;
+  private carPickerDialog = document.getElementById('car-picker-dialog') as HTMLDialogElement;
+  private carPickerBody = document.getElementById('car-picker-body')!;
 
   private renderer: ArcadeRenderer;
   private sound = new ArcadeSoundEngine();
@@ -178,6 +185,7 @@ class BlueSkyCircuitApp {
   private gameMode: GameMode = 'quick-race';
   private paused = false;
   private selectedCupId = TRACK_CUPS[0].id;
+  private trackSurfaceFilter: TrackSurfaceKind | 'ALL' = 'ALL';
   private selectedTrackId = ALL_TRACKS[0].id;
   private selectedCarId = PROGRESS_CARS.find((c) => c.id === 'vectra-f94')?.id ?? PROGRESS_CARS[0].id;
   private carClassFilter: CarClass | 'ALL' = 'ALL';
@@ -247,6 +255,23 @@ class BlueSkyCircuitApp {
 
   constructor() {
     installCopyCommandHandlers();
+    // Progressive light-dismiss fallback for browsers lacking native <dialog closedby="any"> (Safari)
+    if (typeof HTMLDialogElement !== 'undefined' && !('closedBy' in HTMLDialogElement.prototype)) {
+      const outside = (e: PointerEvent, dlg: HTMLDialogElement) => {
+        const r = dlg.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      document.querySelectorAll<HTMLDialogElement>('dialog[closedby="any"]').forEach((dlg) => {
+        let downOut = false;
+        dlg.addEventListener('pointerdown', (e) => {
+          downOut = outside(e, dlg);
+        });
+        dlg.addEventListener('pointerup', (e) => {
+          if (downOut && outside(e, dlg) && dlg.open) dlg.close();
+          downOut = false;
+        });
+      });
+    }
     // Only honor test endpoint injection on local loopback (never allow production hijacking)
     const allowInjected =
       typeof window !== 'undefined' &&
@@ -286,6 +311,9 @@ class BlueSkyCircuitApp {
         onTelemetry: (packet) => {
           this.p2pTelemetryRxCount++;
           this.remoteInterpolator.pushPacket(packet, performance.now());
+        },
+        onBump: (evt) => {
+          this.sim?.applyRemoteBump(evt.fromSlot, evt.dVa, evt.dVr, evt.dYaw, evt.hitMag);
         },
         onFinishReport: (slot, finishTimeMs, bestLapMs) => {
           this.sim?.applyRemoteFinish(slot, finishTimeMs, bestLapMs);
@@ -696,45 +724,8 @@ class BlueSkyCircuitApp {
           this.leaderboardTrackFilter = this.dailyChallenge.track.id;
           void this.launchRaceForCurrentSelection({ dailyAnchor: this.dailyChallenge.anchor });
         },
-        onSelectCup: (cupId) => {
-          this.selectedCupId = cupId;
-          const cTracks = getTracksForCup(cupId);
-          const pick =
-            this.gameMode === 'championship'
-              ? (cTracks.find((t) => this.saveData.unlockedTrackIds.includes(t.id)) ?? cTracks[0])
-              : cTracks[0];
-          if (pick) {
-            this.selectedTrackId = pick.id;
-            this.leaderboardTrackFilter = pick.id;
-            if (this.p2p.getRole() === 'host') {
-              this.p2p.updateLobbyConfig({ trackId: pick.id });
-            }
-          }
-          this.refreshMenu();
-        },
-        onSelectTrack: (trackId) => {
-          this.selectedTrackId = trackId;
-          const tr = ALL_TRACKS.find((t) => t.id === trackId);
-          if (tr) this.selectedCupId = tr.cupId;
-          this.leaderboardTrackFilter = trackId;
-          if (this.p2p.getRole() === 'host') {
-            this.p2p.updateLobbyConfig({ trackId });
-          }
-          this.refreshMenu();
-        },
-        onSelectCar: (carId) => {
-          this.selectedCarId = carId;
-          if (this.p2p.isActive()) this.p2p.updateLocalCar(carId);
-          this.refreshMenu();
-        },
-        onSelectCarClassFilter: (filter) => {
-          this.carClassFilter = filter;
-          this.refreshMenu();
-        },
-        onToggleAllVariants: (showAll) => {
-          this.showAllVariants = showAll;
-          this.refreshMenu();
-        },
+        onOpenTrackPicker: () => this.openTrackPickerDialog(),
+        onOpenCarPicker: () => this.openCarPickerDialog(),
         onSelectSplitCar: (slot, carId) => {
           this.splitCarIds[slot] = carId;
           if (slot === 0) this.selectedCarId = carId;
@@ -775,6 +766,95 @@ class BlueSkyCircuitApp {
         onUpdateSettings: (patch) => this.updateSettings(patch),
       },
     );
+  }
+
+  private openTrackPickerDialog(): void {
+    const render = () => {
+      renderTrackPickerDialog(
+        this.trackPickerBody,
+        {
+          activeMode: this.gameMode,
+          cups: TRACK_CUPS,
+          selectedCupId: this.selectedCupId,
+          surfaceFilter: this.trackSurfaceFilter,
+          tracks: ALL_TRACKS,
+          selectedTrackId: this.selectedTrackId,
+          saveData: this.saveData,
+          bestRecords: this.bestRecords,
+        },
+        {
+          onSelectCup: (cupId) => {
+            this.trackSurfaceFilter = 'ALL';
+            this.selectedCupId = cupId;
+            const cTracks = getTracksForCup(cupId);
+            const pick =
+              this.gameMode === 'championship'
+                ? (cTracks.find((t) => this.saveData.unlockedTrackIds.includes(t.id)) ?? cTracks[0])
+                : cTracks[0];
+            if (pick) {
+              this.selectedTrackId = pick.id;
+              this.leaderboardTrackFilter = pick.id;
+              if (this.p2p.getRole() === 'host') this.p2p.updateLobbyConfig({ trackId: pick.id });
+            }
+            render();
+            this.refreshMenu();
+          },
+          onSelectSurfaceFilter: (filter) => {
+            this.trackSurfaceFilter = filter;
+            render();
+          },
+          onSelectTrack: (trackId) => {
+            this.selectedTrackId = trackId;
+            const tr = ALL_TRACKS.find((t) => t.id === trackId);
+            if (tr) this.selectedCupId = tr.cupId;
+            this.leaderboardTrackFilter = trackId;
+            if (this.p2p.getRole() === 'host') this.p2p.updateLobbyConfig({ trackId });
+            if (this.trackPickerDialog.open) this.trackPickerDialog.close();
+            this.refreshMenu();
+          },
+        },
+      );
+    };
+    render();
+    if (!this.trackPickerDialog.open) this.trackPickerDialog.showModal();
+  }
+
+  private openCarPickerDialog(): void {
+    const render = () => {
+      const activeTrack = ALL_TRACKS.find((t) => t.id === this.selectedTrackId) ?? ALL_TRACKS[0];
+      renderCarPickerDialog(
+        this.carPickerBody,
+        {
+          activeMode: this.gameMode,
+          allCars: ALL_CARS,
+          progressCars: PROGRESS_CARS,
+          carClassFilter: this.carClassFilter,
+          showAllVariants: this.showAllVariants,
+          selectedCarId: this.selectedCarId,
+          activeTrack,
+          speedUnit: this.settings.speedUnit,
+          saveData: this.saveData,
+        },
+        {
+          onSelectCarClassFilter: (filter) => {
+            this.carClassFilter = filter;
+            render();
+          },
+          onToggleAllVariants: (showAll) => {
+            this.showAllVariants = showAll;
+            render();
+          },
+          onSelectCar: (carId) => {
+            this.selectedCarId = carId;
+            if (this.p2p.isActive()) this.p2p.updateLocalCar(carId);
+            if (this.carPickerDialog.open) this.carPickerDialog.close();
+            this.refreshMenu();
+          },
+        },
+      );
+    };
+    render();
+    if (!this.carPickerDialog.open) this.carPickerDialog.showModal();
   }
 
   private openAuthDialog(): void {
@@ -1922,6 +2002,7 @@ class BlueSkyCircuitApp {
           : this.settings.manualTransmission,
         remoteInterpolator: isOnlineP2P ? this.remoteInterpolator : null,
         nowMs,
+        onRemoteBump: isOnlineP2P ? (evt) => this.p2p.sendBumpImpulse(evt) : undefined,
         onFixedStep:
           recorder || proofRecorder
             ? (fdt) => {

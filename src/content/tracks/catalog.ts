@@ -1,4 +1,4 @@
-import type { TrackControlPoint, TrackDefinition, TrackThemeId } from '../../sim/types';
+import type { TrackControlPoint, TrackDefinition, TrackSurfaceKind, TrackSurfaceZone, TrackThemeId } from '../../sim/types';
 import { TRACK_CUPS } from './themes';
 
 /**
@@ -244,6 +244,8 @@ interface TrackBlueprint {
   name: string;
   cupId: string;
   theme: TrackThemeId;
+  surface?: TrackSurfaceKind;
+  surfaceZones?: TrackSurfaceZone[];
   location: string;
   tagline: string;
   archetype: LayoutArchetypeId;
@@ -364,14 +366,19 @@ const TRACK_BLUEPRINTS: TrackBlueprint[] = [
     seed: 106,
   },
 
-  // ==================== 2. ALPINE SUMMIT CUP (6 tracks) ====================
+  // ==================== 2. ALPINE SUMMIT CUP (6 tracks · MIXED RALLY) ====================
   {
     id: 'matterhorn-pass',
     name: 'MATTERHORN PASS',
     cupId: 'alpine-cup',
     theme: 'alpine',
+    surface: 'mixed',
+    surfaceZones: [
+      { startFrac: 0.22, endFrac: 0.50, surface: 'ice' },
+      { startFrac: 0.68, endFrac: 0.86, surface: 'gravel' },
+    ],
     location: 'SWISS ALPS',
-    tagline: '45m mountain elevation climbs, banked hairpins & viaduct run',
+    tagline: '45m mountain climbs mixing tarmac switchbacks, icy passes & gravel sectors',
     archetype: 'alpine-switchback',
     wallOffset: 5.2,
     parGoldSec: 31.5,
@@ -382,8 +389,10 @@ const TRACK_BLUEPRINTS: TrackBlueprint[] = [
     name: 'DOLOMITE ESSES',
     cupId: 'alpine-cup',
     theme: 'alpine',
+    surface: 'mixed',
+    surfaceZones: [{ startFrac: 0.24, endFrac: 0.58, surface: 'gravel' }],
     location: 'NORTHERN ITALY',
-    tagline: 'Rhythmic pine-forest S-bends climbing across sunlit alpine ledges',
+    tagline: 'Pine-forest S-bends switching from smooth tarmac into high-speed mountain gravel',
     archetype: 'flowing-esses',
     elevScale: 1.6,
     scaleX: 1.04,
@@ -396,8 +405,10 @@ const TRACK_BLUEPRINTS: TrackBlueprint[] = [
     name: 'GLACIER VIADUCT',
     cupId: 'alpine-cup',
     theme: 'alpine',
+    surface: 'mixed',
+    surfaceZones: [{ startFrac: 0.28, endFrac: 0.66, surface: 'ice' }],
     location: 'TYROL VALLEY',
-    tagline: 'High-altitude stone viaduct loop suspended above evergreen gorges',
+    tagline: 'High-altitude viaduct crossing sun-baked tarmac onto a frost-slick glacier ledge',
     archetype: 'viaduct-loop',
     mirrorX: true,
     elevScale: 1.35,
@@ -410,8 +421,13 @@ const TRACK_BLUEPRINTS: TrackBlueprint[] = [
     name: 'EDELWEISS CREST',
     cupId: 'alpine-cup',
     theme: 'alpine',
+    surface: 'mixed',
+    surfaceZones: [
+      { startFrac: 0.18, endFrac: 0.44, surface: 'gravel' },
+      { startFrac: 0.62, endFrac: 0.84, surface: 'ice' },
+    ],
     location: 'BAVARIAN RIDGE',
-    tagline: 'Rollercoaster mountain crests that unload suspension at 260 km/h',
+    tagline: 'Rollercoaster alpine rallycross crests over tarmac, packed dirt & snow',
     archetype: 'crest-rollercoaster',
     elevScale: 1.3,
     wallOffset: 5.2,
@@ -423,8 +439,10 @@ const TRACK_BLUEPRINTS: TrackBlueprint[] = [
     name: 'ST. GOTTHARD TWIN',
     cupId: 'alpine-cup',
     theme: 'alpine',
+    surface: 'mixed',
+    surfaceZones: [{ startFrac: 0.30, endFrac: 0.64, surface: 'ice' }],
     location: 'CENTRAL SWITZERLAND',
-    tagline: 'Heavy-braking twin alpine hairpins rewarding crisp trail-braking',
+    tagline: 'Heavy-braking alpine hairpins plunging across an icy summit pass',
     archetype: 'twin-hairpin-gp',
     mirrorX: true,
     elevScale: 1.8,
@@ -437,8 +455,13 @@ const TRACK_BLUEPRINTS: TrackBlueprint[] = [
     name: 'MONT BLANC CIRCUIT',
     cupId: 'alpine-cup',
     theme: 'alpine',
+    surface: 'mixed',
+    surfaceZones: [
+      { startFrac: 0.20, endFrac: 0.45, surface: 'gravel' },
+      { startFrac: 0.58, endFrac: 0.82, surface: 'ice' },
+    ],
     location: 'CHAMONIX MASSIF',
-    tagline: 'Grand alpine showcase linking sweeping mountain ridges & pine switchbacks',
+    tagline: 'Grand alpine mixed-surface showcase linking tarmac, gravel & summit snow',
     archetype: 'endurance-circuit',
     mirrorX: true,
     elevScale: 1.75,
@@ -561,8 +584,10 @@ const TRACK_BLUEPRINTS: TrackBlueprint[] = [
     name: 'TUSCANY CYPRESS GP',
     cupId: 'europe-cup',
     theme: 'europe',
+    surface: 'mixed',
+    surfaceZones: [{ startFrac: 0.24, endFrac: 0.54, surface: 'gravel' }],
     location: 'VAL D\'ORCIA',
-    tagline: 'Flowing sunset hillside esses framed by stone villas & cypress avenues',
+    tagline: 'Strade Bianche hillside esses blending smooth Italian tarmac with dusty gravel',
     archetype: 'flowing-esses',
     mirrorX: true,
     elevScale: 1.25,
@@ -636,8 +661,10 @@ const TRACK_BLUEPRINTS: TrackBlueprint[] = [
     name: 'RED ROCK CANYON',
     cupId: 'americana-cup',
     theme: 'americana',
+    surface: 'mixed',
+    surfaceZones: [{ startFrac: 0.25, endFrac: 0.58, surface: 'gravel' }],
     location: 'ARIZONA MESAS',
-    tagline: 'Carving sandstone ridge curves with dramatic red-rock climbs & drops',
+    tagline: 'Sandstone canyon tarmac cutting into a high-speed red-dirt rally sector',
     archetype: 'canyon-ridge',
     elevScale: 1.15,
     wallOffset: 5.5,
@@ -693,8 +720,9 @@ const TRACK_BLUEPRINTS: TrackBlueprint[] = [
     name: 'MOJAVE GRAND SWEEP',
     cupId: 'americana-cup',
     theme: 'americana',
+    surface: 'gravel',
     location: 'SOUTHWEST DESERT',
-    tagline: 'Ultra-wide flat-out desert canyon sweepers built for fearless apex drifts',
+    tagline: 'Ultra-wide flat-out desert gravel sweepers built for Rally & Raid 4x4 drifts',
     archetype: 'desert-grand-sweep',
     wallOffset: 6.0,
     parGoldSec: 33.5,
@@ -978,6 +1006,9 @@ const CUP_NAME_MAP = new Map(TRACK_CUPS.map((c) => [c.id, c.name]));
 
 export const ALL_TRACKS: TrackDefinition[] = TRACK_BLUEPRINTS.map((bp) => {
   const goldMs = Math.round(bp.parGoldSec * 1000);
+  const surface: TrackSurfaceKind =
+    bp.surface ??
+    (bp.theme === 'outback' ? 'gravel' : bp.theme === 'frost' ? 'ice' : 'asphalt');
   return {
     id: bp.id,
     name: bp.name,
@@ -986,6 +1017,8 @@ export const ALL_TRACKS: TrackDefinition[] = TRACK_BLUEPRINTS.map((bp) => {
     location: bp.location,
     tagline: bp.tagline,
     theme: bp.theme,
+    surface,
+    ...(bp.surfaceZones ? { surfaceZones: bp.surfaceZones } : {}),
     laps: bp.laps ?? 3,
     defaultWidth: 20 + (bp.widthBonus ?? 0),
     vergeWidth: bp.theme === 'neotokyo' ? 2.2 : 4.6,

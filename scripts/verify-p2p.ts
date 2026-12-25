@@ -350,6 +350,57 @@ async function runProtocolAndInterpolatorChecks(): Promise<void> {
   assert(cheatCar.yOffset <= 1.65 + 1e-4, `Fly hack not clamped: ${cheatCar.yOffset}`);
   assert(cheatCar.p2pSuspect === true, 'Teleporting cheater was NOT flagged p2pSuspect=true');
   console.log('[PASS] P2P anti-cheat sanitizer blocked forged lap/progress/speed/fly/OOB & flagged teleporting peer p2pSuspect=true');
+
+  // 5. Solid P2P Full-Contact Collision + Proximity-Validated WebRTC Bump Sync (zero phasing!)
+  {
+    const bumpSim = new RaceSimulation({
+      track,
+      playerSpec: ALL_CARS[0],
+      allSpecs: ALL_CARS,
+      aiCount: 0,
+      difficulty: 'pro',
+      laps: 3,
+      manualTransmission: false,
+      rngSeed: 88,
+      onlinePeers: [
+        { slot: 0, handle: 'host', spec: ALL_CARS[0], isLocal: true },
+        { slot: 1, handle: 'rival', spec: ALL_CARS[1], isLocal: false },
+      ],
+    });
+    bumpSim.phase = 'racing';
+    bumpSim.countdownSec = 0;
+    const localCar = bumpSim.playerCar;
+    const rivalCar = bumpSim.cars.find((c) => c.isRemoteHuman)!;
+
+    // Place local car directly overlapping rival's left side at 220 km/h
+    localCar.s = 60;
+    localCar.d = 0.0;
+    localCar.vLong = 62;
+    localCar.vLat = 6.0; // sliding rightward into rival!
+    localCar.speed = 62.3;
+    rivalCar.s = 60.5;
+    rivalCar.d = 1.2; // overlapping width (2.1m)
+    rivalCar.vLong = 62;
+    rivalCar.vLat = 0;
+    rivalCar.speed = 62;
+
+    const emitted: Array<{ targetSlot: number; dVa: number; dVr: number; dYaw: number; hitMag: number }> = [];
+    bumpSim.step(1 / 120, { throttle: 1, brake: 0, steer: 0, drift: false }, {
+      onRemoteBump: (evt) => emitted.push(evt),
+    });
+    assert(localCar.d < -0.45, `Local car failed solid separation from remote car (d=${localCar.d.toFixed(2)})`);
+    assert(emitted.length === 1 && emitted[0].targetSlot === 1 && emitted[0].dVr > 0.3, `Expected RemoteBumpEvent to slot 1, got ${JSON.stringify(emitted)}`);
+
+    // Receiver applies nearby bump -> MUST take impulse; spoofed far-away bump (200m away) MUST be ignored!
+    const recvBeforeVLat = localCar.vLat;
+    const appliedNear = bumpSim.applyRemoteBump(1, 0, -4.5, 0.8, 0.7);
+    assert(appliedNear && Math.abs(localCar.vLat - recvBeforeVLat) > 2.5, 'Nearby remote bump impulse was not applied');
+
+    rivalCar.s = 260; // 200m away!
+    const appliedFar = bumpSim.applyRemoteBump(1, 0, -10.0, 2.0, 0.9);
+    assert(!appliedFar, 'Spoofed far-away remote bump (200m) was NOT rejected by proximity guard!');
+    console.log('[PASS] Solid P2P Full-Contact separation + proximity-validated WebRTC bump sync verified (no phasing; remote griefing blocked)');
+  }
 }
 
 async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
