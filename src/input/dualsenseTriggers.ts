@@ -15,11 +15,14 @@ export const DUALSENSE_BT_OUTPUT_PAYLOAD_SIZE = 77; // 78 bytes total incl. repo
 export const DUALSENSE_BT_OUTPUT_TAG = 0x10;
 export const DUALSENSE_BT_CRC_SEED = 0xa2;
 
-// valid_flag0 bits: ONLY touch Right (0x04) & Left (0x08) Adaptive Trigger motors
-// Leaving bits 0x01/0x02 clear guarantees zero interference with Web Gamepad API chassis rumble!
-export const DS5_FLAG0_RIGHT_TRIGGER = 0x04;
-export const DS5_FLAG0_LEFT_TRIGGER = 0x08;
+// Mainline Linux `hid-playstation.c` & SDL3 `SDL_hidapi_ps5.c` verified output report flags:
+export const DS5_FLAG0_COMPATIBLE_VIBRATION = 0x01; // Legacy DS4 rumble emulation (fw < 0x0221)
+export const DS5_FLAG0_HAPTICS_SELECT = 0x02;       // Required to drive VCA chassis motors via HID
+export const DS5_FLAG0_RIGHT_TRIGGER = 0x04;        // R2 adaptive trigger motor
+export const DS5_FLAG0_LEFT_TRIGGER = 0x08;         // L2 adaptive trigger motor
 export const DS5_FLAG0_TRIGGERS_ONLY = DS5_FLAG0_RIGHT_TRIGGER | DS5_FLAG0_LEFT_TRIGGER;
+// common[38] (`valid_flag2` / `ucEnableBits3`): Sony Firmware >= 2.21 / DualSense Edge Enhanced VCA Rumble!
+export const DS5_FLAG2_COMPATIBLE_VIBRATION2 = 0x04;
 
 // Official Sony libpad / Steamworks 1.55 / firmware v2+ Adaptive Trigger modes (11-byte blocks)
 export const TRIGGER_MODE_OFF = 0x05;
@@ -38,9 +41,17 @@ export interface DualSenseStatus {
   lastError: string | null;
 }
 
+export interface DualSenseRumbleState {
+  left: number;   // 0..255 deep low-frequency left grip VCA
+  right: number;  // 0..255 crisp high-frequency right grip VCA
+  useV2?: boolean;
+}
+
 export interface DualSenseTriggerPair {
   r2: Uint8Array; // 11 bytes (R2 accelerator)
   l2: Uint8Array; // 11 bytes (L2 brake)
+  r2EndForce: number; // 0..8 diagnostic peak resistance for telemetry/tests
+  l2EndForce: number; // 0..8 diagnostic peak resistance for telemetry/tests
   highPriority: boolean;
 }
 
@@ -97,6 +108,17 @@ function clampInt(v: number, min: number, max: number): number {
 
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+/**
+ * Perceptual gamma shaping for DualSense linear voice-coil actuators (VCAs):
+ * Keeps 0 strictly silent while lifting light surface textures above the VCA floor
+ * and preserving wide dynamic separation up to full-scale 255 collisions/landings.
+ */
+export function mapDualSenseVcaMotor(norm01: number): number {
+  const v = clamp01(norm01);
+  if (v <= 0.012) return 0;
+  return clampInt((0.08 + 0.92 * Math.pow(v, 0.82)) * 255, 1, 255);
 }
 
 // Precomputed IEEE-802.3 CRC32 table (polynomial 0xEDB88320 reflected) for DualSense Bluetooth 0x31 reports
@@ -169,8 +191,8 @@ export function encodeTriggerMultiFeedback(zoneStrengths: readonly number[]): Ui
 }
 
 /**
- * Progressive linear SlopeFeedback (0x21) — ideal for realistic gas & hydraulic brake pedals!
- * Ramps force smoothly from `startStrength` (1..8) at `startZone` (0..8) to `endStrength` (1..8) at `endZone` (start+1..9).
+ * Progressive linear SlopeFeedback (0x21) — smooth hydraulic gas & brake pedal feel with zero buzz!
+ * Ramps force linearly from `startStrength` (0..8) at `startZone` (0..8) to `endStrength` (0..8) at `endZone`.
  */
 export function encodeTriggerSlopeFeedback(
   startZone: number,
@@ -182,25 +204,23 @@ export function encodeTriggerSlopeFeedback(
   const ePos = clampInt(endZone, sPos + 1, 9);
   const sStr = clampInt(startStrength, 0, 8);
   const eStr = clampInt(endStrength, 0, 8);
-  if (sStr === 0 && eStr === 0) return encodeTriggerOff();
+  if (sStr <= 0 && eStr <= 0) return encodeTriggerOff();
 
-  const s1 = Math.max(1, sStr);
-  const s2 = Math.max(1, eStr);
   const zones = new Array<number>(10).fill(0);
   const span = ePos - sPos;
   for (let i = sPos; i < 10; i++) {
     if (i <= ePos) {
       const t = (i - sPos) / span;
-      zones[i] = clampInt(s1 + (s2 - s1) * t, 1, 8);
+      zones[i] = clampInt(sStr + (eStr - sStr) * t, 0, 8);
     } else {
-      zones[i] = s2;
+      zones[i] = eStr;
     }
   }
   return encodeTriggerMultiFeedback(zones);
 }
 
 /**
- * Official Weapon / Detent break mode (0x25) — crisp mechanical click-through notch (used for upshift kick).
+ * Official Weapon / Detent break mode (0x25) — kept for discrete mechanical effects when needed.
  */
 export function encodeTriggerWeapon(startZone: number, endZone: number, strength: number): Uint8Array {
   const sPos = clampInt(startZone, 2, 7);
@@ -219,7 +239,6 @@ export function encodeTriggerWeapon(startZone: number, endZone: number, strength
 
 /**
  * Official Vibration mode (0x26) — mechanical oscillation past `startZone` (0..9) at `frequencyHz` (1..255).
- * Ideal for ABS brake pulsation, gravel/dirt wheelspin chatter, and drift-boost turbo hum!
  */
 export function encodeTriggerVibration(
   startZone: number,
@@ -289,26 +308,56 @@ export function detectDualSenseTransport(device: Pick<WebHIDDeviceLike, 'collect
 
 /**
  * Build a hardware-exact WebHID output report for USB (0x02, 47B) or Bluetooth (0x31, 77B + CRC32).
- * Only sets `valid_flag0 = 0x0C` (Right + Left adaptive triggers) so Gamepad API chassis rumble stays intact.
+ *
+ * - When `rumble` is provided, populates BOTH the Adaptive Triggers (`0x0C`) AND Sony's Enhanced V2 VCA
+ *   chassis rumble (`valid_flag0 |= 0x02`, `valid_flag2[38] |= 0x04` on fw >= 2.21, or `valid_flag0 |= 0x01`
+ *   fallback on older firmware) with independent 0..255 right (high-freq) & left (low-freq) motors!
+ * - When `rumble` is omitted, ONLY sets `valid_flag0 = 0x0C` (triggers only).
  */
 export function buildDualSenseTriggerReport(
   transport: DualSenseTransport,
   r2Block: Uint8Array,
   l2Block: Uint8Array,
   btSeq: number,
+  rumble?: DualSenseRumbleState,
 ): { reportId: number; data: Uint8Array } {
-  if (transport === 'bluetooth') {
-    const data = new Uint8Array(DUALSENSE_BT_OUTPUT_PAYLOAD_SIZE);
+  const isBt = transport === 'bluetooth';
+  const data = new Uint8Array(
+    isBt ? DUALSENSE_BT_OUTPUT_PAYLOAD_SIZE : DUALSENSE_USB_OUTPUT_PAYLOAD_SIZE,
+  );
+  const off = isBt ? 2 : 0;
+
+  if (isBt) {
     data[0] = (btSeq & 0x0f) << 4;
     data[1] = DUALSENSE_BT_OUTPUT_TAG; // 0x10
+  }
 
-    // common block starts at offset 2
-    data[2] = DS5_FLAG0_TRIGGERS_ONLY; // valid_flag0 = 0x0C (R2 + L2 triggers only)
-    data[3] = 0x00;                    // valid_flag1 = 0x00 (don't alter LEDs/mute/audio)
-    data.set(r2Block.subarray(0, 11), 12); // common[10..20] -> data[12..22]
-    data.set(l2Block.subarray(0, 11), 23); // common[21..31] -> data[23..33]
+  let flag0 = DS5_FLAG0_TRIGGERS_ONLY;
+  let flag2 = 0x00;
 
-    // Append little-endian CRC32 seeded with [0xA2, 0x31] over data[0..72]
+  if (rumble) {
+    const useV2 = rumble.useV2 !== false;
+    const rightByte = clampInt(rumble.right, 0, 255);
+    const leftByte = clampInt(rumble.left, 0, 255);
+    flag0 |= DS5_FLAG0_HAPTICS_SELECT;
+    if (useV2) {
+      flag2 |= DS5_FLAG2_COMPATIBLE_VIBRATION2;
+      data[off + 2] = rightByte;
+      data[off + 3] = leftByte;
+    } else {
+      flag0 |= DS5_FLAG0_COMPATIBLE_VIBRATION;
+      data[off + 2] = rightByte >>> 1;
+      data[off + 3] = leftByte >>> 1;
+    }
+  }
+
+  data[off + 0] = flag0;                   // valid_flag0
+  data[off + 1] = 0x00;                    // valid_flag1 (leave LEDs/mute/audio untouched)
+  data.set(r2Block.subarray(0, 11), off + 10); // common[10..20] = R2 trigger
+  data.set(l2Block.subarray(0, 11), off + 21); // common[21..31] = L2 trigger
+  data[off + 38] = flag2;                  // valid_flag2 (`ucEnableBits3` in SDL3 / `valid_flag2` in Linux)
+
+  if (isBt) {
     const crc = computeDualSenseCrc32(
       [DUALSENSE_BT_CRC_SEED, DUALSENSE_BT_OUTPUT_REPORT_ID],
       data.subarray(0, DUALSENSE_BT_OUTPUT_PAYLOAD_SIZE - 4),
@@ -317,16 +366,9 @@ export function buildDualSenseTriggerReport(
     data[74] = (crc >>> 8) & 0xff;
     data[75] = (crc >>> 16) & 0xff;
     data[76] = (crc >>> 24) & 0xff;
-
     return { reportId: DUALSENSE_BT_OUTPUT_REPORT_ID, data };
   }
 
-  // USB: 47-byte payload sent with Report ID 0x02 (common starts at offset 0)
-  const data = new Uint8Array(DUALSENSE_USB_OUTPUT_PAYLOAD_SIZE);
-  data[0] = DS5_FLAG0_TRIGGERS_ONLY; // valid_flag0 = 0x0C (R2 + L2 triggers only)
-  data[1] = 0x00;                    // valid_flag1 = 0x00
-  data.set(r2Block.subarray(0, 11), 10); // common[10..20]
-  data.set(l2Block.subarray(0, 11), 21); // common[21..31]
   return { reportId: DUALSENSE_USB_OUTPUT_REPORT_ID, data };
 }
 
@@ -339,114 +381,90 @@ export interface DualSenseTriggerContext {
 }
 
 /**
- * Pure physics-to-adaptive-trigger mapper for motorsport-grade R2 (throttle) & L2 (brake) resistance.
+ * Pure physics-to-adaptive-trigger mapper designed around smooth hydraulic pedal weight & traction bite:
  *
- * - L2 (Brake): Progressive hydraulic pedal stiffness proportional to speed (firmer at high speed,
- *   softer threshold on Snow/Ice), switching to mechanical ABS pulsation (0x26) under hard braking.
- * - R2 (Throttle): Smooth progressive gas-pedal tension scaling with chassis weight & RPM,
- *   crisp shift-notch detent (0x25) on gear upshifts, tactile slip/gravel chatter (0x26) during
- *   wheelspin/drift/off-road, and a tight high-frequency turbo hum during drift-exit boost!
- * - Paused / Finished / Haptics Off: Instantly returns both triggers to feather-light Off (0x05).
+ * - **Zero trigger buzzing (`0x26`):** All tire scrub, gravel crunch, drift hum, and braking shudder
+ *   route to the whole-controller VCA body motors — NEVER rattling the trigger gears!
+ * - **Traction-Drop Pedal Feel (R2 Gas):** Smooth progressive `0x21` SlopeFeedback scales directly with
+ *   real tire grip. When tires break traction in a drift, spinout, gravel, or ice, R2 smoothly LOSES
+ *   resistance under your index finger — then firms right back up as the tires hook up!
+ * - **Hydraulic Brake Feel (L2 Brake):** Progressive `0x21` SlopeFeedback firms up with speed on high-grip
+ *   tarmac and softens on gravel, ice, or wheel lockup so you feel braking traction directly.
+ * - **Independent Strength Slider (`triggerResistanceIntensity`, 0..1, default 0.55):** Linearly scales
+ *   trigger resistance without affecting whole-controller rumble (`0` = triggers cleanly Off `0x05`).
  */
 export function computeDualSenseTriggerEffects(
   car: CarState,
-  settings: Pick<GameSettings, 'hapticsEnabled' | 'hapticsIntensity'>,
+  settings: Pick<GameSettings, 'hapticsEnabled' | 'hapticsIntensity'> & {
+    triggerResistanceIntensity?: number;
+  },
   isPaused: boolean,
   ctx: DualSenseTriggerContext = {},
 ): DualSenseTriggerPair {
-  const intensity = clamp01(settings.hapticsIntensity ?? 0.85);
-  if (isPaused || !settings.hapticsEnabled || intensity <= 0.01 || ctx.phase === 'finished') {
+  const triggerIntensity = clamp01(settings.triggerResistanceIntensity ?? 0.55);
+  if (isPaused || !settings.hapticsEnabled || triggerIntensity <= 0.01 || ctx.phase === 'finished') {
     return {
       r2: encodeTriggerOff(),
       l2: encodeTriggerOff(),
+      r2EndForce: 0,
+      l2EndForce: 0,
       highPriority: true,
     };
   }
 
-  const scaleForce = (raw: number, minWhenActive = 1): number =>
-    clampInt(Math.max(minWhenActive, raw * (0.35 + 0.65 * intensity)), 1, 8);
-
   const activeSurface =
     ctx.surface && ctx.surface !== 'mixed' ? ctx.surface : (car.activeSurface ?? 'asphalt');
   const speedNorm = clamp01(car.speed / Math.max(25, car.spec.topSpeed));
-  const isSnow = activeSurface === 'ice';
+  const isIce = activeSurface === 'ice';
   const isGravel = activeSurface === 'gravel';
-  const looseUnderfoot = car.offTrack || isGravel || isSnow;
 
-  let highPriority = false;
+  // Compute real-time tire grip factor (0.22..1.0): drops unmistakably when traction breaks!
+  const surfaceGrip = car.offTrack ? 0.56 : isIce ? 0.52 : isGravel ? 0.72 : 1.0;
+  const slipLoss = clamp01((car.tireSlip - 0.24) / 0.72);
+  const driftLoss = car.isDrifting ? clamp01(Math.abs(car.slipAngle) / 0.5) * 0.55 : 0;
+  const spinLoss = clamp01(car.spinFactor) * 0.72;
+  const dynamicGrip = Math.max(0.22, surfaceGrip * (1 - Math.max(slipLoss * 0.62, driftLoss, spinLoss)));
 
-  // ---------- L2: HYDRAULIC BRAKE PEDAL & ABS PULSATION ----------
-  let l2: Uint8Array;
-  const hardBrakeG = clamp01(-car.longG / 1.5);
-  const absActive =
-    car.braking &&
-    car.speed > 15 &&
-    (hardBrakeG > 0.32 || car.tireSlip > 0.42 || (isSnow && car.speed > 12));
+  const scaleForce = (raw0to8: number): number => clampInt(raw0to8 * triggerIntensity, 0, 8);
 
-  if (absActive) {
-    // Mechanical ABS pulsation right under the left trigger finger
-    const absAmp = scaleForce(2.6 + hardBrakeG * 3.8 + (car.tireSlip > 0.55 ? 1.2 : 0), 2);
-    const baseFreq = isSnow ? 17 : isGravel ? 21 : 27;
-    const absFreq = clampInt(baseFreq + speedNorm * 11, 14, 42);
-    const startZone = isSnow ? 1 : 2;
-    l2 = encodeTriggerVibration(startZone, absAmp, absFreq);
-    highPriority = true;
-  } else if (car.spinFactor > 0.3 && car.speed > 12) {
-    // Low-frequency spinout shudder in L2 warning of lost rear grip
-    l2 = encodeTriggerVibration(2, scaleForce(2.5 + car.spinFactor * 3.2, 2), 18);
-  } else {
-    // Progressive hydraulic brake pedal: firmer at 300 km/h, softer on ice where lockup hits sooner
-    const surfaceCap = isSnow ? 0.68 : isGravel ? 0.84 : 1.0;
-    const startStr = scaleForce((1.1 + speedNorm * 1.1) * surfaceCap, 1);
-    const endStr = scaleForce((2.8 + speedNorm * 4.4) * surfaceCap, Math.min(8, startStr + 1));
-    const startZone = car.speed > 12 ? 1 : 2;
-    l2 = encodeTriggerSlopeFeedback(startZone, 8, startStr, Math.max(startStr, endStr));
-  }
+  // ---------- R2: ACCELERATOR WEIGHT & TRACTION-LOSS RELEASE (PURE 0x21) ----------
+  const rpmNorm = clamp01((car.rpm - 1800) / Math.max(1000, car.spec.maxRpm - 1800));
+  const massBias = clamp01((car.spec.massKg - 700) / 800) * 0.75;
+  const boostFirm = car.boostTimer > 0 ? 1.15 : 0;
+  const shiftCatch = ctx.shiftKickActive && car.speed > 14 ? 1.35 : 0;
 
-  // ---------- R2: ACCELERATOR WEIGHT, SHIFT NOTCH, WHEELSPIN & BOOST ----------
-  let r2: Uint8Array;
-  const heavySlip =
-    car.speed > 12 &&
-    (car.spinFactor > 0.28 ||
-      (car.offTrack && car.speed > 14) ||
-      (car.isDrifting && Math.abs(car.slipAngle) > 0.16) ||
-      (car.tireSlip > (looseUnderfoot ? 0.44 : 0.58)));
+  // Full-grip curve (~1.2 -> ~6.2 raw, scaled by triggerIntensity -> ~1 -> ~3–4 at 55% default)
+  const r2StartRaw = (0.9 + massBias * 0.35) * dynamicGrip;
+  const r2EndRaw =
+    (2.6 + speedNorm * 2.1 + rpmNorm * 1.0 + massBias + boostFirm + shiftCatch) * dynamicGrip;
 
-  if (car.boostTimer > 0) {
-    // Tight high-frequency turbo surge hum during drift-exit boost
-    const amp = scaleForce(3.2 + clamp01(car.boostTimer) * 2.4, 2);
-    const freq = clampInt(40 + speedNorm * 14, 34, 58);
-    r2 = encodeTriggerVibration(2, amp, freq);
-    highPriority = true;
-  } else if (ctx.shiftKickActive && car.speed > 14) {
-    // Brief tactile gear-shift detent notch on upshift
-    r2 = encodeTriggerWeapon(3, 6, scaleForce(4.8 + speedNorm * 2.2, 3));
-    highPriority = true;
-  } else if (heavySlip) {
-    // Tactile wheelspin / drift / gravel traction-break chatter in the gas trigger
-    const slipMag = Math.max(
-      car.spinFactor,
-      clamp01((car.tireSlip - 0.35) / 0.65),
-      car.isDrifting ? clamp01(Math.abs(car.slipAngle) / 0.48) : 0,
-      car.offTrack ? 0.45 + speedNorm * 0.4 : 0,
-    );
-    const amp = scaleForce(2.0 + slipMag * 3.8, 2);
-    const freq = car.offTrack || isGravel
-      ? clampInt(16 + speedNorm * 10, 14, 30)
-      : isSnow
-        ? clampInt(18 + speedNorm * 12, 16, 32)
-        : clampInt(26 + speedNorm * 14, 22, 44);
-    r2 = encodeTriggerVibration(2, amp, freq);
-  } else {
-    // Progressive throttle cable / aero-load pedal curve (comfortable for long sessions!)
-    const rpmNorm = clamp01((car.rpm - 1800) / Math.max(1000, car.spec.maxRpm - 1800));
-    const massBias = clamp01((car.spec.massKg - 700) / 800) * 0.8; // heavier GT/muscle = slightly meatier pedal
-    const startStr = scaleForce(1.0 + massBias * 0.4, 1);
-    const endStr = scaleForce(2.4 + speedNorm * 1.9 + rpmNorm * 1.1 + massBias, Math.min(8, startStr + 1));
-    r2 = encodeTriggerSlopeFeedback(1, 8, startStr, Math.max(startStr, endStr));
-  }
+  const r2Start = scaleForce(r2StartRaw);
+  const r2End = scaleForce(r2EndRaw);
+  const r2 =
+    r2End <= 0
+      ? encodeTriggerOff()
+      : encodeTriggerSlopeFeedback(1, 8, Math.min(r2Start, r2End), r2End);
 
-  return { r2, l2, highPriority };
+  // ---------- L2: HYDRAULIC BRAKE PEDAL (PURE 0x21, SOFTENS ON LOW GRIP / LOCKUP) ----------
+  const brakeLockSoften = car.braking && car.tireSlip > 0.55 ? 0.72 : 1.0;
+  const l2Grip = Math.max(0.32, surfaceGrip * brakeLockSoften * (1 - spinLoss * 0.5));
+  const l2StartRaw = (1.0 + speedNorm * 0.9) * l2Grip;
+  const l2EndRaw = (2.8 + speedNorm * 4.2) * l2Grip;
+
+  const l2Start = scaleForce(l2StartRaw);
+  const l2End = scaleForce(l2EndRaw);
+  const l2 =
+    l2End <= 0
+      ? encodeTriggerOff()
+      : encodeTriggerSlopeFeedback(1, 8, Math.min(l2Start, l2End), l2End);
+
+  return {
+    r2,
+    l2,
+    r2EndForce: r2End,
+    l2EndForce: l2End,
+    highPriority: Boolean(ctx.shiftKickActive || car.boostTimer > 0),
+  };
 }
 
 // ==================== WEBHID DUALSENSE CONTROLLER MANAGER ====================
@@ -463,18 +481,24 @@ export function hasDualSenseGamepadConnected(): boolean {
 }
 
 /**
- * Manages WebHID connection, auto-reconnection, diff-throttled adaptive trigger dispatch,
- * and safe neutral release for Sony PS5 DualSense & DualSense Edge controllers (USB & Bluetooth).
+ * Manages WebHID connection, auto-reconnection, unified Adaptive Trigger + Enhanced V2 VCA
+ * body rumble dispatch, and safe neutral release for PS5 DualSense & DualSense Edge (USB & Bluetooth).
  */
 export class DualSenseWebHidManager {
   private device: WebHIDDeviceLike | null = null;
   private transport: DualSenseTransport | null = null;
+  private useVibrationV2 = true;
   private btSeq = 1;
   private lastSignature = '';
   private lastSentMs = -1000;
   private inFlight = false;
   private lastError: string | null = null;
   private testUntilMs = 0;
+  private pulseUntilMs = 0;
+  private pulseLeftByte = 0;
+  private pulseRightByte = 0;
+  private lastR2: Uint8Array = encodeTriggerOff();
+  private lastL2: Uint8Array = encodeTriggerOff();
   private listeners = new Set<(status: DualSenseStatus) => void>();
   private hidListenersBound = false;
 
@@ -559,9 +583,9 @@ export class DualSenseWebHidManager {
   }
 
   /**
-   * User-gesture WebHID picker to authorize PS5 DualSense / DualSense Edge Adaptive Triggers.
+   * User-gesture WebHID picker to authorize PS5 DualSense / DualSense Edge Adaptive Triggers & V2 Rumble.
    */
-  async requestConnect(): Promise<DualSenseStatus> {
+  async requestConnect(triggerIntensity = 0.55, rumbleIntensity = 0.9): Promise<DualSenseStatus> {
     const hid = getWebHID();
     if (!hid) {
       this.lastError = 'WebHID requires desktop Chrome, Edge, or Brave over HTTPS.';
@@ -587,14 +611,12 @@ export class DualSenseWebHidManager {
         ],
       });
       if (!devices || devices.length === 0) {
-        // User cancelled picker cleanly
         this.notify();
         return this.getStatus();
       }
       await this.attachDevice(devices[0]);
-      // Give an immediate tactile confirmation click on connect so the player feels it work!
       if (this.isConnected()) {
-        this.pulseTestEffect(0.85);
+        this.pulseTestEffect(triggerIntensity, rumbleIntensity);
       }
     } catch (err) {
       this.lastError = err instanceof Error ? err.message : 'Failed to open DualSense WebHID device.';
@@ -610,19 +632,36 @@ export class DualSenseWebHidManager {
       }
       const transport = detectDualSenseTransport(dev);
       if (transport === 'bluetooth') {
-        // Reading feature report 0x05 switches Bluetooth DualSense into enhanced 0x31 report mode
+        // Feature report 0x05 switches Bluetooth DualSense into enhanced 0x31 report mode
         try {
           await dev.receiveFeatureReport(0x05);
         } catch {
-          // Often already in enhanced mode if Chrome Gamepad API enumerated it first
+          // Often already enabled by Chrome Gamepad API
         }
       }
+      // Query firmware info (0x20) just like Linux hid-playstation / SDL3 to detect V2 VCA rumble support
+      let useV2 = true;
+      if (dev.productId !== DUALSENSE_EDGE_PRODUCT_ID) {
+        try {
+          const fwView = await dev.receiveFeatureReport(0x20);
+          if (fwView && fwView.byteLength >= 46) {
+            const fwVer = fwView.getUint16(44, true);
+            if (fwVer > 0 && fwVer < 0x0221) {
+              useV2 = false;
+            }
+          }
+        } catch {
+          useV2 = true; // Assume updated firmware (>= 2.21) when 0x20 isn't exposed over BT
+        }
+      }
+
       this.device = dev;
       this.transport = transport;
+      this.useVibrationV2 = useV2;
       this.lastSignature = '';
       this.lastError = null;
       this.notify();
-      await this.sendTriggerPair(encodeTriggerOff(), encodeTriggerOff(), true);
+      await this.sendOutput(encodeTriggerOff(), encodeTriggerOff(), 0, 0, true);
       return true;
     } catch (err) {
       this.lastError = err instanceof Error ? err.message : 'Could not open DualSense device.';
@@ -634,59 +673,113 @@ export class DualSenseWebHidManager {
   }
 
   /**
-   * Short 450ms tactile confirmation test (L2 hydraulic brake wall + R2 progressive click), then neutral Off.
+   * Smooth 480ms tactile confirmation test (R2 + L2 progressive resistance scaled to slider + brief body VCA pulse).
    */
-  pulseTestEffect(intensity = 0.85): void {
+  pulseTestEffect(triggerIntensity = 0.55, rumbleIntensity = 0.9): void {
     if (!this.isConnected()) return;
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    this.testUntilMs = now + 520;
-    const s = clampInt(3 + intensity * 4, 3, 7);
-    const r2 = encodeTriggerWeapon(3, 6, s);
-    const l2 = encodeTriggerSlopeFeedback(1, 7, 2, s);
-    void this.sendTriggerPair(r2, l2, true);
+    this.testUntilMs = now + 480;
+    const tForce = clampInt(6.5 * clamp01(triggerIntensity), 0, 8);
+    const tStart = clampInt(1.5 * clamp01(triggerIntensity), 0, tForce);
+    const r2 = tForce > 0 ? encodeTriggerSlopeFeedback(1, 8, tStart, tForce) : encodeTriggerOff();
+    const l2 = tForce > 0 ? encodeTriggerSlopeFeedback(1, 8, tStart, tForce) : encodeTriggerOff();
+    const bodyLeft = mapDualSenseVcaMotor(0.45 * clamp01(rumbleIntensity));
+    const bodyRight = mapDualSenseVcaMotor(0.35 * clamp01(rumbleIntensity));
+    void this.sendOutput(r2, l2, bodyLeft, bodyRight, true, now);
     setTimeout(() => {
       const t = typeof performance !== 'undefined' ? performance.now() : Date.now();
       if (t >= this.testUntilMs - 20) {
-        void this.releaseTriggers();
+        void this.releaseAll();
       }
-    }, 520);
+    }, 480);
   }
 
   /**
-   * Update adaptive triggers from live car physics (diff-checked and throttled for smooth USB & BT).
+   * Short whole-controller VCA pulse (countdown beeps, GO launch kick, lap chime)
+   * without disturbing the active R2/L2 trigger resistance curve.
+   */
+  pulseBodyRumble(strong01: number, weak01: number, durationMs: number): void {
+    if (!this.isConnected()) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.pulseUntilMs = now + durationMs;
+    this.pulseLeftByte = mapDualSenseVcaMotor(strong01);
+    this.pulseRightByte = mapDualSenseVcaMotor(weak01);
+    void this.sendOutput(
+      this.lastR2,
+      this.lastL2,
+      this.pulseLeftByte,
+      this.pulseRightByte,
+      true,
+      now,
+    );
+    setTimeout(() => {
+      const t = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (t >= this.pulseUntilMs - 15) {
+        this.pulseLeftByte = 0;
+        this.pulseRightByte = 0;
+        if (t - this.lastSentMs >= Math.max(40, durationMs - 20)) {
+          void this.sendOutput(this.lastR2, this.lastL2, 0, 0, true, t);
+        }
+      }
+    }, durationMs);
+  }
+
+  /**
+   * Unified per-frame dispatch of BOTH smooth Adaptive Triggers AND Enhanced V2 VCA body rumble.
    */
   updateFromCar(
     car: CarState,
-    settings: Pick<GameSettings, 'hapticsEnabled' | 'hapticsIntensity'>,
+    settings: Pick<GameSettings, 'hapticsEnabled' | 'hapticsIntensity'> & {
+      triggerResistanceIntensity?: number;
+    },
     nowMs: number,
     isPaused: boolean,
     ctx: DualSenseTriggerContext = {},
+    bodyRumble?: { strong: number; weak: number; highPriority?: boolean },
   ): void {
     if (!this.isConnected()) return;
     if (nowMs < this.testUntilMs) return;
 
     const pair = computeDualSenseTriggerEffects(car, settings, isPaused, ctx);
-    const minIntervalMs = this.transport === 'bluetooth' ? 45 : 32;
-    if (!pair.highPriority && nowMs - this.lastSentMs < minIntervalMs) {
+    let leftByte = bodyRumble ? mapDualSenseVcaMotor(bodyRumble.strong) : 0;
+    let rightByte = bodyRumble ? mapDualSenseVcaMotor(bodyRumble.weak) : 0;
+    if (nowMs < this.pulseUntilMs && !isPaused) {
+      leftByte = Math.max(leftByte, this.pulseLeftByte);
+      rightByte = Math.max(rightByte, this.pulseRightByte);
+    }
+
+    const highPriority = pair.highPriority || Boolean(bodyRumble?.highPriority);
+    // Crisp ~33 Hz over BT and ~50 Hz over USB so curb strikes & shift kicks stay razor sharp
+    const minIntervalMs = this.transport === 'bluetooth' ? 28 : 18;
+    if (!highPriority && nowMs - this.lastSentMs < minIntervalMs) {
       return;
     }
-    void this.sendTriggerPair(pair.r2, pair.l2, pair.highPriority, nowMs);
+    void this.sendOutput(pair.r2, pair.l2, leftByte, rightByte, highPriority, nowMs);
   }
 
   async releaseTriggers(): Promise<void> {
-    if (!this.isConnected()) return;
-    await this.sendTriggerPair(encodeTriggerOff(), encodeTriggerOff(), true);
+    await this.releaseAll();
   }
 
-  private async sendTriggerPair(
+  async releaseAll(): Promise<void> {
+    if (!this.isConnected()) return;
+    this.pulseUntilMs = 0;
+    this.pulseLeftByte = 0;
+    this.pulseRightByte = 0;
+    await this.sendOutput(encodeTriggerOff(), encodeTriggerOff(), 0, 0, true);
+  }
+
+  private async sendOutput(
     r2: Uint8Array,
     l2: Uint8Array,
+    leftMotor: number,
+    rightMotor: number,
     force = false,
     nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now(),
   ): Promise<void> {
     if (!this.device || !this.device.opened || !this.transport) return;
 
-    const sig = `${r2.join(',')}|${l2.join(',')}`;
+    const sig = `${r2.join(',')}|${l2.join(',')}|${leftMotor}|${rightMotor}`;
     if (!force && sig === this.lastSignature) return;
     if (this.inFlight && !force) return;
 
@@ -694,19 +787,24 @@ export class DualSenseWebHidManager {
     try {
       const seq = this.btSeq;
       this.btSeq = (this.btSeq + 1) & 0x0f;
-      const packet = buildDualSenseTriggerReport(this.transport, r2, l2, seq);
+      const packet = buildDualSenseTriggerReport(this.transport, r2, l2, seq, {
+        left: leftMotor,
+        right: rightMotor,
+        useV2: this.useVibrationV2,
+      });
       await this.device.sendReport(packet.reportId, packet.data);
+      this.lastR2 = r2;
+      this.lastL2 = l2;
       this.lastSignature = sig;
       this.lastSentMs = nowMs;
     } catch (err) {
-      // Device unplugged or BT link dropped
       if (this.device && !this.device.opened) {
         this.device = null;
         this.transport = null;
         this.lastSignature = '';
         this.notify();
       } else {
-        this.lastError = err instanceof Error ? err.message : 'Adaptive trigger send failed.';
+        this.lastError = err instanceof Error ? err.message : 'DualSense output report failed.';
       }
     } finally {
       this.inFlight = false;
@@ -714,7 +812,7 @@ export class DualSenseWebHidManager {
   }
 
   async destroy(): Promise<void> {
-    await this.releaseTriggers();
+    await this.releaseAll();
     const hid = getWebHID();
     if (hid && this.hidListenersBound) {
       this.hidListenersBound = false;

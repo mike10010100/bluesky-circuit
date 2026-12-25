@@ -300,7 +300,8 @@ export interface GameSettings {
   splitLayout: SplitScreenLayout;
   vrHorizonLock: boolean;
   hapticsEnabled: boolean;
-  hapticsIntensity: number; // 0..1
+  hapticsIntensity: number;           // 0..1 whole-controller rumble strength
+  triggerResistanceIntensity: number; // 0..1 PS5 DualSense adaptive trigger resistance strength
   touchControls: 'auto' | 'on' | 'off';
   atprotoRelayUrl: string;  // Default: https://relay1.us-east.bsky.network (100% client-side discovery)
   refereeUrl: string;       // Optional stateless ATProto Referee Worker URL for real-time pacing stamps

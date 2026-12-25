@@ -1241,7 +1241,8 @@ export function renderSettingsForm(
     onTest: () => void;
   },
 ): void {
-  const hapticPct = Math.round((settings.hapticsIntensity ?? 0.85) * 100);
+  const hapticPct = Math.round((settings.hapticsIntensity ?? 0.9) * 100);
+  const triggerPct = Math.round((settings.triggerResistanceIntensity ?? 0.55) * 100);
   const dsStatus = dualsense?.status;
   const dsShort =
     dsStatus?.transport === 'bluetooth'
@@ -1306,21 +1307,25 @@ export function renderSettingsForm(
       <input id="set-haptics" type="checkbox" ${settings.hapticsEnabled ? 'checked' : ''} />
     </div>
     <div class="setting-row">
-      <label for="set-haptics-str">Haptics Strength (<span data-haptics-pct>${hapticPct}%</span>)</label>
+      <label for="set-haptics-str">Controller Rumble Strength (<span data-haptics-pct>${hapticPct}%</span>)</label>
       <input id="set-haptics-str" type="range" min="0" max="1" step="0.05" value="${settings.hapticsIntensity}" />
     </div>
     ${
       dsStatus
         ? `<div class="setting-row setting-row-stack">
             <div class="setting-row-head">
-              <label>PS5 Adaptive Triggers (R2 Gas / L2 Brake)</label>
+              <label>PS5 Adaptive Triggers &amp; VCA Haptics</label>
               <span class="ds-pill ${dsStatus.connected ? 'ds-pill-on' : ''}">${escapeHtml(dsBadgeText)}</span>
+            </div>
+            <div class="setting-row">
+              <label for="set-trigger-str">Trigger Resistance Strength (<span data-trigger-pct>${triggerPct === 0 ? 'OFF' : `${triggerPct}%`}</span>)</label>
+              <input id="set-trigger-str" type="range" min="0" max="1" step="0.05" value="${settings.triggerResistanceIntensity ?? 0.55}" />
             </div>
             <div class="setting-sub-actions">
               <button type="button" id="btn-connect-dualsense" class="btn btn-small ${dsStatus.connected ? 'btn-dualsense active' : 'btn-primary'}" ${dsStatus.webHidSupported ? '' : 'disabled'}>
                 ${dsStatus.connected ? `RECONNECT (${dsShort})` : 'ENABLE PS5 ADAPTIVE TRIGGERS'}
               </button>
-              ${dsStatus.connected ? '<button type="button" id="btn-test-dualsense" class="btn btn-small">TEST TRIGGERS</button>' : ''}
+              ${dsStatus.connected ? '<button type="button" id="btn-test-dualsense" class="btn btn-small">TEST FEEL</button>' : ''}
             </div>
             ${dsStatus.lastError ? `<div class="setting-hint setting-hint-err" role="status">${escapeHtml(dsStatus.lastError)}</div>` : ''}
             <div class="setting-hint">Gamepad: Stick/D-Pad Steer · R2 Gas · L2/□ Brake · L1/✕/○ Handbrake-Drift · △ Cam</div>
@@ -1395,6 +1400,15 @@ export function renderSettingsForm(
     const val = Number((e.target as HTMLInputElement).value);
     pctSpan.textContent = `${Math.round(val * 100)}%`;
     onChange({ hapticsIntensity: val });
+  });
+  const trigPctSpan = body.querySelector<HTMLElement>('[data-trigger-pct]');
+  body.querySelector<HTMLInputElement>('#set-trigger-str')?.addEventListener('input', (e) => {
+    const val = Number((e.target as HTMLInputElement).value);
+    if (trigPctSpan) {
+      const pct = Math.round(val * 100);
+      trigPctSpan.textContent = pct === 0 ? 'OFF' : `${pct}%`;
+    }
+    onChange({ triggerResistanceIntensity: val });
   });
   body.querySelector<HTMLButtonElement>('#btn-connect-dualsense')?.addEventListener('click', () => {
     dualsense?.onConnect();

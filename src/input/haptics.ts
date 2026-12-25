@@ -5,10 +5,10 @@ import {
 } from './dualsenseTriggers';
 
 export interface HapticFrame {
-  strong: number;       // 0..1 Left heavy low-freq motor (curbs, gear kicks, impacts, landings)
-  weak: number;         // 0..1 Right crisp high-freq motor (tire slip, drift hum, gravel, scrapes)
-  leftTrigger: number;  // 0..1 L2 adaptive/trigger rumble (ABS braking feedback when supported)
-  rightTrigger: number; // 0..1 R2 adaptive/trigger rumble (wheelspin / drift-boost surge when supported)
+  strong: number;       // 0..1 Left heavy low-freq motor (curbs, gear kicks, impacts, landings, gravel thuds)
+  weak: number;         // 0..1 Right crisp high-freq motor (tire slip, drift hum, ice/gravel grit, scrapes)
+  leftTrigger: number;  // 0..1 L2 fallback trigger rumble (for Xbox Impulse Triggers when WebHID not used)
+  rightTrigger: number; // 0..1 R2 fallback trigger rumble (for Xbox Impulse Triggers when WebHID not used)
   highPriority: boolean;
 }
 
@@ -18,6 +18,8 @@ export interface HapticSlotMemory {
   lastBoostActive: boolean;
   shiftKickUntilMs: number;
   shiftKickStrength: number;
+  shiftKickIsDown: boolean;
+  boostKickUntilMs: number;
   landingKickUntilMs: number;
   landingKickStrength: number;
   lastSentMs: number;
@@ -52,6 +54,8 @@ export function createHapticSlotMemory(): HapticSlotMemory {
     lastBoostActive: false,
     shiftKickUntilMs: 0,
     shiftKickStrength: 0,
+    shiftKickIsDown: false,
+    boostKickUntilMs: 0,
     landingKickUntilMs: 0,
     landingKickStrength: 0,
     lastSentMs: -1000,
@@ -60,9 +64,11 @@ export function createHapticSlotMemory(): HapticSlotMemory {
 }
 
 /**
- * Pure tactile physics-to-actuator mapper designed for fine-grained DualSense / modern gamepad haptics.
- * Separates low-frequency chassis weight & discrete hits (`strong`) from crisp tire-surface texture (`weak`),
- * keeping smooth straight-line cruising quiet so every apex curb, tire slip edge, gear kick & PIT hit pops.
+ * High-contrast tactile physics-to-actuator mapper for PS5 DualSense VCA body motors & standard gamepads.
+ *
+ * Keeps smooth straight tarmac dead-quiet (0.00) for wide dynamic contrast so every surface change
+ * (Gravel crunch, Ice hiss), painted apex curb strike, tire-slip edge, drift slide, ABS brake pulse,
+ * gearshift thump, jump landing & PIT collision feels unmistakably distinct in your hands.
  */
 export function computeCarHaptics(
   car: CarState,
@@ -71,7 +77,7 @@ export function computeCarHaptics(
   nowMs: number,
   isPaused: boolean,
 ): HapticFrame {
-  const intensity = clamp01(settings.hapticsIntensity ?? 0.85);
+  const intensity = clamp01(settings.hapticsIntensity ?? 0.9);
   if (isPaused || !settings.hapticsEnabled || intensity <= 0.001) {
     return { strong: 0, weak: 0, leftTrigger: 0, rightTrigger: 0, highPriority: false };
   }
@@ -84,116 +90,145 @@ export function computeCarHaptics(
 
   const speedNorm = clamp01(car.speed / Math.max(25, car.spec.topSpeed));
 
-  // 1. Discrete Gear-Shift Kick (upshift punch & crisp downshift blip)
+  // 1. Discrete Gear-Shift Kick (punchy 90ms low-end upshift thump & crisp 55ms downshift blip)
   if (car.gear !== mem.lastGear && car.speed > 14) {
     if (car.gear > mem.lastGear) {
-      mem.shiftKickUntilMs = nowMs + 58;
-      mem.shiftKickStrength = 0.34 + 0.14 * speedNorm;
+      mem.shiftKickUntilMs = nowMs + 90;
+      mem.shiftKickStrength = 0.46 + 0.22 * speedNorm;
+      mem.shiftKickIsDown = false;
     } else {
-      mem.shiftKickUntilMs = nowMs + 42;
-      mem.shiftKickStrength = 0.19;
+      mem.shiftKickUntilMs = nowMs + 55;
+      mem.shiftKickStrength = 0.28;
+      mem.shiftKickIsDown = true;
     }
     highPriority = true;
   }
   mem.lastGear = car.gear;
   if (nowMs < mem.shiftKickUntilMs) {
-    strong = Math.max(strong, mem.shiftKickStrength);
-    weak = Math.max(weak, mem.shiftKickStrength * 0.45);
+    if (mem.shiftKickIsDown) {
+      weak = Math.max(weak, mem.shiftKickStrength);
+      strong = Math.max(strong, mem.shiftKickStrength * 0.55);
+    } else {
+      strong = Math.max(strong, mem.shiftKickStrength);
+      weak = Math.max(weak, mem.shiftKickStrength * 0.36);
+    }
   }
 
   // 2. Jump Touchdown & Heavy Suspension Compression Thump
   if (mem.lastYOffset > 0.08 && car.yOffset <= 0.025) {
-    const dropForce = clamp01(mem.lastYOffset / 1.4);
-    mem.landingKickUntilMs = nowMs + 95;
-    mem.landingKickStrength = 0.35 + dropForce * 0.52;
+    const dropForce = clamp01(mem.lastYOffset / 1.3);
+    mem.landingKickUntilMs = nowMs + 115;
+    mem.landingKickStrength = 0.48 + dropForce * 0.48;
     highPriority = true;
   }
   mem.lastYOffset = car.yOffset;
   if (nowMs < mem.landingKickUntilMs) {
     strong = Math.max(strong, mem.landingKickStrength);
-  } else if (car.normalLoad > 1.38 && car.speed > 20) {
-    const comp = clamp01((car.normalLoad - 1.38) / 0.55);
-    strong = Math.max(strong, comp * 0.28);
+    weak = Math.max(weak, mem.landingKickStrength * 0.35);
+  } else if (car.normalLoad > 1.34 && car.speed > 18) {
+    const comp = clamp01((car.normalLoad - 1.34) / 0.52);
+    strong = Math.max(strong, comp * 0.42);
   }
 
-  // 3. Speed-Phased Sawtooth Curb Rumble (phase-locked to the road shader's 5.5m rumble stripe pitch!)
+  // 3. On-Track Active Surface Texture (Gravel rocky crunch vs Ice glassy skid vs Quiet Asphalt!)
+  if (!car.offTrack && car.speed > 8) {
+    if (car.activeSurface === 'gravel') {
+      const pebble = Math.abs(Math.sin(car.s * 2.4) * Math.cos(car.s * 4.7));
+      const gravelWeak = (0.22 + speedNorm * 0.36) * (0.55 + 0.45 * pebble);
+      const gravelStrong = (0.14 + speedNorm * 0.24) * (0.45 + 0.55 * pebble);
+      weak = Math.max(weak, gravelWeak);
+      strong = Math.max(strong, gravelStrong);
+    } else if (car.activeSurface === 'ice' && (car.tireSlip > 0.2 || Math.abs(car.latG) > 0.4)) {
+      const iceSkid = clamp01(Math.max(car.tireSlip, Math.abs(car.latG) / 2.2));
+      weak = Math.max(weak, 0.14 + iceSkid * 0.32 * (0.4 + 0.6 * speedNorm));
+    }
+  }
+
+  // 4. Speed-Phased Sawtooth Curb Rumble (phase-locked to 5.5m painted red/white blocks with crisp silent gaps!)
   if (car.onCurb && car.speed > 8) {
     const stripeWave = Math.sin((car.s / 5.5) * Math.PI * 2);
-    if (stripeWave > -0.15) {
-      const curbStrength = (0.28 + speedNorm * 0.36) * (0.55 + 0.45 * clamp01((stripeWave + 0.15) / 1.15));
+    if (stripeWave > -0.1) {
+      const curbStrength = (0.42 + speedNorm * 0.42) * (0.55 + 0.45 * clamp01((stripeWave + 0.1) / 1.1));
       strong = Math.max(strong, curbStrength);
-      weak = Math.max(weak, curbStrength * 0.62);
+      weak = Math.max(weak, curbStrength * 0.66);
+      highPriority = true;
     }
   }
 
-  // 4. Progressive Tire-Slip & Understeer Scrub Texture (tactile grip-limit warning in your palms!)
-  if (car.speed > 14 && car.tireSlip > 0.34) {
-    const slipFrac = clamp01((car.tireSlip - 0.34) / 0.66);
-    weak = Math.max(weak, 0.06 + slipFrac * 0.42 * (0.4 + 0.6 * speedNorm));
-    if (slipFrac > 0.45) {
-      strong = Math.max(strong, (slipFrac - 0.45) * 0.22);
+  // 5. Progressive Tire-Slip & Understeer Scrub Texture (wide dynamic ramp in your palms!)
+  if (car.speed > 12 && car.tireSlip > 0.28) {
+    const slipFrac = clamp01((car.tireSlip - 0.28) / 0.72);
+    weak = Math.max(weak, 0.14 + slipFrac * 0.52 * (0.4 + 0.6 * speedNorm));
+    if (slipFrac > 0.35) {
+      strong = Math.max(strong, (slipFrac - 0.35) * 0.46);
     }
   }
 
-  // 5. Power-Drift Purr & Clean Drift-Exit Boost Surge
-  if (car.isDrifting && car.speed > 16) {
-    const driftMag = clamp01(Math.abs(car.slipAngle) / 0.52);
-    weak = Math.max(weak, 0.16 + driftMag * 0.34);
-    strong = Math.max(strong, 0.08 + driftMag * 0.16);
+  // 6. Power-Drift Twin-Motor Slide Hum & Bold Drift-Exit Boost Surge
+  if (car.isDrifting && car.speed > 14) {
+    const driftMag = clamp01(Math.abs(car.slipAngle) / 0.48);
+    weak = Math.max(weak, 0.34 + driftMag * 0.42);
+    strong = Math.max(strong, 0.18 + driftMag * 0.28);
     rightTrigger = Math.max(rightTrigger, 0.14 + driftMag * 0.26);
   }
   const boosting = car.boostTimer > 0;
   if (boosting && !mem.lastBoostActive) {
+    mem.boostKickUntilMs = nowMs + 140;
     highPriority = true;
-    strong = Math.max(strong, 0.48);
   }
   mem.lastBoostActive = boosting;
+  if (nowMs < mem.boostKickUntilMs) {
+    strong = Math.max(strong, 0.76);
+    weak = Math.max(weak, 0.52);
+  }
   if (boosting) {
-    weak = Math.max(weak, 0.28);
-    strong = Math.max(strong, 0.18);
+    weak = Math.max(weak, 0.44);
+    strong = Math.max(strong, 0.32);
     rightTrigger = Math.max(rightTrigger, 0.52);
   }
 
-  // 6. Off-Track Gravel / Sand / Snow Chatter (coarse deterministic texture tied to travel distance)
+  // 7. Off-Track Verge Heavy Rough Chatter (noticeably heavier than on-track gravel)
   if (car.offTrack && car.speed > 6) {
     const bump = Math.abs(Math.sin(car.s * 1.85) * Math.cos(car.s * 3.1));
-    const gravel = (0.16 + speedNorm * 0.34) * (0.55 + 0.45 * bump);
-    strong = Math.max(strong, gravel);
-    weak = Math.max(weak, gravel * 0.85);
+    const verge = (0.32 + speedNorm * 0.42) * (0.5 + 0.5 * bump);
+    strong = Math.max(strong, verge);
+    weak = Math.max(weak, verge * 0.85);
   }
 
-  // 7. Hard Braking ABS Pulse (left trigger + crisp low-amplitude chassis pulse)
-  if (car.braking && car.speed > 18) {
-    const absWave = Math.sin(nowMs * 0.085) > 0 ? 1.0 : 0.4;
-    const brakeLoad = clamp01(-car.longG / 1.8) * speedNorm;
+  // 8. Hard Braking ABS Pulse (rhythmic body shudder + fallback trigger pulse for non-WebHID)
+  if (car.braking && car.speed > 16) {
+    const absWave = Math.sin(nowMs * 0.09) > 0 ? 1.0 : 0.35;
+    const brakeLoad = clamp01(-car.longG / 1.55) * (0.35 + 0.65 * speedNorm);
     leftTrigger = Math.max(leftTrigger, (0.22 + brakeLoad * 0.58) * absWave);
-    weak = Math.max(weak, brakeLoad * 0.16 * absWave);
+    strong = Math.max(strong, (0.14 + brakeLoad * 0.34) * absWave);
+    weak = Math.max(weak, (0.2 + brakeLoad * 0.36) * absWave);
   }
 
-  // 8. Slipstream Aero Buffet
-  if (car.draftAmount > 0.25 && car.speed > 42) {
-    weak = Math.max(weak, car.draftAmount * 0.14);
+  // 9. Slipstream Aero Buffet
+  if (car.draftAmount > 0.25 && car.speed > 40) {
+    weak = Math.max(weak, car.draftAmount * 0.24);
   }
 
-  // 9. High-Angle Spinout Shudder (PIT maneuver traction break!)
-  if (car.spinFactor > 0.25 && car.speed > 10) {
-    const shudder = car.spinFactor * (0.65 + 0.35 * Math.abs(Math.sin(nowMs * 0.05)));
-    strong = Math.max(strong, shudder * 0.58);
-    weak = Math.max(weak, shudder * 0.62);
+  // 10. High-Angle Spinout Shudder (PIT maneuver traction break!)
+  if (car.spinFactor > 0.22 && car.speed > 10) {
+    const shudder = car.spinFactor * (0.62 + 0.38 * Math.abs(Math.sin(nowMs * 0.055)));
+    strong = Math.max(strong, shudder * 0.88);
+    weak = Math.max(weak, shudder * 0.82);
+    highPriority = true;
   }
 
-  // 10. Barrier Wall Scrape (metallic buzzing grind)
-  if (car.wallScraping > 0.15) {
+  // 11. Barrier Wall Scrape (metallic grinding buzz)
+  if (car.wallScraping > 0.12) {
     const scrape = clamp01(car.wallScraping);
-    weak = Math.max(weak, 0.26 + scrape * 0.56);
-    strong = Math.max(strong, 0.16 + scrape * 0.34);
+    weak = Math.max(weak, 0.4 + scrape * 0.54);
+    strong = Math.max(strong, 0.24 + scrape * 0.38);
   }
 
-  // 11. Car-to-Car Collisions & PIT Impacts (highest priority punch!)
-  if (car.collisionImpulse > 0.12) {
+  // 12. Car-to-Car Collisions & PIT Impacts (full-scale heavy slam!)
+  if (car.collisionImpulse > 0.1) {
     const hit = clamp01(car.collisionImpulse);
-    strong = Math.max(strong, 0.34 + hit * 0.66);
-    weak = Math.max(weak, 0.25 + hit * 0.55);
+    strong = Math.max(strong, 0.48 + hit * 0.52);
+    weak = Math.max(weak, 0.36 + hit * 0.56);
     highPriority = true;
   }
 
@@ -207,8 +242,8 @@ export function computeCarHaptics(
 }
 
 /**
- * Multi-player Gamepad Haptics Engine supporting PS5 DualSense (`dual-rumble` + `trigger-rumble`
- * + full WebHID Adaptive Trigger resistance via USB/Bluetooth) and all standard Web Gamepad API controllers.
+ * Multi-player Gamepad Haptics Engine supporting PS5 DualSense unified WebHID
+ * (Adaptive Triggers + Sony Enhanced V2 VCA chassis rumble) and standard Web Gamepad API controllers.
  */
 export class GamepadHapticsEngine {
   private slots: HapticSlotMemory[] = [
@@ -231,12 +266,12 @@ export class GamepadHapticsEngine {
     return this.dualsense.onStatusChange(fn);
   }
 
-  connectDualSense(): Promise<DualSenseStatus> {
-    return this.dualsense.requestConnect();
+  connectDualSense(triggerIntensity = 0.55, rumbleIntensity = 0.9): Promise<DualSenseStatus> {
+    return this.dualsense.requestConnect(triggerIntensity, rumbleIntensity);
   }
 
-  testDualSenseTriggers(intensity = 0.85): void {
-    this.dualsense.pulseTestEffect(intensity);
+  testDualSenseTriggers(triggerIntensity = 0.55, rumbleIntensity = 0.9): void {
+    this.dualsense.pulseTestEffect(triggerIntensity, rumbleIntensity);
   }
 
   reset(): void {
@@ -261,25 +296,34 @@ export class GamepadHapticsEngine {
         : [];
     const connectedPads = rawPads.filter((g): g is Gamepad => g !== null && g.connected);
 
-    // Compute P1 haptics first so gear-shift memory (`shiftKickUntilMs`) is fresh on the exact shift frame
+    // Compute P1 haptics first so shift memory & VCA rumble values are fresh on the exact shift frame
     let p1Frame: HapticFrame | null = null;
     if (humanCars.length > 0 && (dsConnected || connectedPads.length > 0)) {
       p1Frame = computeCarHaptics(humanCars[0], this.slots[0], settings, nowMs, isPaused);
     }
 
-    // 1. Update PS5 DualSense WebHID Adaptive Triggers for P1 (independent of Gamepad API chassis rumble!)
+    // 1. When WebHID owns P1 DualSense, drive BOTH Adaptive Triggers AND Enhanced V2 VCA body rumble
+    //    in one unified packet (zero contention with Chrome's Gamepad API vibrationActuator!)
     if (humanCars.length > 0 && dsConnected) {
-      const shiftKickActive = nowMs < this.slots[0].shiftKickUntilMs;
-      this.dualsense.updateFromCar(humanCars[0], settings, nowMs, isPaused, {
-        surface,
-        phase,
-        shiftKickActive,
-      });
+      const shiftKickActive = nowMs < this.slots[0].shiftKickUntilMs && !this.slots[0].shiftKickIsDown;
+      this.dualsense.updateFromCar(
+        humanCars[0],
+        settings,
+        nowMs,
+        isPaused,
+        { surface, phase, shiftKickActive },
+        p1Frame
+          ? { strong: p1Frame.strong, weak: p1Frame.weak, highPriority: p1Frame.highPriority }
+          : { strong: 0, weak: 0 },
+      );
     }
 
     if (connectedPads.length === 0) return;
 
     for (let slot = 0; slot < Math.min(humanCars.length, connectedPads.length, 4); slot++) {
+      // Skip Chrome Gamepad API vibration on slot 0 while DualSense WebHID drives Enhanced V2 VCA directly
+      if (slot === 0 && dsConnected) continue;
+
       const pad = connectedPads[slot];
       const actuator = (pad as unknown as { vibrationActuator?: ExtendedVibrationActuator })
         .vibrationActuator;
@@ -312,8 +356,7 @@ export class GamepadHapticsEngine {
 
       mem.wasActive = true;
       mem.lastSentMs = nowMs;
-      // When WebHID owns DualSense adaptive triggers on slot 0, use dual-rumble only for chassis motors
-      this.dispatchEffect(actuator, frame, slot === 0 && dsConnected);
+      this.dispatchEffect(actuator, frame);
     }
   }
 
@@ -328,6 +371,11 @@ export class GamepadHapticsEngine {
     settings: GameSettings,
   ): void {
     if (!settings.hapticsEnabled || settings.hapticsIntensity <= 0.001) return;
+    const scale = clamp01(settings.hapticsIntensity);
+    if (slot === 0 && this.dualsense.isConnected()) {
+      this.dualsense.pulseBodyRumble(clamp01(strong * scale), clamp01(weak * scale), durationMs);
+      return;
+    }
     if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return;
     const connectedPads = Array.from(navigator.getGamepads()).filter(
       (g): g is Gamepad => g !== null && g.connected,
@@ -336,7 +384,6 @@ export class GamepadHapticsEngine {
     const actuator = (pad as unknown as { vibrationActuator?: ExtendedVibrationActuator })
       ?.vibrationActuator;
     if (!actuator || typeof actuator.playEffect !== 'function') return;
-    const scale = clamp01(settings.hapticsIntensity);
     try {
       void actuator.playEffect('dual-rumble', {
         startDelay: 0,
@@ -353,7 +400,7 @@ export class GamepadHapticsEngine {
     for (const mem of this.slots) {
       mem.wasActive = false;
     }
-    void this.dualsense.releaseTriggers();
+    void this.dualsense.releaseAll();
     if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return;
     const rawPads = Array.from(navigator.getGamepads());
     for (const pad of rawPads) {
@@ -364,14 +411,10 @@ export class GamepadHapticsEngine {
     }
   }
 
-  private dispatchEffect(
-    actuator: ExtendedVibrationActuator,
-    frame: HapticFrame,
-    dualRumbleOnly = false,
-  ): void {
+  private dispatchEffect(actuator: ExtendedVibrationActuator, frame: HapticFrame): void {
     const effects = actuator.effects;
     const supportsTrigger =
-      !dualRumbleOnly && Array.isArray(effects) && effects.includes('trigger-rumble');
+      Array.isArray(effects) && effects.includes('trigger-rumble');
     const duration = frame.highPriority ? 75 : 58;
 
     try {
@@ -393,7 +436,6 @@ export class GamepadHapticsEngine {
         });
       }
     } catch {
-      // Fallback safely to basic dual-rumble if trigger-rumble fails
       try {
         void actuator.playEffect?.('dual-rumble', {
           startDelay: 0,

@@ -6,7 +6,10 @@ import {
   computeDualSenseCrc32,
   computeDualSenseTriggerEffects,
   detectDualSenseTransport,
+  DS5_FLAG0_COMPATIBLE_VIBRATION,
+  DS5_FLAG0_HAPTICS_SELECT,
   DS5_FLAG0_TRIGGERS_ONLY,
+  DS5_FLAG2_COMPATIBLE_VIBRATION2,
   DUALSENSE_BT_CRC_SEED,
   DUALSENSE_BT_OUTPUT_PAYLOAD_SIZE,
   DUALSENSE_BT_OUTPUT_REPORT_ID,
@@ -17,6 +20,7 @@ import {
   encodeTriggerSlopeFeedback,
   encodeTriggerVibration,
   encodeTriggerWeapon,
+  mapDualSenseVcaMotor,
   TRIGGER_MODE_FEEDBACK,
   TRIGGER_MODE_OFF,
   TRIGGER_MODE_VIBRATION,
@@ -401,7 +405,7 @@ async function run(): Promise<void> {
         `landing=${landFrame.strong.toFixed(2)}, ABS-L2=${brakeFrame.leftTrigger.toFixed(2)}, Boost-R2=${boostFrame.rightTrigger.toFixed(2)}, hit=${hitFrame.strong.toFixed(2)}`,
     );
 
-    // 5h. PS5 DualSense WebHID Adaptive Triggers (USB 0x02 + Bluetooth 0x31 + CRC32 + Sony 10-zone encoders)
+    // 5h. PS5 DualSense WebHID Adaptive Triggers + Enhanced V2 VCA Body Rumble (USB 0x02 + BT 0x31 + CRC32)
     const offBlk = encodeTriggerOff();
     assert(offBlk.length === 11 && offBlk[0] === TRIGGER_MODE_OFF, 'Trigger Off must be 11 bytes starting with 0x05');
 
@@ -415,23 +419,40 @@ async function run(): Promise<void> {
     const weapBlk = encodeTriggerWeapon(3, 6, 6);
     assert(weapBlk[0] === TRIGGER_MODE_WEAPON && weapBlk[1] === ((1 << 3) | (1 << 6)) && weapBlk[3] === 5, 'Weapon detent encoding mismatch');
 
-    // USB 0x02 report framing: 47B payload, valid_flag0 = 0x0C (triggers only, zero rumble overwrite), R2@10..20, L2@21..31
-    const usbPkt = buildDualSenseTriggerReport('usb', slopeBlk, vibBlk, 3);
-    assert(usbPkt.reportId === DUALSENSE_USB_OUTPUT_REPORT_ID, 'USB reportId must be 0x02');
-    assert(usbPkt.data.length === DUALSENSE_USB_OUTPUT_PAYLOAD_SIZE, `USB payload must be 47 bytes, got ${usbPkt.data.length}`);
-    assert(usbPkt.data[0] === DS5_FLAG0_TRIGGERS_ONLY && (usbPkt.data[0] & 0x03) === 0, 'USB valid_flag0 must ONLY set triggers (0x0C), never rumble bits');
-    assert(usbPkt.data[10] === TRIGGER_MODE_FEEDBACK && usbPkt.data[21] === TRIGGER_MODE_VIBRATION && usbPkt.data[30] === 28, 'USB R2/L2 byte offsets mismatch');
+    // USB 0x02 unified packet with V2 Enhanced VCA Rumble (Linux hid-playstation.c / SDL3 verified offsets!)
+    const usbV2Pkt = buildDualSenseTriggerReport('usb', slopeBlk, slopeBlk, 3, { left: 210, right: 145, useV2: true });
+    assert(usbV2Pkt.reportId === DUALSENSE_USB_OUTPUT_REPORT_ID, 'USB reportId must be 0x02');
+    assert(usbV2Pkt.data.length === DUALSENSE_USB_OUTPUT_PAYLOAD_SIZE, `USB payload must be 47 bytes, got ${usbV2Pkt.data.length}`);
+    assert(
+      usbV2Pkt.data[0] === (DS5_FLAG0_TRIGGERS_ONLY | DS5_FLAG0_HAPTICS_SELECT),
+      `USB V2 valid_flag0 must be 0x0E, got 0x${usbV2Pkt.data[0].toString(16)}`,
+    );
+    assert(usbV2Pkt.data[2] === 145 && usbV2Pkt.data[3] === 210, 'USB V2 right/left VCA motor byte mismatch');
+    assert(usbV2Pkt.data[38] === DS5_FLAG2_COMPATIBLE_VIBRATION2, `USB V2 valid_flag2[38] must be 0x04, got 0x${usbV2Pkt.data[38].toString(16)}`);
+    assert(usbV2Pkt.data[10] === TRIGGER_MODE_FEEDBACK && usbV2Pkt.data[21] === TRIGGER_MODE_FEEDBACK, 'USB R2/L2 offsets mismatch');
 
-    // Bluetooth 0x31 report framing: 77B payload, seq in high nibble, tag 0x10, common@2, R2@12..22, L2@23..33, trailing LE CRC32 seeded with [0xA2, 0x31]
-    const btPkt = buildDualSenseTriggerReport('bluetooth', weapBlk, slopeBlk, 7);
+    // Legacy fw (< 0x0221) fallback uses valid_flag0 |= 0x01 and valid_flag2[38] = 0x00
+    const usbLegacy = buildDualSenseTriggerReport('usb', slopeBlk, slopeBlk, 1, { left: 200, right: 100, useV2: false });
+    assert(
+      usbLegacy.data[0] === (DS5_FLAG0_TRIGGERS_ONLY | DS5_FLAG0_HAPTICS_SELECT | DS5_FLAG0_COMPATIBLE_VIBRATION) &&
+      usbLegacy.data[38] === 0 &&
+      usbLegacy.data[2] === 50 &&
+      usbLegacy.data[3] === 100,
+      'Legacy fw rumble fallback mismatch',
+    );
+
+    // Bluetooth 0x31 unified V2 packet: 77B payload, seq in high nibble, tag 0x10, common@2, valid_flag2@40, trailing LE CRC32
+    const btPkt = buildDualSenseTriggerReport('bluetooth', slopeBlk, slopeBlk, 7, { left: 190, right: 120, useV2: true });
     assert(btPkt.reportId === DUALSENSE_BT_OUTPUT_REPORT_ID, 'BT reportId must be 0x31');
     assert(btPkt.data.length === DUALSENSE_BT_OUTPUT_PAYLOAD_SIZE, `BT payload must be 77 bytes, got ${btPkt.data.length}`);
     assert(btPkt.data[0] === 0x70 && btPkt.data[1] === DUALSENSE_BT_OUTPUT_TAG, 'BT seq/tag header mismatch');
-    assert(btPkt.data[2] === DS5_FLAG0_TRIGGERS_ONLY && (btPkt.data[2] & 0x03) === 0, 'BT valid_flag0 must ONLY set triggers (0x0C)');
-    assert(btPkt.data[12] === TRIGGER_MODE_WEAPON && btPkt.data[23] === TRIGGER_MODE_FEEDBACK, 'BT R2/L2 byte offsets mismatch');
+    assert(btPkt.data[2] === (DS5_FLAG0_TRIGGERS_ONLY | DS5_FLAG0_HAPTICS_SELECT), 'BT V2 valid_flag0 must be 0x0E');
+    assert(btPkt.data[4] === 120 && btPkt.data[5] === 190, 'BT V2 right/left VCA motor byte mismatch');
+    assert(btPkt.data[40] === DS5_FLAG2_COMPATIBLE_VIBRATION2, 'BT V2 valid_flag2[40] must be 0x04');
     const expectedCrc = computeDualSenseCrc32([DUALSENSE_BT_CRC_SEED, DUALSENSE_BT_OUTPUT_REPORT_ID], btPkt.data.subarray(0, 73));
     const storedCrc = (btPkt.data[73] | (btPkt.data[74] << 8) | (btPkt.data[75] << 16) | (btPkt.data[76] << 24)) >>> 0;
     assert(storedCrc === expectedCrc, `BT CRC32 mismatch: stored=0x${storedCrc.toString(16)} expected=0x${expectedCrc.toString(16)}`);
+    assert(mapDualSenseVcaMotor(0) === 0 && mapDualSenseVcaMotor(0.2) > 40 && mapDualSenseVcaMotor(1) === 255, 'VCA gamma curve mismatch');
 
     // Transport auto-detection check
     assert(
@@ -443,47 +464,61 @@ async function run(): Promise<void> {
       'Failed to detect USB transport via 504-bit input report heuristic',
     );
 
-    // Physics-to-trigger adaptive modes: cruise, ABS (asphalt vs snow-ice), upshift detent, drift/gravel, boost, pause/finished Off
+    // Physics-to-trigger contract: independent strength slider, ZERO trigger buzzing (0x26), and traction-drop loosening!
     car.collisionImpulse = 0;
     car.braking = false;
     car.longG = 0;
-    car.tireSlip = 0.1;
+    car.tireSlip = 0.08;
     car.isDrifting = false;
+    car.slipAngle = 0;
     car.offTrack = false;
     car.spinFactor = 0;
     car.boostTimer = 0;
-    car.speed = 65;
+    car.activeSurface = 'asphalt';
+    car.speed = 70;
+    car.rpm = car.spec.maxRpm * 0.85;
 
-    const cruiseTrig = computeDualSenseTriggerEffects(car, hSettings, false, { surface: 'asphalt', phase: 'racing' });
-    assert(cruiseTrig.r2[0] === TRIGGER_MODE_FEEDBACK && cruiseTrig.l2[0] === TRIGGER_MODE_FEEDBACK, 'Expected progressive 0x21 SlopeFeedback during asphalt cruise');
+    const fullStrSettings = { hapticsEnabled: true, hapticsIntensity: 1.0, triggerResistanceIntensity: 1.0 };
+    const medStrSettings = { hapticsEnabled: true, hapticsIntensity: 1.0, triggerResistanceIntensity: 0.55 };
+    const zeroTrigSettings = { hapticsEnabled: true, hapticsIntensity: 1.0, triggerResistanceIntensity: 0.0 };
 
-    car.braking = true;
-    car.longG = -1.5;
-    const absAsphalt = computeDualSenseTriggerEffects(car, hSettings, false, { surface: 'asphalt', phase: 'racing' });
-    const absSnow = computeDualSenseTriggerEffects(car, hSettings, false, { surface: 'ice', phase: 'racing' });
-    assert(absAsphalt.l2[0] === TRIGGER_MODE_VIBRATION && absSnow.l2[0] === TRIGGER_MODE_VIBRATION, 'Expected 0x26 ABS Vibration under hard braking');
-    assert(absSnow.l2[9] < absAsphalt.l2[9], `Expected lower ABS frequency on snow-ice (${absSnow.l2[9]}Hz) than asphalt (${absAsphalt.l2[9]}Hz)`);
-    car.braking = false;
-    car.longG = 0;
+    const fullGripAsphalt = computeDualSenseTriggerEffects(car, fullStrSettings, false, { surface: 'asphalt', phase: 'racing' });
+    const medGripAsphalt = computeDualSenseTriggerEffects(car, medStrSettings, false, { surface: 'asphalt', phase: 'racing' });
+    const offTrig = computeDualSenseTriggerEffects(car, zeroTrigSettings, false, { surface: 'asphalt', phase: 'racing' });
+    assert(fullGripAsphalt.r2[0] === TRIGGER_MODE_FEEDBACK && fullGripAsphalt.l2[0] === TRIGGER_MODE_FEEDBACK, 'Expected smooth 0x21 SlopeFeedback on grip');
+    assert(medGripAsphalt.r2EndForce < fullGripAsphalt.r2EndForce, `Trigger slider must scale force down: med=${medGripAsphalt.r2EndForce} full=${fullGripAsphalt.r2EndForce}`);
+    assert(offTrig.r2[0] === TRIGGER_MODE_OFF && offTrig.l2[0] === TRIGGER_MODE_OFF, 'triggerResistanceIntensity=0 must turn triggers Off (0x05)');
 
-    const shiftTrig = computeDualSenseTriggerEffects(car, hSettings, false, { surface: 'asphalt', phase: 'racing', shiftKickActive: true });
-    assert(shiftTrig.r2[0] === TRIGGER_MODE_WEAPON, 'Expected 0x25 Weapon detent notch on R2 during gear upshift');
+    // Traction loss (drift + slip) MUST soften R2 (lower r2EndForce) WITHOUT switching to 0x26 trigger buzz!
+    car.isDrifting = true;
+    car.slipAngle = 0.42;
+    car.tireSlip = 0.78;
+    const driftTrig = computeDualSenseTriggerEffects(car, fullStrSettings, false, { surface: 'asphalt', phase: 'racing' });
+    const driftBody = computeCarHaptics(car, mem, fullStrSettings, 1700, false);
+    assert(driftTrig.r2[0] !== TRIGGER_MODE_VIBRATION && driftTrig.l2[0] !== TRIGGER_MODE_VIBRATION, 'Triggers must NEVER buzz (0x26) on traction loss!');
+    assert(driftTrig.r2EndForce < fullGripAsphalt.r2EndForce, `R2 must LOSE resistance during drift/slip: drift=${driftTrig.r2EndForce} grip=${fullGripAsphalt.r2EndForce}`);
+    assert(driftBody.weak >= 0.5 && driftBody.strong >= 0.3, `Body VCA rumble must carry strong drift texture: ${JSON.stringify(driftBody)}`);
 
-    car.boostTimer = 0.7;
-    const boostTrig = computeDualSenseTriggerEffects(car, hSettings, false, { surface: 'asphalt', phase: 'racing' });
-    assert(boostTrig.r2[0] === TRIGGER_MODE_VIBRATION && boostTrig.r2[9] >= 36, `Expected high-freq turbo hum on R2 during boost, got mode=0x${boostTrig.r2[0].toString(16)} freq=${boostTrig.r2[9]}`);
-    car.boostTimer = 0;
+    // On-track Gravel & Ice MUST produce distinct body rumble & softer triggers without 0x26 trigger buzz
+    car.isDrifting = false;
+    car.slipAngle = 0;
+    car.tireSlip = 0.1;
+    car.activeSurface = 'gravel';
+    const gravelBody = computeCarHaptics(car, mem, fullStrSettings, 1740, false);
+    const iceTrig = computeDualSenseTriggerEffects(car, fullStrSettings, false, { surface: 'ice', phase: 'racing' });
+    assert(gravelBody.weak >= 0.25 && gravelBody.strong >= 0.15, `On-track gravel must produce body texture, got ${JSON.stringify(gravelBody)}`);
+    assert(iceTrig.r2EndForce < fullGripAsphalt.r2EndForce && iceTrig.l2EndForce < fullGripAsphalt.l2EndForce, 'Ice must soften R2 & L2 hydraulic resistance');
 
-    const pausedTrig = computeDualSenseTriggerEffects(car, hSettings, true, { surface: 'asphalt', phase: 'racing' });
-    const finishedTrig = computeDualSenseTriggerEffects(car, hSettings, false, { surface: 'asphalt', phase: 'finished' });
+    const pausedTrig = computeDualSenseTriggerEffects(car, fullStrSettings, true, { surface: 'asphalt', phase: 'racing' });
+    const finishedTrig = computeDualSenseTriggerEffects(car, fullStrSettings, false, { surface: 'asphalt', phase: 'finished' });
     assert(
       pausedTrig.r2[0] === TRIGGER_MODE_OFF && pausedTrig.l2[0] === TRIGGER_MODE_OFF &&
       finishedTrig.r2[0] === TRIGGER_MODE_OFF && finishedTrig.l2[0] === TRIGGER_MODE_OFF,
       'Adaptive triggers must release cleanly to Off (0x05) when paused or finished',
     );
     console.log(
-      `[DUALSENSE] WebHID triggers OK: USB(0x02/47B) + BT(0x31/77B/CRC32=0x${storedCrc.toString(16)}), ` +
-        `ABS=${absAsphalt.l2[9]}Hz(asphalt)/${absSnow.l2[9]}Hz(snow), Shift=0x25, Boost=${boostTrig.r2[9]}Hz, Pause=0x05`,
+      `[DUALSENSE] Unified V2 VCA + Smooth Triggers OK: gripR2=${fullGripAsphalt.r2EndForce}->med=${medGripAsphalt.r2EndForce}->drift=${driftTrig.r2EndForce}->ice=${iceTrig.r2EndForce}, ` +
+        `gravelBody=${gravelBody.weak.toFixed(2)}/${gravelBody.strong.toFixed(2)}, driftBody=${driftBody.weak.toFixed(2)}/${driftBody.strong.toFixed(2)}, BT CRC32=0x${storedCrc.toString(16)}`,
     );
   }
 

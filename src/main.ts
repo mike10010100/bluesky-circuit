@@ -683,8 +683,15 @@ class BlueSkyCircuitApp {
     this.settings = { ...this.settings, ...patch };
     saveSettings(this.settings);
     this.sound.applySettings(this.settings);
-    if ('hapticsEnabled' in patch && !this.settings.hapticsEnabled) {
-      this.haptics.stopAll();
+    if (
+      ('hapticsEnabled' in patch && !this.settings.hapticsEnabled) ||
+      ('triggerResistanceIntensity' in patch && (this.settings.triggerResistanceIntensity ?? 0.55) <= 0.01)
+    ) {
+      if (!this.settings.hapticsEnabled) {
+        this.haptics.stopAll();
+      } else {
+        void this.haptics.dualsense.releaseTriggers();
+      }
     }
     if ('atprotoRelayUrl' in patch) {
       this.leaderboard.setRelayUrl(this.settings.atprotoRelayUrl);
@@ -1598,14 +1605,20 @@ class BlueSkyCircuitApp {
   private async handleConnectDualSense(): Promise<void> {
     const cur = this.haptics.getDualSenseStatus();
     if (cur.connected) {
-      this.haptics.testDualSenseTriggers(this.settings.hapticsIntensity);
-      this.statusBanner = `PS5 ADAPTIVE TRIGGERS ACTIVE (${(cur.transport ?? 'hid').toUpperCase()}) · TEST PULSE SENT`;
+      this.haptics.testDualSenseTriggers(
+        this.settings.triggerResistanceIntensity,
+        this.settings.hapticsIntensity,
+      );
+      this.statusBanner = `PS5 ADAPTIVE TRIGGERS ACTIVE (${cur.transport === 'bluetooth' ? 'BT' : 'USB'}) · TEST PULSE SENT`;
       if (this.mode === 'menu') this.refreshMenu();
       return;
     }
-    const next = await this.haptics.connectDualSense();
+    const next = await this.haptics.connectDualSense(
+      this.settings.triggerResistanceIntensity,
+      this.settings.hapticsIntensity,
+    );
     if (next.connected) {
-      this.statusBanner = `PS5 ADAPTIVE TRIGGERS ENABLED (${(next.transport ?? 'hid').toUpperCase()}) · R2 GAS + L2 BRAKE RESISTANCE LIVE`;
+      this.statusBanner = `PS5 ADAPTIVE TRIGGERS & VCA HAPTICS ENABLED (${next.transport === 'bluetooth' ? 'BT' : 'USB'})`;
     } else if (next.lastError) {
       this.statusBanner = `PS5 TRIGGERS: ${next.lastError}`;
     }
@@ -1621,8 +1634,16 @@ class BlueSkyCircuitApp {
       (patch) => this.updateSettings(patch),
       {
         status: this.haptics.getDualSenseStatus(),
-        onConnect: () => void this.haptics.connectDualSense(),
-        onTest: () => this.haptics.testDualSenseTriggers(this.settings.hapticsIntensity),
+        onConnect: () =>
+          void this.haptics.connectDualSense(
+            this.settings.triggerResistanceIntensity,
+            this.settings.hapticsIntensity,
+          ),
+        onTest: () =>
+          this.haptics.testDualSenseTriggers(
+            this.settings.triggerResistanceIntensity,
+            this.settings.hapticsIntensity,
+          ),
       },
     );
   }
