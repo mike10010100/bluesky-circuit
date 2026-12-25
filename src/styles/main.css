@@ -3088,9 +3088,93 @@ dialog.picker-dialog {
 }
 
 /* Defer layout/paint strictly for off-screen cards in ALL 75 view (modern-web-guidance) */
-.car-picker-grid .car-card:nth-child(n + 9) {
+.car-picker-grid .car-card:nth-child(n + 9),
+.track-picker-grid .track-card:nth-child(n + 9) {
   content-visibility: auto;
   contain-intrinsic-size: auto none auto 286px;
+}
+
+/* 3D Isometric Circuit Preview Thumbnails (Track Picker & Lobby Card) */
+.track-thumb-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 7px;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 62%, rgba(20, 62, 134, 0.45), rgba(6, 15, 36, 0.96) 78%);
+  border: 1px solid rgba(125, 211, 252, 0.24);
+  margin-bottom: 2px;
+}
+
+.lobby-track-thumb-frame {
+  height: 78px;
+  aspect-ratio: auto;
+  margin-bottom: 1px;
+}
+
+.track-thumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 0.16s ease-out, transform 0.22s ease-out;
+}
+
+.track-thumb.is-ready {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .track-card:hover .track-thumb.is-ready,
+  .track-card:focus-visible .track-thumb.is-ready {
+    transform: scale(1.04);
+  }
+}
+
+.track-card.is-locked .track-thumb {
+  filter: saturate(0.22) brightness(0.58);
+}
+
+.track-thumb-surface {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
+.track-thumb-meta {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  color: #e2e8f0;
+  background: rgba(6, 15, 36, 0.82);
+  border: 1px solid rgba(125, 211, 252, 0.26);
+  backdrop-filter: blur(4px);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+.track-thumb-stats {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #bae6fd;
+  background: rgba(4, 12, 30, 0.8);
+  border: 1px solid rgba(125, 211, 252, 0.24);
+  font-family: ui-monospace, monospace;
 }
 
 /* HUD live surface chips */
@@ -3180,7 +3264,8 @@ dialog.picker-dialog {
   }
   .lobby-hero-card .compact-stats,
   .lobby-hero-card .synergy-tip,
-  .lobby-hero-card .pick-pb {
+  .lobby-hero-card .pick-pb,
+  .lobby-hero-card .lobby-track-thumb-frame {
     display: none;
   }
   .hero-picker-btn {
@@ -3428,7 +3513,8 @@ dialog.picker-dialog {
   }
   .lobby-hero-card .compact-stats,
   .lobby-hero-card .synergy-tip,
-  .lobby-hero-card .pick-pb {
+  .lobby-hero-card .pick-pb,
+  .lobby-hero-card .lobby-track-thumb-frame {
     display: none;
   }
   .hero-picker-btn {

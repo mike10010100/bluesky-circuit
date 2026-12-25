@@ -1,5 +1,10 @@
 import { CLASS_TIER_META, computeOffroadAffinity, SURFACE_META } from '../sim/surface';
 import type { DualSenseStatus } from '../input/dualsenseTriggers';
+import {
+  getCachedTrackThumbnail,
+  getTrackPreviewStats,
+  renderTrackThumbnail,
+} from '../render/trackThumbnails';
 import type {
   AspectPreset,
   CameraMode,
@@ -422,6 +427,9 @@ export function renderMainMenu(
         }</button>`
       : '';
 
+  const activeTrackThumb = renderTrackThumbnail(activeTrack);
+  const activeTrackStats = getTrackPreviewStats(activeTrack);
+
   container.innerHTML = `
     <div class="menu-shell lobby-shell">
       <div class="lobby-top-group">
@@ -468,6 +476,14 @@ export function renderMainMenu(
             <span class="hero-kicker">${escapeHtml(activeCup.name)}</span>
             <span class="surface-pill surface-${activeTrack.surface}">${surfMeta.label}</span>
           </div>
+          ${
+            activeTrackThumb
+              ? `<div class="track-thumb-frame lobby-track-thumb-frame">
+                  <img class="track-thumb is-ready" src="${activeTrackThumb}" width="280" height="158" alt="${escapeAttr(activeTrack.name)} circuit map" />
+                  <span class="track-thumb-stats">${(activeTrackStats.lengthMeters / 1000).toFixed(2)} KM${activeTrackStats.elevationGainMeters >= 4 ? ` · ▲${activeTrackStats.elevationGainMeters}M` : ''}</span>
+                </div>`
+              : ''
+          }
           <div class="hero-title">${escapeHtml(activeTrack.name)}</div>
           <div class="hero-sub">${escapeHtml(activeTrack.location)} · ${activeTrack.laps} LAPS${activeMedal !== 'none' ? ` · ${activeMedal.toUpperCase()}` : ''}</div>
           <div class="pick-pb">PB: <strong>${activePb ? formatLapTime(activePb.lapMs) : '--:--.--'}</strong> · GOLD: <span>${formatLapTime(activeTrack.parTimesMs.gold)}</span></div>
@@ -575,14 +591,26 @@ export function renderTrackPickerDialog(
     selectedTrackId: string;
     saveData: SaveProgressData;
     bestRecords: Record<string, LapRecord>;
+    getTrackThumbnail?: (trackId: string) => string | undefined;
   },
   callbacks: {
     onSelectCup: (cupId: string) => void;
     onSelectSurfaceFilter: (filter: TrackSurfaceKind | 'ALL') => void;
     onSelectTrack: (trackId: string) => void;
+    onPreviewTrack?: (trackId: string) => void;
   },
 ): void {
-  const { activeMode, cups, selectedCupId, surfaceFilter, tracks, selectedTrackId, saveData, bestRecords } = params;
+  const {
+    activeMode,
+    cups,
+    selectedCupId,
+    surfaceFilter,
+    tracks,
+    selectedTrackId,
+    saveData,
+    bestRecords,
+    getTrackThumbnail,
+  } = params;
   const isChamp = activeMode === 'championship';
   const activeCup = cups.find((c) => c.id === selectedCupId) ?? cups[0];
 
@@ -633,11 +661,16 @@ export function renderTrackPickerDialog(
           ? `<span class="medal-badge medal-${medal}">${medal.toUpperCase()}</span>`
           : '';
       const lockTag = !unlocked ? '<span class="lock-tag">LOCKED IN CUP</span>' : '';
+      const cachedThumb = getTrackThumbnail?.(t.id) ?? getCachedTrackThumbnail(t.id);
+      const stats = getTrackPreviewStats(t);
+      const statsLabel = `${(stats.lengthMeters / 1000).toFixed(2)} KM${stats.elevationGainMeters >= 4 ? ` · ▲${stats.elevationGainMeters}M` : ''}`;
       return `
-        <button type="button" class="pick-card ${selected} ${!unlocked ? 'is-locked' : ''}" data-track-id="${t.id}" ${!unlocked ? 'disabled' : ''}>
-          <div class="pick-top">
-            <span class="surface-pill surface-${t.surface}">${surf.label}</span>
-            <span class="pick-meta">${medalTag} ${lockTag || `${t.laps} LAPS`}</span>
+        <button type="button" class="pick-card track-card ${selected} ${!unlocked ? 'is-locked' : ''}" data-track-id="${t.id}" ${!unlocked ? 'disabled' : ''}>
+          <div class="track-thumb-frame">
+            <img class="track-thumb${cachedThumb ? ' is-ready' : ''}" data-track-thumb="${t.id}" width="280" height="158" alt="" decoding="async"${cachedThumb ? ` src="${cachedThumb}"` : ''} />
+            <span class="surface-pill track-thumb-surface surface-${t.surface}">${surf.label}</span>
+            <span class="track-thumb-meta">${medalTag} ${lockTag || `${t.laps} LAPS`}</span>
+            <span class="track-thumb-stats">${statsLabel}</span>
           </div>
           <div class="pick-title">${escapeHtml(t.name)}</div>
           <div class="pick-sub">${escapeHtml(t.location)} · ${escapeHtml(t.tagline)}</div>
@@ -672,7 +705,12 @@ export function renderTrackPickerDialog(
     btn.addEventListener('click', () => callbacks.onSelectCup(btn.dataset.cupId!));
   });
   body.querySelectorAll<HTMLButtonElement>('[data-track-id]').forEach((btn) => {
-    btn.addEventListener('click', () => callbacks.onSelectTrack(btn.dataset.trackId!));
+    const id = btn.dataset.trackId!;
+    btn.addEventListener('click', () => callbacks.onSelectTrack(id));
+    if (callbacks.onPreviewTrack) {
+      btn.addEventListener('mouseenter', () => callbacks.onPreviewTrack?.(id));
+      btn.addEventListener('focus', () => callbacks.onPreviewTrack?.(id));
+    }
   });
 }
 
