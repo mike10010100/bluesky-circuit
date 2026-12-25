@@ -199,8 +199,9 @@ class BlueSkyCircuitApp {
   private dailyChallenge: DailyChallengeInfo | null = null;
   private activeRunAnchor = '';
   private activeRefereeSession: RefereeSessionChallenge | null = null;
-  private injectedRefereeUrl = '';
+  private injectedRefereeUrl: string | undefined = undefined;
   private injectedDrandBaseUrl?: string;
+  private launchSeq = 0;
   private replayInspect: {
     proof: InputProofData;
     record: LapRecord;
@@ -254,9 +255,9 @@ class BlueSkyCircuitApp {
     this.auth = new AtprotoAuthManager({
       publicAppViewUrl: injectedEndpoints?.publicAppViewUrl,
     });
-    this.injectedRefereeUrl = injectedEndpoints?.refereeUrl ?? '';
+    this.injectedRefereeUrl = injectedEndpoints?.refereeUrl;
     this.injectedDrandBaseUrl = injectedEndpoints?.drandBaseUrl;
-    const effectiveRefereeUrl = this.injectedRefereeUrl || this.settings.refereeUrl;
+    const effectiveRefereeUrl = this.getEffectiveRefereeUrl();
 
     this.leaderboard = new AtprotoLeaderboardProvider(this.auth, undefined, {
       relayUrl: injectedEndpoints?.relayUrl ?? this.settings.atprotoRelayUrl,
@@ -601,7 +602,7 @@ class BlueSkyCircuitApp {
       this.leaderboard.setRelayUrl(this.settings.atprotoRelayUrl);
     }
     if ('refereeUrl' in patch) {
-      this.leaderboard.setTrustedRefereeUrl(this.injectedRefereeUrl || this.settings.refereeUrl);
+      this.leaderboard.setTrustedRefereeUrl(this.getEffectiveRefereeUrl());
     }
     if ('cameraMode' in patch && patch.cameraMode) {
       this.playerCameraModes[0] = patch.cameraMode;
@@ -1134,7 +1135,12 @@ class BlueSkyCircuitApp {
     return null;
   }
 
+  private getEffectiveRefereeUrl(): string {
+    return (this.injectedRefereeUrl ?? this.settings.refereeUrl).trim();
+  }
+
   private async launchRaceForCurrentSelection(opts?: { dailyAnchor?: string }): Promise<void> {
+    const myLaunchSeq = ++this.launchSeq;
     this.replayInspect = null;
     this.activeRefereeSession = null;
     this.activeRunAnchor = '';
@@ -1161,7 +1167,7 @@ class BlueSkyCircuitApp {
     const sameClassPool = ALL_CARS.filter((c) => c.carClass === humanSpecs[0].carClass);
     const aiPool = sameClassPool.length >= 6 ? sameClassPool : PROGRESS_CARS;
 
-    this.sim = new RaceSimulation({
+    const nextSim = new RaceSimulation({
       track,
       playerSpec: humanSpecs[0],
       humanSpecs,
@@ -1175,6 +1181,38 @@ class BlueSkyCircuitApp {
       timeAttack: isTA,
     });
 
+    // Resolve any Time Attack ghost BEFORE starting the Referee wall-clock timer so remote PDS fetches
+    // never drift the countdown or eat into the real-time pacing window.
+    const resolvedGhost = isTA ? await this.resolveTimeAttackGhost(nextSim) : null;
+    if (myLaunchSeq !== this.launchSeq) return;
+
+    // Bind cryptographic time/pacing anchor into ExecutionChainHasher H_0 right before 3..2..1..GO!
+    let nextRefereeSession: RefereeSessionChallenge | null = null;
+    let nextAnchor = '';
+    if (isTA) {
+      if (opts?.dailyAnchor) {
+        nextAnchor = opts.dailyAnchor;
+      } else {
+        const refUrl = this.getEffectiveRefereeUrl();
+        if (refUrl) {
+          const challenge = await startRefereeSession(refUrl, {
+            trackId: track.id,
+            carId: car.id,
+            did: this.auth.getSession()?.did,
+            manualTransmission: this.settings.manualTransmission,
+          });
+          if (myLaunchSeq !== this.launchSeq) return;
+          if (challenge) {
+            nextRefereeSession = challenge;
+            nextAnchor = challenge.anchor;
+          }
+        }
+      }
+    }
+
+    this.sim = nextSim;
+    this.activeRefereeSession = nextRefereeSession;
+    this.activeRunAnchor = nextAnchor;
     this.playerCameraModes = [
       this.settings.cameraMode,
       this.settings.cameraMode,
@@ -1191,28 +1229,6 @@ class BlueSkyCircuitApp {
     this.menuLayer.classList.add('hidden');
 
     this.ghostRecorder = !isSplit ? new GhostRecorder(track.id, car.id, driverHandle) : null;
-
-    // Bind cryptographic time/pacing anchor into ExecutionChainHasher H_0 for solo Time Attack!
-    if (isTA) {
-      if (opts?.dailyAnchor) {
-        this.activeRunAnchor = opts.dailyAnchor;
-      } else {
-        const refUrl = this.injectedRefereeUrl || this.settings.refereeUrl;
-        if (refUrl) {
-          const challenge = await startRefereeSession(refUrl, {
-            trackId: track.id,
-            carId: car.id,
-            did: this.auth.getSession()?.did,
-            manualTransmission: this.settings.manualTransmission,
-          });
-          if (challenge) {
-            this.activeRefereeSession = challenge;
-            this.activeRunAnchor = challenge.anchor;
-          }
-        }
-      }
-    }
-
     this.inputProofRecorder = isTA
       ? new InputProofRecorder(
           track.id,
@@ -1235,7 +1251,7 @@ class BlueSkyCircuitApp {
     this.syncTouchControlsVisibility();
     this.renderer.loadRace(this.sim);
 
-    this.activeGhost = await this.resolveTimeAttackGhost(this.sim);
+    this.activeGhost = resolvedGhost;
     if (this.activeGhost) {
       const ghostSpec = ALL_CARS.find((c) => c.id === this.activeGhost!.carId) ?? car;
       this.renderer.setGhostCar(this.activeGhost, ghostSpec.archetype);

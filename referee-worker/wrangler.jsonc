@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "bluesky-circuit-referee",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-24",
+  "upload_source_maps": true,
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    },
+    "issues": {
+      "enabled": true
+    }
+  },
+  "vars": {
+    "REFEREE_KEY_ID": "ref-v1",
+    "REFEREE_VERIFY_PHYSICS": "false"
+  }
+}

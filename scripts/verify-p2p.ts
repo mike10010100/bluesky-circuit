@@ -545,6 +545,7 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
             jetstreamUrl: wsBase,
             publicAppViewUrl: '',
             pdsOverrideUrl: httpBase,
+            refereeUrl: '',
             iceServers: [], // instant loopback host ICE candidates for hermetic verification
           };
           if (sess) {

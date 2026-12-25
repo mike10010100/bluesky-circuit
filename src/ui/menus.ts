@@ -1079,8 +1079,8 @@ export function renderSettingsForm(
       <input id="set-relay" type="text" placeholder="https://relay1.us-east.bsky.network" value="${escapeAttr(settings.atprotoRelayUrl)}" />
     </div>
     <div class="setting-row">
-      <label for="set-referee">ATProto Referee Worker URL (Optional Real-Time Pacing)</label>
-      <input id="set-referee" type="text" placeholder="https://bluesky-circuit-referee.<you>.workers.dev" value="${escapeAttr(settings.refereeUrl)}" />
+      <label for="set-referee">ATProto Referee Worker URL (Live Pacing · clear to disable)</label>
+      <input id="set-referee" type="text" placeholder="https://bluesky-circuit-referee.saas-economics-simulator.workers.dev" value="${escapeAttr(settings.refereeUrl)}" />
     </div>
     <div class="setting-row">
       <label for="set-vr-lock">VR Cockpit Horizon Lock (${vrSupported ? 'WebXR Ready' : 'No Headset Detected'})</label>

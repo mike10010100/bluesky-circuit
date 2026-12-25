@@ -72,6 +72,8 @@ export interface RaceConfig {
   noRemoteContact?: boolean;
   /** Unlimited hot-lapping Time Attack mode (laps never force race finish; every lap triggers PB/Ghost check) */
   timeAttack?: boolean;
+  /** Optional cached TrackSpline to avoid rebuilding spline tables during replay verification */
+  precomputedSpline?: TrackSpline;
 }
 
 const HUMAN_SPLIT_LIVERIES: Array<[string, string, string]> = [
@@ -100,7 +102,7 @@ export class RaceSimulation {
 
   constructor(config: RaceConfig) {
     this.config = config;
-    this.spline = new TrackSpline(config.track);
+    this.spline = config.precomputedSpline ?? new TrackSpline(config.track);
 
     const onlinePeers =
       config.onlinePeers && config.onlinePeers.length > 0

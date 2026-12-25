@@ -284,6 +284,7 @@ async function run(): Promise<void> {
           publicAppViewUrl: '',
           pdsOverrideUrl: httpBase,
           drandBaseUrl: httpBase,
+          refereeUrl: '',
         };
       },
       { httpBase: mockHttp, wsBase: mockWs },
@@ -585,6 +586,7 @@ async function run(): Promise<void> {
           publicAppViewUrl: '',
           pdsOverrideUrl: httpBase,
           drandBaseUrl: httpBase,
+          refereeUrl: '',
         };
       },
       { httpBase: mockHttp, wsBase: mockWs },

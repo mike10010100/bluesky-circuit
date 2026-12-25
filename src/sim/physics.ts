@@ -27,6 +27,11 @@ function wrapAngle(a: number): number {
  * - Dynamic longitudinal weight transfer, elevation load & v^2 aero downforce
  * - Heroic Sega-Rally / OutRun 2 controllable power-drifting + spring-damped G-force suspension
  */
+// Reusable zero-allocation scratch scalars for stepCarPhysics (synchronous single-threaded)
+const _smpCurr = { halfWidth: 0, bank: 0, curvature: 0, slope: 0 };
+const _smpAhead = { halfWidth: 0, bank: 0, curvature: 0, slope: 0 };
+const _smpNext = { halfWidth: 0, bank: 0, curvature: 0, slope: 0 };
+
 export function stepCarPhysics(
   car: CarState,
   input: DriverInput,
@@ -35,9 +40,11 @@ export function stepCarPhysics(
   raceTimeSec: number,
   totalLaps: number,
   manualTransmission: boolean,
+  skipWorldPose = false,
 ): void {
   const spec = car.spec;
-  const sample = spline.sampleAtS(car.s);
+  spline.sampleScalarAtS(car.s, _smpCurr);
+  const sample = _smpCurr;
   const absD = Math.abs(car.d);
 
   // Sync body-frame velocity if an external caller/test overwrote car.speed directly
@@ -65,8 +72,8 @@ export function stepCarPhysics(
   // ---- 1. NORMAL LOAD, ELEVATION COMPRESSION & AERO DOWNFORCE ----
   const airborne = car.yOffset > 0.04;
   const groundSpeedPrev = detHypot2(car.vLong, car.vLat);
-  const aheadSample = spline.sampleAtS(car.s + 6.5);
-  const slopeRate = ((aheadSample.slope - sample.slope) / 6.5) * Math.max(0, car.vLong);
+  spline.sampleScalarAtS(car.s + 6.5, _smpAhead);
+  const slopeRate = ((_smpAhead.slope - sample.slope) / 6.5) * Math.max(0, car.vLong);
   const vertLoad = airborne ? 0.06 : clamp(1.0 + slopeRate * 0.055, 0.56, 1.35);
   const bankCompression = 1.0 + Math.abs(detSin(sample.bank)) * 0.24;
   const targetNormalLoad = airborne ? 0.06 : vertLoad * bankCompression;
@@ -411,8 +418,8 @@ export function stepCarPhysics(
   }
 
   // ---- 9. CREST JUMP PHYSICS & LANDING SQUAT ----
-  const nextSample = spline.sampleAtS(car.s);
-  const slopeDrop = (sample.slope - nextSample.slope) * Math.max(0, vAlongTrack) * 0.68;
+  spline.sampleScalarAtS(car.s, _smpNext);
+  const slopeDrop = (sample.slope - _smpNext.slope) * Math.max(0, vAlongTrack) * 0.68;
   if (car.yOffset <= 0.001 && slopeDrop > 3.1 && vAlongTrack > 54) {
     car.vy = Math.min(4.4, (slopeDrop - 2.7) * 0.58);
   }
@@ -455,18 +462,20 @@ export function stepCarPhysics(
   // Lap & checkpoint progression
   updateLapProgress(car, prevS, spline.totalLength, raceTimeSec, totalLaps);
 
-  // Sync world-space transform (car nose = true physical `psi`; travelForward = true velocity trajectory)
-  const travelPsi =
-    spinF > 0.05
-      ? wrapAngle(car.psi - car.slipAngle * (0.82 + 0.18 * spinF))
-      : car.psi - car.slipAngle * 0.82;
-  const visualPose = spline.toWorldPose(car.s, car.d, car.yOffset, car.psi);
-  const travelPose = spline.toWorldPose(car.s, car.d, car.yOffset, travelPsi);
-  car.worldPos = visualPose.pos;
-  car.worldForward = visualPose.forward;
-  car.travelForward = travelPose.forward;
-  car.worldRight = visualPose.right;
-  car.worldUp = visualPose.up;
+  // Sync world-space transform (skip during headless BSC2 replay verification to save ~50% CPU)
+  if (!skipWorldPose) {
+    const travelPsi =
+      spinF > 0.05
+        ? wrapAngle(car.psi - car.slipAngle * (0.82 + 0.18 * spinF))
+        : car.psi - car.slipAngle * 0.82;
+    const visualPose = spline.toWorldPose(car.s, car.d, car.yOffset, car.psi);
+    const travelPose = spline.toWorldPose(car.s, car.d, car.yOffset, travelPsi);
+    car.worldPos = visualPose.pos;
+    car.worldForward = visualPose.forward;
+    car.travelForward = travelPose.forward;
+    car.worldRight = visualPose.right;
+    car.worldUp = visualPose.up;
+  }
 }
 
 function updatePowertrain(

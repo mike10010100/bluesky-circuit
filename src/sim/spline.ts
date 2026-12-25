@@ -265,6 +265,27 @@ export class TrackSpline {
     return ((s % L) + L) % L;
   }
 
+  /**
+   * Zero-allocation scalar track sample for 120 Hz physics & headless replay verification
+   * (returns bit-identical `halfWidth`, `bank`, `curvature`, `slope` without allocating Vec3 frames).
+   */
+  sampleScalarAtS(
+    sRaw: number,
+    out: { halfWidth: number; bank: number; curvature: number; slope: number },
+  ): void {
+    const s = this.wrapS(sRaw);
+    const fIdx = s / this.sampleStep;
+    const i0 = Math.floor(fIdx) % this.sampleCount;
+    const i1 = (i0 + 1) % this.sampleCount;
+    const a = fIdx - Math.floor(fIdx);
+    const s0 = this.samples[i0];
+    const s1 = this.samples[i1];
+    out.halfWidth = (s0.width + (s1.width - s0.width) * a) * 0.5;
+    out.bank = s0.bank + (s1.bank - s0.bank) * a;
+    out.curvature = s0.curvature + (s1.curvature - s0.curvature) * a;
+    out.slope = s0.slope + (s1.slope - s0.slope) * a;
+  }
+
   sampleAtS(sRaw: number): SplineSample {
     const s = this.wrapS(sRaw);
     const fIdx = s / this.sampleStep;

@@ -2,6 +2,10 @@ import { SIM_VERSION, type GameSettings, type LapRecord } from '../sim/types';
 
 const SETTINGS_KEY = 'bsc_settings_v1';
 const RECORDS_KEY = 'bsc_records_v1';
+const REFEREE_DEFAULT_MIGRATED_KEY = 'bsc_referee_default_v1';
+
+export const DEFAULT_REFEREE_URL =
+  'https://bluesky-circuit-referee.saas-economics-simulator.workers.dev';
 
 export const DEFAULT_SETTINGS: GameSettings = {
   cameraMode: 'chase-far',
@@ -23,7 +27,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   hapticsIntensity: 0.9,
   touchControls: 'auto',
   atprotoRelayUrl: 'https://relay1.us-east.bsky.network',
-  refereeUrl: '',
+  refereeUrl: DEFAULT_REFEREE_URL,
   autoPublishLaps: true,
 };
 
@@ -32,7 +36,14 @@ export function loadSettings(): GameSettings {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return { ...DEFAULT_SETTINGS };
     const parsed = JSON.parse(raw) as Partial<GameSettings>;
-    return { ...DEFAULT_SETTINGS, ...parsed };
+    const merged: GameSettings = { ...DEFAULT_SETTINGS, ...parsed };
+    // One-time upgrade for pre-deployment users whose stored settings had empty refereeUrl: ""
+    if (merged.refereeUrl === '' && !localStorage.getItem(REFEREE_DEFAULT_MIGRATED_KEY)) {
+      merged.refereeUrl = DEFAULT_REFEREE_URL;
+      localStorage.setItem(REFEREE_DEFAULT_MIGRATED_KEY, '1');
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
+    }
+    return merged;
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
@@ -40,6 +51,7 @@ export function loadSettings(): GameSettings {
 
 export function saveSettings(settings: GameSettings): void {
   try {
+    localStorage.setItem(REFEREE_DEFAULT_MIGRATED_KEY, '1');
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
   } catch {
     // Ignore private-mode storage errors
