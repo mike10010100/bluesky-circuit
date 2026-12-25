@@ -161,12 +161,12 @@ class BlueSkyCircuitApp {
   private carPickerDialog = document.getElementById('car-picker-dialog') as HTMLDialogElement;
   private carPickerBody = document.getElementById('car-picker-body')!;
 
-  private renderer: ArcadeRenderer;
+  private renderer!: ArcadeRenderer;
   private sound = new ArcadeSoundEngine();
   private haptics = new GamepadHapticsEngine();
-  private input: InputManager;
-  private touchControls: TouchControlsOverlay;
-  private hud: RaceHud;
+  private input!: InputManager;
+  private touchControls!: TouchControlsOverlay;
+  private hud!: RaceHud;
 
   private settings: GameSettings = loadSettings();
   private auth: AtprotoAuthManager;
@@ -358,18 +358,25 @@ class BlueSkyCircuitApp {
       },
     );
 
-    this.renderer = new ArcadeRenderer(this.canvas, {
-      onSessionStart: () => {
-        this.inXR = true;
-        this.renderer.renderer.setAnimationLoop(this.xrLoop);
-      },
-      onSessionEnd: () => {
-        this.inXR = false;
-        this.renderer.renderer.setAnimationLoop(null);
-        this.lastFrameMs = performance.now();
-        requestAnimationFrame(this.loop);
-      },
-    });
+    try {
+      this.renderer = new ArcadeRenderer(this.canvas, {
+        onSessionStart: () => {
+          this.inXR = true;
+          this.renderer.renderer.setAnimationLoop(this.xrLoop);
+        },
+        onSessionEnd: () => {
+          this.inXR = false;
+          this.renderer.renderer.setAnimationLoop(null);
+          this.lastFrameMs = performance.now();
+          requestAnimationFrame(this.loop);
+        },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.telemetry.report('webgl_context_lost', `init: ${msg}`);
+      this.renderWebglFallback(msg);
+      return;
+    }
     this.input = new InputManager({
       onCycleCamera: (slot) => this.cycleCamera(slot),
       onTogglePause: (viaEscape) => this.togglePause(viaEscape),
@@ -670,9 +677,28 @@ class BlueSkyCircuitApp {
     }
   }
 
+  private renderWebglFallback(reason: string): void {
+    this.menuLayer.classList.remove('hidden');
+    this.menuLayer.innerHTML = `
+      <div class="webgl-fallback-overlay" role="alert">
+        <div class="webgl-fallback-card">
+          <div class="logo-kicker">BLUE SKY CIRCUIT</div>
+          <h1>WEBGL REQUIRED</h1>
+          <p>Your browser couldn't start a 3D WebGL graphics context. Blue Sky Circuit needs WebGL / hardware acceleration enabled to render tracks and cars.</p>
+          <p>In Chrome or Firefox, make sure <strong>Use graphics acceleration when available</strong> is enabled in browser settings, then reload.</p>
+          <code>${reason.replace(/[<>&"']/g, '')}</code>
+          <button type="button" class="btn btn-primary" data-reload-webgl>RELOAD GAME</button>
+        </div>
+      </div>
+    `;
+    this.menuLayer.querySelector('[data-reload-webgl]')?.addEventListener('click', () => {
+      window.location.reload();
+    });
+  }
+
   private shouldShowTouchControls(): boolean {
-    if (this.mode !== 'race' || this.inXR) return false;
-    if (this.sim && this.sim.humanCars.length > 1) return false;
+    if (this.mode !== 'race' || this.inXR || this.finishHandled || this.replayInspect) return false;
+    if (this.sim && (this.sim.humanCars.length > 1 || this.sim.phase === 'finished')) return false;
     if (this.settings.touchControls === 'on') return true;
     if (this.settings.touchControls === 'off') return false;
     return isCoarsePointerDevice();
@@ -1934,6 +1960,7 @@ class BlueSkyCircuitApp {
   private handleRaceFinish(sim: RaceSimulation): void {
     if (this.finishHandled) return;
     this.finishHandled = true;
+    this.touchControls.setVisible(false);
     const p = sim.playerCar;
 
     const prog = applyRaceProgression(this.saveData, {

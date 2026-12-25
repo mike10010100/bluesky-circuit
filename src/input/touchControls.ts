@@ -75,6 +75,9 @@ export class TouchControlsOverlay {
   }
 
   private bindEvents(): void {
+    // Prevent Android Firefox / iOS Safari long-press context menu while holding GAS/DRIFT/steering
+    this.root.addEventListener('contextmenu', (e) => e.preventDefault());
+
     const updateSteerFromClientX = (clientX: number) => {
       const rect = this.steerPadEl.getBoundingClientRect();
       if (rect.width <= 1) return;
@@ -82,7 +85,9 @@ export class TouchControlsOverlay {
       const clamped = Math.max(-1, Math.min(1, norm));
       // Engine convention: +1 = left, -1 = right
       this.steerVal = Math.abs(clamped) < 0.08 ? 0 : -Math.sign(clamped) * Math.pow(Math.abs(clamped), 1.15);
-      this.steerKnobEl.style.transform = `translateX(${(clamped * 54).toFixed(1)}px)`;
+      const knobW = this.steerKnobEl.offsetWidth || 50;
+      const maxTravel = Math.max(22, (rect.width - knobW) * 0.5 - 8);
+      this.steerKnobEl.style.transform = `translateX(${(clamped * maxTravel).toFixed(1)}px)`;
       this.steerPadEl.setAttribute('aria-valuenow', String(Math.round(-this.steerVal * 100)));
     };
 
@@ -110,6 +115,9 @@ export class TouchControlsOverlay {
       if (e.pointerId === this.steerPointerId) releaseSteer();
     });
     this.steerPadEl.addEventListener('pointercancel', (e) => {
+      if (e.pointerId === this.steerPointerId) releaseSteer();
+    });
+    this.steerPadEl.addEventListener('lostpointercapture', (e) => {
       if (e.pointerId === this.steerPointerId) releaseSteer();
     });
 

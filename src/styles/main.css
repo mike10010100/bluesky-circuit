@@ -708,16 +708,29 @@ body,
 .hud-finish-overlay {
   position: absolute;
   inset: 0;
+  z-index: 30;
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: max(12px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(12px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
   background: rgba(4, 10, 26, 0.72);
   backdrop-filter: blur(8px);
   pointer-events: auto;
 }
 
+/* Guarantee the race finish overlay always renders above touch controls on every mobile browser */
+.hud-layer:has(.hud-finish-overlay:not(.hidden)) {
+  z-index: 30;
+}
+
+.viewport-frame:has(.hud-finish-overlay:not(.hidden)) .touch-controls {
+  display: none !important;
+}
+
 .finish-card {
   width: min(560px, 92vw);
+  max-height: min(92dvh, 740px);
+  overflow-y: auto;
   background: #0a1632;
   border: 2px solid var(--accent-gold);
   border-radius: 14px;
@@ -2266,7 +2279,16 @@ dialog.p2p-dialog {
   z-index: 12;
   touch-action: none;
   user-select: none;
+  -moz-user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.touch-controls button {
+  user-select: none;
+  -moz-user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .touch-left-zone {
@@ -2274,6 +2296,7 @@ dialog.p2p-dialog {
   left: max(16px, env(safe-area-inset-left, 0px));
   bottom: max(18px, env(safe-area-inset-bottom, 0px));
   pointer-events: auto;
+  touch-action: none;
 }
 
 .touch-steer-pad {
@@ -2331,6 +2354,7 @@ dialog.p2p-dialog {
   align-items: flex-end;
   gap: 10px;
   pointer-events: auto;
+  touch-action: none;
 }
 
 .touch-right-top {
@@ -2406,6 +2430,183 @@ dialog.p2p-dialog {
 .touch-btn.active {
   transform: scale(0.94);
   filter: brightness(1.25);
+}
+
+/* Portrait & narrow phones (<= 580px, incl. Firefox Android / iPhone):
+   Compact left steering pad + 2-row right-thumb cluster (<=143px wide) so steering NEVER sits behind pedals! */
+@media (max-width: 580px) {
+  .touch-left-zone {
+    left: max(10px, env(safe-area-inset-left, 0px));
+    bottom: max(14px, env(safe-area-inset-bottom, 0px));
+  }
+  .touch-steer-pad {
+    width: clamp(132px, 42vw, 174px);
+    height: 74px;
+    border-radius: 37px;
+  }
+  .touch-steer-knob {
+    width: 46px;
+    height: 46px;
+  }
+  .touch-steer-arrow {
+    font-size: 17px;
+  }
+  .touch-steer-arrow.left {
+    left: 12px;
+  }
+  .touch-steer-arrow.right {
+    right: 12px;
+  }
+  .touch-right-zone {
+    right: max(10px, env(safe-area-inset-right, 0px));
+    bottom: max(14px, env(safe-area-inset-bottom, 0px));
+    gap: 6px;
+  }
+  .touch-mini-toggle {
+    padding: 4px 10px;
+    min-block-size: 32px;
+    font-size: 9px;
+  }
+  .touch-pedals {
+    display: grid;
+    grid-template-columns: 64px 72px;
+    grid-template-rows: 46px 72px;
+    gap: 7px;
+    align-items: stretch;
+  }
+  .touch-brake {
+    grid-column: 1 / 2;
+    grid-row: 1 / 2;
+    width: 100%;
+    height: 46px;
+    font-size: 11px;
+    border-radius: 12px;
+  }
+  .touch-drift {
+    grid-column: 1 / 2;
+    grid-row: 2 / 3;
+    width: 100%;
+    height: 72px;
+    font-size: 12px;
+    border-radius: 14px;
+  }
+  .touch-gas {
+    grid-column: 2 / 3;
+    grid-row: 1 / 3;
+    width: 100%;
+    height: 100%;
+    font-size: 15px;
+    border-radius: 16px;
+  }
+  .finish-card {
+    padding: 16px 14px;
+  }
+  .finish-place {
+    font-size: 34px;
+    margin: 4px 0 10px;
+  }
+  .finish-actions {
+    flex-wrap: wrap;
+    justify-content: stretch;
+    gap: 8px;
+  }
+  .finish-actions .btn {
+    flex: 1 1 auto;
+    min-block-size: 44px;
+    padding: 9px 10px;
+    font-size: 11px;
+  }
+  /* Narrow portrait top HUD: stack Position over Lap/Time on left so top-left & top-right NEVER overlap! */
+  .hud-top-left {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 5px;
+  }
+  .hud-pos-card {
+    padding: 4px 10px;
+  }
+  .hud-pos-main {
+    font-size: 26px;
+  }
+  .hud-pos-ord,
+  .hud-pos-total {
+    font-size: 12px;
+  }
+  .hud-time-card {
+    min-width: 118px;
+    padding: 5px 9px;
+  }
+  .hud-lap-row {
+    font-size: 10px;
+  }
+  .hud-timer-row {
+    font-size: 10px;
+    gap: 6px;
+  }
+  .hud-timer-row strong {
+    font-size: 12px;
+  }
+  .hud-quick-btns {
+    gap: 4px;
+  }
+  .hud-chip-btn {
+    font-size: 10px;
+    padding: 6px 8px;
+  }
+  .hud-minimap {
+    width: 82px;
+    height: 82px;
+  }
+  .hud-top-center {
+    top: calc(max(8px, env(safe-area-inset-top, 0px)) + 108px);
+  }
+}
+
+.webgl-fallback-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: radial-gradient(circle at 50% 35%, #102552, #050a18 75%);
+  pointer-events: auto;
+}
+
+.webgl-fallback-card {
+  width: min(480px, 94vw);
+  background: #0a1632;
+  border: 2px solid var(--accent-cyan);
+  border-radius: 14px;
+  padding: 22px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.webgl-fallback-card h1 {
+  margin: 0;
+  font-size: 24px;
+  font-style: italic;
+  color: var(--accent-gold);
+}
+
+.webgl-fallback-card p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #dbeafe;
+}
+
+.webgl-fallback-card code {
+  font-size: 11px;
+  color: #93c5fd;
+  background: rgba(15, 31, 68, 0.8);
+  padding: 6px 8px;
+  border-radius: 6px;
+  word-break: break-word;
 }
 
 /* ==================== STREAMLINED ARCADE LOBBY & PICKER DIALOGS ==================== */
@@ -3066,10 +3267,10 @@ dialog.picker-dialog {
     transform-origin: bottom right;
   }
   .viewport-frame:has(.touch-controls:not(.hidden)) .hud-bottom-right {
-    left: 50%;
+    left: max(10px, env(safe-area-inset-left, 0px));
     right: auto;
-    bottom: max(12px, env(safe-area-inset-bottom, 0px));
-    transform: translateX(-50%) scale(0.82);
-    transform-origin: bottom center;
+    bottom: calc(max(14px, env(safe-area-inset-bottom, 0px)) + 88px);
+    transform: scale(0.72);
+    transform-origin: bottom left;
   }
 }
