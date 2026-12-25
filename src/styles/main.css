@@ -1286,7 +1286,7 @@ dialog.arcade-dialog h1 {
 
 /* ==================== LEADERBOARD & GHOST DIALOG (MODERN-WEB-GUIDANCE) ==================== */
 dialog.ghost-dialog {
-  width: min(680px, 94vw);
+  width: min(820px, 94vw);
   max-height: 90vh;
 }
 
@@ -1358,7 +1358,7 @@ dialog.ghost-dialog {
 
 .lb-table th,
 .lb-table td {
-  padding: 8px 10px;
+  padding: 8px 9px;
   text-align: left;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   white-space: nowrap;
