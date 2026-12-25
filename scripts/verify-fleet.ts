@@ -1,6 +1,27 @@
 import { ALL_CARS, PROGRESS_CARS } from '../src/content/cars';
 import { ALL_TRACKS, getTracksForCup, TRACK_CUPS, TRACK_THEMES } from '../src/content/tracks';
 import { computeCarHaptics, createHapticSlotMemory } from '../src/input/haptics';
+import {
+  buildDualSenseTriggerReport,
+  computeDualSenseCrc32,
+  computeDualSenseTriggerEffects,
+  detectDualSenseTransport,
+  DS5_FLAG0_TRIGGERS_ONLY,
+  DUALSENSE_BT_CRC_SEED,
+  DUALSENSE_BT_OUTPUT_PAYLOAD_SIZE,
+  DUALSENSE_BT_OUTPUT_REPORT_ID,
+  DUALSENSE_BT_OUTPUT_TAG,
+  DUALSENSE_USB_OUTPUT_PAYLOAD_SIZE,
+  DUALSENSE_USB_OUTPUT_REPORT_ID,
+  encodeTriggerOff,
+  encodeTriggerSlopeFeedback,
+  encodeTriggerVibration,
+  encodeTriggerWeapon,
+  TRIGGER_MODE_FEEDBACK,
+  TRIGGER_MODE_OFF,
+  TRIGGER_MODE_VIBRATION,
+  TRIGGER_MODE_WEAPON,
+} from '../src/input/dualsenseTriggers';
 import { RaceSimulation } from '../src/sim/raceState';
 import { TrackSpline } from '../src/sim/spline';
 import { FIXED_DT, type CarClass, type ChassisArchetype } from '../src/sim/types';
@@ -378,6 +399,91 @@ async function run(): Promise<void> {
       `[HAPTICS] DualSense contract OK: quiet=0, curbPeak=${curbPeak.strong.toFixed(2)}/0, ` +
         `slip=${slipLow.weak.toFixed(2)}->${slipHigh.weak.toFixed(2)}, shift=${shiftFrame.strong.toFixed(2)}, ` +
         `landing=${landFrame.strong.toFixed(2)}, ABS-L2=${brakeFrame.leftTrigger.toFixed(2)}, Boost-R2=${boostFrame.rightTrigger.toFixed(2)}, hit=${hitFrame.strong.toFixed(2)}`,
+    );
+
+    // 5h. PS5 DualSense WebHID Adaptive Triggers (USB 0x02 + Bluetooth 0x31 + CRC32 + Sony 10-zone encoders)
+    const offBlk = encodeTriggerOff();
+    assert(offBlk.length === 11 && offBlk[0] === TRIGGER_MODE_OFF, 'Trigger Off must be 11 bytes starting with 0x05');
+
+    const slopeBlk = encodeTriggerSlopeFeedback(1, 8, 1, 8);
+    assert(slopeBlk[0] === TRIGGER_MODE_FEEDBACK, 'SlopeFeedback must use mode 0x21');
+    assert(slopeBlk[1] === 0xfe && slopeBlk[2] === 0x03, `Expected activeZones 0x03FE (zones 1..9), got 0x${((slopeBlk[2] << 8) | slopeBlk[1]).toString(16)}`);
+
+    const vibBlk = encodeTriggerVibration(2, 5, 28);
+    assert(vibBlk[0] === TRIGGER_MODE_VIBRATION && vibBlk[9] === 28, `Vibration must put frequency 28 Hz at byte +9, got mode=0x${vibBlk[0].toString(16)} freq=${vibBlk[9]}`);
+
+    const weapBlk = encodeTriggerWeapon(3, 6, 6);
+    assert(weapBlk[0] === TRIGGER_MODE_WEAPON && weapBlk[1] === ((1 << 3) | (1 << 6)) && weapBlk[3] === 5, 'Weapon detent encoding mismatch');
+
+    // USB 0x02 report framing: 47B payload, valid_flag0 = 0x0C (triggers only, zero rumble overwrite), R2@10..20, L2@21..31
+    const usbPkt = buildDualSenseTriggerReport('usb', slopeBlk, vibBlk, 3);
+    assert(usbPkt.reportId === DUALSENSE_USB_OUTPUT_REPORT_ID, 'USB reportId must be 0x02');
+    assert(usbPkt.data.length === DUALSENSE_USB_OUTPUT_PAYLOAD_SIZE, `USB payload must be 47 bytes, got ${usbPkt.data.length}`);
+    assert(usbPkt.data[0] === DS5_FLAG0_TRIGGERS_ONLY && (usbPkt.data[0] & 0x03) === 0, 'USB valid_flag0 must ONLY set triggers (0x0C), never rumble bits');
+    assert(usbPkt.data[10] === TRIGGER_MODE_FEEDBACK && usbPkt.data[21] === TRIGGER_MODE_VIBRATION && usbPkt.data[30] === 28, 'USB R2/L2 byte offsets mismatch');
+
+    // Bluetooth 0x31 report framing: 77B payload, seq in high nibble, tag 0x10, common@2, R2@12..22, L2@23..33, trailing LE CRC32 seeded with [0xA2, 0x31]
+    const btPkt = buildDualSenseTriggerReport('bluetooth', weapBlk, slopeBlk, 7);
+    assert(btPkt.reportId === DUALSENSE_BT_OUTPUT_REPORT_ID, 'BT reportId must be 0x31');
+    assert(btPkt.data.length === DUALSENSE_BT_OUTPUT_PAYLOAD_SIZE, `BT payload must be 77 bytes, got ${btPkt.data.length}`);
+    assert(btPkt.data[0] === 0x70 && btPkt.data[1] === DUALSENSE_BT_OUTPUT_TAG, 'BT seq/tag header mismatch');
+    assert(btPkt.data[2] === DS5_FLAG0_TRIGGERS_ONLY && (btPkt.data[2] & 0x03) === 0, 'BT valid_flag0 must ONLY set triggers (0x0C)');
+    assert(btPkt.data[12] === TRIGGER_MODE_WEAPON && btPkt.data[23] === TRIGGER_MODE_FEEDBACK, 'BT R2/L2 byte offsets mismatch');
+    const expectedCrc = computeDualSenseCrc32([DUALSENSE_BT_CRC_SEED, DUALSENSE_BT_OUTPUT_REPORT_ID], btPkt.data.subarray(0, 73));
+    const storedCrc = (btPkt.data[73] | (btPkt.data[74] << 8) | (btPkt.data[75] << 16) | (btPkt.data[76] << 24)) >>> 0;
+    assert(storedCrc === expectedCrc, `BT CRC32 mismatch: stored=0x${storedCrc.toString(16)} expected=0x${expectedCrc.toString(16)}`);
+
+    // Transport auto-detection check
+    assert(
+      detectDualSenseTransport({ collections: [{ usagePage: 1, usage: 5, outputReports: [{ reportId: 0x31 }] }] }) === 'bluetooth',
+      'Failed to detect Bluetooth transport via reportId 0x31',
+    );
+    assert(
+      detectDualSenseTransport({ collections: [{ usagePage: 1, usage: 5, inputReports: [{ reportId: 1, items: [{ reportSize: 8, reportCount: 63 }] }] }] }) === 'usb',
+      'Failed to detect USB transport via 504-bit input report heuristic',
+    );
+
+    // Physics-to-trigger adaptive modes: cruise, ABS (asphalt vs snow-ice), upshift detent, drift/gravel, boost, pause/finished Off
+    car.collisionImpulse = 0;
+    car.braking = false;
+    car.longG = 0;
+    car.tireSlip = 0.1;
+    car.isDrifting = false;
+    car.offTrack = false;
+    car.spinFactor = 0;
+    car.boostTimer = 0;
+    car.speed = 65;
+
+    const cruiseTrig = computeDualSenseTriggerEffects(car, hSettings, false, { surface: 'asphalt', phase: 'racing' });
+    assert(cruiseTrig.r2[0] === TRIGGER_MODE_FEEDBACK && cruiseTrig.l2[0] === TRIGGER_MODE_FEEDBACK, 'Expected progressive 0x21 SlopeFeedback during asphalt cruise');
+
+    car.braking = true;
+    car.longG = -1.5;
+    const absAsphalt = computeDualSenseTriggerEffects(car, hSettings, false, { surface: 'asphalt', phase: 'racing' });
+    const absSnow = computeDualSenseTriggerEffects(car, hSettings, false, { surface: 'ice', phase: 'racing' });
+    assert(absAsphalt.l2[0] === TRIGGER_MODE_VIBRATION && absSnow.l2[0] === TRIGGER_MODE_VIBRATION, 'Expected 0x26 ABS Vibration under hard braking');
+    assert(absSnow.l2[9] < absAsphalt.l2[9], `Expected lower ABS frequency on snow-ice (${absSnow.l2[9]}Hz) than asphalt (${absAsphalt.l2[9]}Hz)`);
+    car.braking = false;
+    car.longG = 0;
+
+    const shiftTrig = computeDualSenseTriggerEffects(car, hSettings, false, { surface: 'asphalt', phase: 'racing', shiftKickActive: true });
+    assert(shiftTrig.r2[0] === TRIGGER_MODE_WEAPON, 'Expected 0x25 Weapon detent notch on R2 during gear upshift');
+
+    car.boostTimer = 0.7;
+    const boostTrig = computeDualSenseTriggerEffects(car, hSettings, false, { surface: 'asphalt', phase: 'racing' });
+    assert(boostTrig.r2[0] === TRIGGER_MODE_VIBRATION && boostTrig.r2[9] >= 36, `Expected high-freq turbo hum on R2 during boost, got mode=0x${boostTrig.r2[0].toString(16)} freq=${boostTrig.r2[9]}`);
+    car.boostTimer = 0;
+
+    const pausedTrig = computeDualSenseTriggerEffects(car, hSettings, true, { surface: 'asphalt', phase: 'racing' });
+    const finishedTrig = computeDualSenseTriggerEffects(car, hSettings, false, { surface: 'asphalt', phase: 'finished' });
+    assert(
+      pausedTrig.r2[0] === TRIGGER_MODE_OFF && pausedTrig.l2[0] === TRIGGER_MODE_OFF &&
+      finishedTrig.r2[0] === TRIGGER_MODE_OFF && finishedTrig.l2[0] === TRIGGER_MODE_OFF,
+      'Adaptive triggers must release cleanly to Off (0x05) when paused or finished',
+    );
+    console.log(
+      `[DUALSENSE] WebHID triggers OK: USB(0x02/47B) + BT(0x31/77B/CRC32=0x${storedCrc.toString(16)}), ` +
+        `ABS=${absAsphalt.l2[9]}Hz(asphalt)/${absSnow.l2[9]}Hz(snow), Shift=0x25, Boost=${boostTrig.r2[9]}Hz, Pause=0x05`,
     );
   }
 

@@ -1,4 +1,8 @@
-import type { CarState, GameSettings } from '../sim/types';
+import type { CarState, GameSettings, TrackSurfaceKind } from '../sim/types';
+import {
+  DualSenseWebHidManager,
+  type DualSenseStatus,
+} from './dualsenseTriggers';
 
 export interface HapticFrame {
   strong: number;       // 0..1 Left heavy low-freq motor (curbs, gear kicks, impacts, landings)
@@ -203,8 +207,8 @@ export function computeCarHaptics(
 }
 
 /**
- * Multi-player Gamepad Haptics Engine supporting PS5 DualSense (`dual-rumble` + `trigger-rumble`)
- * and all standard Web Gamepad API controllers across slots 0..3.
+ * Multi-player Gamepad Haptics Engine supporting PS5 DualSense (`dual-rumble` + `trigger-rumble`
+ * + full WebHID Adaptive Trigger resistance via USB/Bluetooth) and all standard Web Gamepad API controllers.
  */
 export class GamepadHapticsEngine {
   private slots: HapticSlotMemory[] = [
@@ -213,6 +217,27 @@ export class GamepadHapticsEngine {
     createHapticSlotMemory(),
     createHapticSlotMemory(),
   ];
+  readonly dualsense = new DualSenseWebHidManager();
+
+  init(): void {
+    void this.dualsense.initAutoReconnect();
+  }
+
+  getDualSenseStatus(): DualSenseStatus {
+    return this.dualsense.getStatus();
+  }
+
+  onDualSenseStatusChange(fn: (status: DualSenseStatus) => void): () => void {
+    return this.dualsense.onStatusChange(fn);
+  }
+
+  connectDualSense(): Promise<DualSenseStatus> {
+    return this.dualsense.requestConnect();
+  }
+
+  testDualSenseTriggers(intensity = 0.85): void {
+    this.dualsense.pulseTestEffect(intensity);
+  }
 
   reset(): void {
     for (let i = 0; i < this.slots.length; i++) {
@@ -226,10 +251,32 @@ export class GamepadHapticsEngine {
     settings: GameSettings,
     nowMs: number,
     isPaused: boolean,
+    surface?: TrackSurfaceKind,
+    phase?: 'countdown' | 'racing' | 'finished',
   ): void {
-    if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return;
-    const rawPads = Array.from(navigator.getGamepads());
+    const dsConnected = this.dualsense.isConnected();
+    const rawPads =
+      typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function'
+        ? Array.from(navigator.getGamepads())
+        : [];
     const connectedPads = rawPads.filter((g): g is Gamepad => g !== null && g.connected);
+
+    // Compute P1 haptics first so gear-shift memory (`shiftKickUntilMs`) is fresh on the exact shift frame
+    let p1Frame: HapticFrame | null = null;
+    if (humanCars.length > 0 && (dsConnected || connectedPads.length > 0)) {
+      p1Frame = computeCarHaptics(humanCars[0], this.slots[0], settings, nowMs, isPaused);
+    }
+
+    // 1. Update PS5 DualSense WebHID Adaptive Triggers for P1 (independent of Gamepad API chassis rumble!)
+    if (humanCars.length > 0 && dsConnected) {
+      const shiftKickActive = nowMs < this.slots[0].shiftKickUntilMs;
+      this.dualsense.updateFromCar(humanCars[0], settings, nowMs, isPaused, {
+        surface,
+        phase,
+        shiftKickActive,
+      });
+    }
+
     if (connectedPads.length === 0) return;
 
     for (let slot = 0; slot < Math.min(humanCars.length, connectedPads.length, 4); slot++) {
@@ -239,7 +286,10 @@ export class GamepadHapticsEngine {
       if (!actuator || typeof actuator.playEffect !== 'function') continue;
 
       const mem = this.slots[slot];
-      const frame = computeCarHaptics(humanCars[slot], mem, settings, nowMs, isPaused);
+      const frame =
+        slot === 0 && p1Frame
+          ? p1Frame
+          : computeCarHaptics(humanCars[slot], mem, settings, nowMs, isPaused);
       const isActive =
         frame.strong > 0.015 ||
         frame.weak > 0.015 ||
@@ -262,7 +312,8 @@ export class GamepadHapticsEngine {
 
       mem.wasActive = true;
       mem.lastSentMs = nowMs;
-      this.dispatchEffect(actuator, frame);
+      // When WebHID owns DualSense adaptive triggers on slot 0, use dual-rumble only for chassis motors
+      this.dispatchEffect(actuator, frame, slot === 0 && dsConnected);
     }
   }
 
@@ -302,6 +353,7 @@ export class GamepadHapticsEngine {
     for (const mem of this.slots) {
       mem.wasActive = false;
     }
+    void this.dualsense.releaseTriggers();
     if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return;
     const rawPads = Array.from(navigator.getGamepads());
     for (const pad of rawPads) {
@@ -312,10 +364,14 @@ export class GamepadHapticsEngine {
     }
   }
 
-  private dispatchEffect(actuator: ExtendedVibrationActuator, frame: HapticFrame): void {
+  private dispatchEffect(
+    actuator: ExtendedVibrationActuator,
+    frame: HapticFrame,
+    dualRumbleOnly = false,
+  ): void {
     const effects = actuator.effects;
     const supportsTrigger =
-      Array.isArray(effects) && effects.includes('trigger-rumble');
+      !dualRumbleOnly && Array.isArray(effects) && effects.includes('trigger-rumble');
     const duration = frame.highPriority ? 75 : 58;
 
     try {

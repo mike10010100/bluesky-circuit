@@ -1,4 +1,5 @@
 import { CLASS_TIER_META, computeOffroadAffinity, SURFACE_META } from '../sim/surface';
+import type { DualSenseStatus } from '../input/dualsenseTriggers';
 import type {
   AspectPreset,
   CameraMode,
@@ -47,6 +48,7 @@ export interface MenuState {
   saveData: SaveProgressData;
   bestRecords: Record<string, LapRecord>;
   vrSupported: boolean;
+  dualsenseStatus?: DualSenseStatus;
   atprotoSession: AtprotoSessionInfo | null;
   jetstreamConnected: boolean;
   p2pSnapshot: P2PSessionSnapshot;
@@ -77,6 +79,7 @@ export interface MenuCallbacks {
   onOpenGhostDialog: () => void;
   onOpenAuthDialog: () => void;
   onEnterVR: () => void;
+  onConnectDualSense?: () => void;
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
 }
 
@@ -135,6 +138,7 @@ export function renderMainMenu(
     saveData,
     bestRecords,
     vrSupported,
+    dualsenseStatus,
     atprotoSession,
     jetstreamConnected,
     p2pSnapshot,
@@ -397,6 +401,27 @@ export function renderMainMenu(
           ? `START ${splitPlayerCount}P SPLIT-SCREEN <span>${escapeHtml(activeTrack.name)}</span>`
           : `START RACE <span>${escapeHtml(activeTrack.name)} · ${tierMeta.shortLabel}</span>`;
 
+  const dsTransportShort =
+    dualsenseStatus?.transport === 'bluetooth'
+      ? 'BT'
+      : dualsenseStatus?.transport === 'usb'
+        ? 'USB'
+        : 'HID';
+  const dualsenseBtnHtml =
+    dualsenseStatus &&
+    dualsenseStatus.webHidSupported &&
+    (dualsenseStatus.connected || dualsenseStatus.dualsenseGamepadDetected)
+      ? `<button type="button" class="btn btn-dualsense ${dualsenseStatus.connected ? 'active' : ''}" data-connect-dualsense title="${
+          dualsenseStatus.connected
+            ? `PS5 DualSense adaptive triggers active (${dsTransportShort}) — click to pulse test`
+            : 'Enable full PS5 DualSense adaptive trigger resistance (USB / Bluetooth WebHID)'
+        }">${
+          dualsenseStatus.connected
+            ? `PS5 TRIGGERS · ${dsTransportShort}`
+            : 'PS5 TRIGGERS'
+        }</button>`
+      : '';
+
   container.innerHTML = `
     <div class="menu-shell lobby-shell">
       <div class="lobby-top-group">
@@ -407,6 +432,7 @@ export function renderMainMenu(
           </div>
           <div class="header-actions">
             ${authBtnHtml}
+            ${dualsenseBtnHtml}
             ${vrSupported ? '<button type="button" class="btn btn-primary" data-enter-vr>VR</button>' : ''}
             <button type="button" class="btn btn-ghost" data-open-ghost>LEADERBOARD</button>
             <button type="button" class="btn btn-ghost" data-open-settings>SETTINGS</button>
@@ -470,6 +496,7 @@ export function renderMainMenu(
   container.querySelector('[data-start-daily]')?.addEventListener('click', () => callbacks.onStartDailyChallenge());
   container.querySelector('[data-open-settings]')!.addEventListener('click', () => callbacks.onOpenSettings());
   container.querySelector('[data-open-auth]')?.addEventListener('click', () => callbacks.onOpenAuthDialog());
+  container.querySelector('[data-connect-dualsense]')?.addEventListener('click', () => callbacks.onConnectDualSense?.());
   container.querySelectorAll('[data-open-ghost]').forEach((el) => {
     el.addEventListener('click', () => callbacks.onOpenGhostDialog());
   });
@@ -1170,8 +1197,29 @@ export function renderSettingsForm(
   settings: GameSettings,
   vrSupported: boolean,
   onChange: (patch: Partial<GameSettings>) => void,
+  dualsense?: {
+    status: DualSenseStatus;
+    onConnect: () => void;
+    onTest: () => void;
+  },
 ): void {
   const hapticPct = Math.round((settings.hapticsIntensity ?? 0.85) * 100);
+  const dsStatus = dualsense?.status;
+  const dsShort =
+    dsStatus?.transport === 'bluetooth'
+      ? 'BT'
+      : dsStatus?.transport === 'usb'
+        ? 'USB'
+        : 'HID';
+  const dsBadgeText = !dsStatus
+    ? ''
+    : !dsStatus.webHidSupported
+      ? 'CHROME / EDGE DESKTOP REQUIRED'
+      : dsStatus.connected
+        ? `ACTIVE · ${dsShort}`
+        : dsStatus.dualsenseGamepadDetected
+          ? 'DUALSENSE DETECTED'
+          : 'USB / BLUETOOTH WEBHID';
   body.innerHTML = `
     <div class="setting-row">
       <label for="set-tag">Racer Tag (Offline / Local)</label>
@@ -1201,7 +1249,7 @@ export function renderSettingsForm(
       </select>
     </div>
     <div class="setting-row">
-      <label for="set-manual">Manual Gears (Q / E or LB / RB)</label>
+      <label for="set-manual">Manual Gears (Q / E or L1 / R1)</label>
       <input id="set-manual" type="checkbox" ${settings.manualTransmission ? 'checked' : ''} />
     </div>
     <div class="setting-row">
@@ -1223,6 +1271,24 @@ export function renderSettingsForm(
       <label for="set-haptics-str">Haptics Strength (<span data-haptics-pct>${hapticPct}%</span>)</label>
       <input id="set-haptics-str" type="range" min="0" max="1" step="0.05" value="${settings.hapticsIntensity}" />
     </div>
+    ${
+      dsStatus
+        ? `<div class="setting-row setting-row-stack">
+            <div class="setting-row-head">
+              <label>PS5 Adaptive Triggers (R2 Gas / L2 Brake)</label>
+              <span class="ds-pill ${dsStatus.connected ? 'ds-pill-on' : ''}">${escapeHtml(dsBadgeText)}</span>
+            </div>
+            <div class="setting-sub-actions">
+              <button type="button" id="btn-connect-dualsense" class="btn btn-small ${dsStatus.connected ? 'btn-dualsense active' : 'btn-primary'}" ${dsStatus.webHidSupported ? '' : 'disabled'}>
+                ${dsStatus.connected ? `RECONNECT (${dsShort})` : 'ENABLE PS5 ADAPTIVE TRIGGERS'}
+              </button>
+              ${dsStatus.connected ? '<button type="button" id="btn-test-dualsense" class="btn btn-small">TEST TRIGGERS</button>' : ''}
+            </div>
+            ${dsStatus.lastError ? `<div class="setting-hint setting-hint-err" role="status">${escapeHtml(dsStatus.lastError)}</div>` : ''}
+            <div class="setting-hint">Gamepad: Stick/D-Pad Steer · R2 Gas · L2/□ Brake · L1/✕/○ Handbrake-Drift · △ Cam</div>
+          </div>`
+        : ''
+    }
     <div class="setting-row">
       <label for="set-touch">On-Screen Touch Controls (Mobile / Tablet)</label>
       <select id="set-touch">
@@ -1291,6 +1357,12 @@ export function renderSettingsForm(
     const val = Number((e.target as HTMLInputElement).value);
     pctSpan.textContent = `${Math.round(val * 100)}%`;
     onChange({ hapticsIntensity: val });
+  });
+  body.querySelector<HTMLButtonElement>('#btn-connect-dualsense')?.addEventListener('click', () => {
+    dualsense?.onConnect();
+  });
+  body.querySelector<HTMLButtonElement>('#btn-test-dualsense')?.addEventListener('click', () => {
+    dualsense?.onTest();
   });
   body.querySelector<HTMLSelectElement>('#set-touch')!.addEventListener('change', (e) => {
     onChange({ touchControls: (e.target as HTMLSelectElement).value as 'auto' | 'on' | 'off' });

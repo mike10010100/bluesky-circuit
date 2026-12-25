@@ -177,15 +177,17 @@ export class InputManager {
           steer = -1;
         }
 
+        // Analog triggers (R2 = gas, L2 = brake) + face buttons (GTA / PlayStation style):
+        // Cross / A (0), Circle / B (1), and L1 / LB (4) all act as handbrake/drift;
+        // Square / X (2) acts as alternate brake; Triangle / Y (3) cycles camera.
         const rt = pad.buttons[7]?.value ?? 0;
-        const btnA = pad.buttons[0]?.pressed ? 1 : 0;
-        throttle = Math.max(throttle, rt, btnA);
+        throttle = Math.max(throttle, rt);
 
         const lt = pad.buttons[6]?.value ?? 0;
-        const btnX = pad.buttons[2]?.pressed ? 1 : 0;
-        brake = Math.max(brake, lt, btnX);
+        const btnSquare = pad.buttons[2]?.pressed ? 1 : 0;
+        brake = Math.max(brake, lt, btnSquare);
 
-        if (pad.buttons[1]?.pressed || pad.buttons[4]?.pressed) {
+        if (pad.buttons[0]?.pressed || pad.buttons[1]?.pressed || pad.buttons[4]?.pressed) {
           drift = true;
         }
 

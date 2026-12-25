@@ -102,6 +102,7 @@ declare global {
       playerCameraModes: CameraMode[];
       phase: string | null;
       speedKmh: number;
+      playerDrifting: boolean;
       humanCount: number;
       humanSpeedsKmh: number[];
       lap: number;
@@ -116,6 +117,8 @@ declare global {
       carCount: number;
       progressCarCount: number;
       hapticsEnabled: boolean;
+      dualsenseConnected: boolean;
+      dualsenseTransport: string | null;
       atprotoSignedIn: boolean;
       atprotoHandle: string | null;
       jetstreamConnected: boolean;
@@ -410,7 +413,21 @@ class BlueSkyCircuitApp {
     window.addEventListener('resize', () => this.applyAspectPreset());
     window.addEventListener('hashchange', () => void this.checkUrlHash());
     window.addEventListener('beforeunload', () => {
+      this.haptics.stopAll();
       if (this.p2p.isActive()) void this.p2p.leave();
+    });
+    this.haptics.init();
+    this.haptics.onDualSenseStatusChange(() => {
+      if (this.mode === 'menu') this.refreshMenu();
+      if (this.settingsDialog.open) this.refreshSettingsDialog();
+    });
+    window.addEventListener('gamepadconnected', () => {
+      if (this.mode === 'menu') this.refreshMenu();
+      if (this.settingsDialog.open) this.refreshSettingsDialog();
+    });
+    window.addEventListener('gamepaddisconnected', () => {
+      if (this.mode === 'menu') this.refreshMenu();
+      if (this.settingsDialog.open) this.refreshSettingsDialog();
     });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
@@ -750,6 +767,7 @@ class BlueSkyCircuitApp {
         saveData: this.saveData,
         bestRecords: this.bestRecords,
         vrSupported: this.vrSupported,
+        dualsenseStatus: this.haptics.getDualSenseStatus(),
         atprotoSession: this.auth.getSession(),
         jetstreamConnected: this.leaderboard.getSyncStatus().jetstreamConnected,
         p2pSnapshot: this.p2p.getSnapshot(),
@@ -813,6 +831,7 @@ class BlueSkyCircuitApp {
         onOpenGhostDialog: () => void this.openGhostDialog(),
         onOpenAuthDialog: () => this.openAuthDialog(),
         onEnterVR: () => void this.handleEnterVR(),
+        onConnectDualSense: () => void this.handleConnectDualSense(),
         onUpdateSettings: (patch) => this.updateSettings(patch),
       },
     );
@@ -1519,8 +1538,40 @@ class BlueSkyCircuitApp {
     return true;
   }
 
+  private async handleConnectDualSense(): Promise<void> {
+    const cur = this.haptics.getDualSenseStatus();
+    if (cur.connected) {
+      this.haptics.testDualSenseTriggers(this.settings.hapticsIntensity);
+      this.statusBanner = `PS5 ADAPTIVE TRIGGERS ACTIVE (${(cur.transport ?? 'hid').toUpperCase()}) · TEST PULSE SENT`;
+      if (this.mode === 'menu') this.refreshMenu();
+      return;
+    }
+    const next = await this.haptics.connectDualSense();
+    if (next.connected) {
+      this.statusBanner = `PS5 ADAPTIVE TRIGGERS ENABLED (${(next.transport ?? 'hid').toUpperCase()}) · R2 GAS + L2 BRAKE RESISTANCE LIVE`;
+    } else if (next.lastError) {
+      this.statusBanner = `PS5 TRIGGERS: ${next.lastError}`;
+    }
+    if (this.mode === 'menu') this.refreshMenu();
+    if (this.settingsDialog.open) this.refreshSettingsDialog();
+  }
+
+  private refreshSettingsDialog(): void {
+    renderSettingsForm(
+      this.settingsBody,
+      this.settings,
+      this.vrSupported,
+      (patch) => this.updateSettings(patch),
+      {
+        status: this.haptics.getDualSenseStatus(),
+        onConnect: () => void this.haptics.connectDualSense(),
+        onTest: () => this.haptics.testDualSenseTriggers(this.settings.hapticsIntensity),
+      },
+    );
+  }
+
   private openSettings(): void {
-    renderSettingsForm(this.settingsBody, this.settings, this.vrSupported, (patch) => this.updateSettings(patch));
+    this.refreshSettingsDialog();
     if (!this.settingsDialog.open) {
       this.settingsDialog.showModal();
     }
@@ -2014,6 +2065,7 @@ class BlueSkyCircuitApp {
       playerCameraModes: [...this.playerCameraModes],
       phase: this.sim?.phase ?? null,
       speedKmh: this.sim ? Math.round(this.sim.playerCar.speed * 3.6) : 0,
+      playerDrifting: Boolean(this.sim?.playerCar.isDrifting),
       humanCount: this.sim?.humanCars.length ?? 0,
       humanSpeedsKmh: this.sim ? this.sim.humanCars.map((c) => Math.round(c.speed * 3.6)) : [],
       lap: this.sim?.playerCar.lap ?? 0,
@@ -2028,6 +2080,8 @@ class BlueSkyCircuitApp {
       carCount: ALL_CARS.length,
       progressCarCount: PROGRESS_CARS.length,
       hapticsEnabled: this.settings.hapticsEnabled,
+      dualsenseConnected: this.haptics.getDualSenseStatus().connected,
+      dualsenseTransport: this.haptics.getDualSenseStatus().transport,
       atprotoSignedIn: this.auth.isSignedIn(),
       atprotoHandle: this.auth.getSession()?.handle ?? null,
       jetstreamConnected: this.leaderboard.getSyncStatus().jetstreamConnected,
@@ -2203,7 +2257,14 @@ class BlueSkyCircuitApp {
     }
 
     this.sound.updateVehicle(this.sim.playerCar, this.paused);
-    this.haptics.update(this.sim.humanCars, this.settings, nowMs, this.paused);
+    this.haptics.update(
+      this.sim.humanCars,
+      this.settings,
+      nowMs,
+      this.paused,
+      this.sim.config.track.surface,
+      this.sim.phase,
+    );
     this.renderer.renderRace(this.sim, this.paused ? 0 : dt, nowMs, this.settings, {
       playerCameraModes: this.playerCameraModes,
       activeGhost: this.activeGhost,
