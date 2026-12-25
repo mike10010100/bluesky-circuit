@@ -12,7 +12,8 @@
     "verify:atproto": "tsx scripts/verify-atproto.ts",
     "verify:referee": "tsx scripts/verify-referee.ts",
     "verify:p2p": "tsx scripts/verify-p2p.ts",
-    "verify:browser": "tsx scripts/verify-browser.ts"
+    "verify:browser": "tsx scripts/verify-browser.ts",
+    "verify:mobile": "tsx scripts/verify-mobile.ts"
   },
   "dependencies": {
     "@atproto/oauth-client-browser": "^0.6.2",

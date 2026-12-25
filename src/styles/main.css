@@ -2260,16 +2260,18 @@ dialog.p2p-dialog {
   }
 }
 
-/* Whenever touch controls are visible (mobile OR forced ON), hide keyboard legend & center speedo cleanly between thumb zones */
+/* Whenever touch controls are visible (mobile OR forced ON), hide keyboard legend & dock speedo
+   above the left steering pad so the center of the screen (where the player's car sits!) is NEVER obscured! */
 .viewport-frame:has(.touch-controls:not(.hidden)) .hud-bottom-left {
   display: none;
 }
 
 .viewport-frame:has(.touch-controls:not(.hidden)) .hud-bottom-right {
-  left: 50%;
+  left: max(16px, env(safe-area-inset-left, 0px));
   right: auto;
-  bottom: max(14px, env(safe-area-inset-bottom, 0px));
-  transform: translateX(-50%);
+  bottom: calc(max(18px, env(safe-area-inset-bottom, 0px)) + 88px);
+  transform: scale(0.76);
+  transform-origin: bottom left;
 }
 
 .touch-controls {
@@ -3049,26 +3051,29 @@ dialog.picker-dialog {
   }
 }
 
-/* Short landscape phones (e.g. 844x390 iPhone rotated sideways): keep 3-column dock & START RACE above the fold! */
+/* Short landscape phones & in-app browsers (e.g. 844x390 iPhone or 800x310 Bluesky Custom Tab):
+   keep 3-column lobby dock above fold AND compact HUD/minimap/touch controls so nothing overlaps! */
 @media (max-height: 520px) and (min-width: 560px) {
   .menu-layer {
-    padding: max(8px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(8px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
+    padding: max(6px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(6px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
   }
   .lobby-shell {
-    gap: 6px;
+    gap: 5px;
   }
   .lobby-top-group {
-    gap: 6px;
+    gap: 5px;
   }
   .logo-kicker {
     display: none;
   }
   .logo-title {
-    font-size: 24px;
+    font-size: 22px;
+    line-height: 1;
   }
   .header-actions .btn {
-    padding: 5px 10px;
-    font-size: 11px;
+    padding: 4px 10px;
+    font-size: 10px;
+    min-block-size: 32px;
   }
   .mode-tabs {
     flex-wrap: nowrap;
@@ -3080,25 +3085,33 @@ dialog.picker-dialog {
     display: none;
   }
   .mode-tab {
-    padding: 5px 10px;
-    font-size: 11px;
+    padding: 4px 10px;
+    font-size: 10px;
+    min-block-size: 30px;
     white-space: nowrap;
   }
   .daily-chip-btn {
-    padding: 4px 10px;
+    padding: 3px 9px;
     font-size: 10px;
+    min-block-size: 30px;
     max-width: 100%;
   }
   .lobby-dock {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.15fr);
-    gap: 8px;
+    gap: 7px;
   }
   .lobby-card {
-    padding: 9px 11px;
-    gap: 5px;
+    padding: 7px 10px;
+    gap: 4px;
+  }
+  .hero-kicker {
+    font-size: 9px;
   }
   .hero-title {
-    font-size: 15px;
+    font-size: 14px;
+  }
+  .hero-sub {
+    font-size: 10px;
   }
   .lobby-hero-card .compact-stats,
   .lobby-hero-card .synergy-tip,
@@ -3106,8 +3119,9 @@ dialog.picker-dialog {
     display: none;
   }
   .hero-picker-btn {
-    padding: 6px 8px;
+    padding: 5px 8px;
     font-size: 10px;
+    min-block-size: 32px;
   }
   .quick-config {
     gap: 5px;
@@ -3115,13 +3129,126 @@ dialog.picker-dialog {
   .quick-config label {
     font-size: 9px;
   }
-  .quick-config select {
+  .quick-config select,
+  .quick-config input {
     padding: 4px 6px;
     font-size: 11px;
+    min-block-size: 32px;
   }
   .btn-start {
-    padding: 9px 12px;
-    font-size: 15px;
+    padding: 8px 10px;
+    font-size: 14px;
+    min-block-size: 42px;
+  }
+  /* Compact landscape race HUD & touch controls so minimap NEVER hits AUTO-GAS and car stays 100% clear! */
+  .hud-top-left {
+    top: max(8px, env(safe-area-inset-top, 0px));
+    left: max(12px, env(safe-area-inset-left, 0px));
+    gap: 6px;
+  }
+  .hud-pos-card {
+    padding: 4px 10px;
+  }
+  .hud-pos-main {
+    font-size: 28px;
+  }
+  .hud-pos-ord,
+  .hud-pos-total {
+    font-size: 12px;
+  }
+  .hud-time-card {
+    padding: 4px 10px;
+    min-width: 126px;
+  }
+  .hud-lap-row,
+  .hud-timer-row {
+    font-size: 10px;
+  }
+  .hud-timer-row strong {
+    font-size: 12px;
+  }
+  .hud-top-right {
+    top: max(8px, env(safe-area-inset-top, 0px));
+    right: max(12px, env(safe-area-inset-right, 0px));
+    gap: 5px;
+  }
+  .hud-chip-btn {
+    padding: 4px 9px;
+    font-size: 10px;
+    min-block-size: 32px;
+  }
+  .hud-minimap {
+    width: 72px;
+    height: 72px;
+  }
+  .touch-left-zone {
+    left: max(12px, env(safe-area-inset-left, 0px));
+    bottom: max(10px, env(safe-area-inset-bottom, 0px));
+  }
+  .touch-steer-pad {
+    width: 158px;
+    height: 64px;
+    border-radius: 32px;
+  }
+  .touch-steer-knob {
+    width: 46px;
+    height: 46px;
+  }
+  .touch-right-zone {
+    right: max(12px, env(safe-area-inset-right, 0px));
+    bottom: max(10px, env(safe-area-inset-bottom, 0px));
+    gap: 5px;
+  }
+  .touch-mini-toggle {
+    padding: 3px 10px;
+    font-size: 9px;
+    min-block-size: 28px;
+  }
+  .touch-pedals {
+    gap: 7px;
+  }
+  .touch-brake {
+    width: 54px;
+    height: 54px;
+    font-size: 11px;
+  }
+  .touch-drift {
+    width: 60px;
+    height: 60px;
+    font-size: 11px;
+  }
+  .touch-gas {
+    width: 68px;
+    height: 74px;
+    font-size: 14px;
+  }
+  .viewport-frame:has(.touch-controls:not(.hidden)) .hud-bottom-right {
+    left: max(12px, env(safe-area-inset-left, 0px));
+    right: auto;
+    bottom: calc(max(10px, env(safe-area-inset-bottom, 0px)) + 72px);
+    transform: scale(0.66);
+    transform-origin: bottom left;
+  }
+  dialog.picker-dialog,
+  dialog.arcade-dialog {
+    max-height: 94dvh;
+    padding: 12px 14px;
+    gap: 8px;
+  }
+  dialog.arcade-dialog h1 {
+    font-size: 20px;
+  }
+  dialog.arcade-dialog .dialog-sub {
+    margin-top: 2px;
+    font-size: 10px;
+  }
+  .finish-card {
+    padding: 12px 16px;
+    max-height: 94dvh;
+  }
+  .finish-place {
+    font-size: 30px;
+    margin: 2px 0 8px;
   }
 }
 
@@ -3272,5 +3399,13 @@ dialog.picker-dialog {
     bottom: calc(max(14px, env(safe-area-inset-bottom, 0px)) + 88px);
     transform: scale(0.72);
     transform-origin: bottom left;
+  }
+}
+
+/* Ultra-narrow portrait screens (e.g. 320x568 SE): keep compact speedo cleanly below center car */
+@media (max-width: 350px) {
+  .viewport-frame:has(.touch-controls:not(.hidden)) .hud-bottom-right {
+    bottom: calc(max(12px, env(safe-area-inset-bottom, 0px)) + 80px);
+    transform: scale(0.60);
   }
 }
