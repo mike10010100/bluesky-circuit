@@ -10,7 +10,7 @@ Zero database, zero user custody — players still store their own lap records o
 
 ## Live Production Endpoint
 
-- **Live Worker:** `https://bluesky-circuit-referee.saas-economics-simulator.workers.dev`
+- **Live Worker:** `https://circuit-ref.mike10010100.com`
 - **Health:** `GET /health`
 - **Public Key:** `GET /.well-known/referee-pubkey.json` (`kid: "ref-v1"`, `Ed25519`)
 

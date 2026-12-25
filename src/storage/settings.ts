@@ -3,9 +3,10 @@ import { SIM_VERSION, type GameSettings, type LapRecord } from '../sim/types';
 const SETTINGS_KEY = 'bsc_settings_v1';
 const RECORDS_KEY = 'bsc_records_v1';
 const REFEREE_DEFAULT_MIGRATED_KEY = 'bsc_referee_default_v1';
-
-export const DEFAULT_REFEREE_URL =
+const LEGACY_WORKERS_DEV_REFEREE_URL =
   'https://bluesky-circuit-referee.saas-economics-simulator.workers.dev';
+
+export const DEFAULT_REFEREE_URL = 'https://circuit-ref.mike10010100.com';
 
 export const DEFAULT_SETTINGS: GameSettings = {
   cameraMode: 'chase-far',
@@ -37,8 +38,12 @@ export function loadSettings(): GameSettings {
     if (!raw) return { ...DEFAULT_SETTINGS };
     const parsed = JSON.parse(raw) as Partial<GameSettings>;
     const merged: GameSettings = { ...DEFAULT_SETTINGS, ...parsed };
-    // One-time upgrade for pre-deployment users whose stored settings had empty refereeUrl: ""
-    if (merged.refereeUrl === '' && !localStorage.getItem(REFEREE_DEFAULT_MIGRATED_KEY)) {
+    // Auto-upgrade pre-deployment empty refereeUrl or the legacy *.workers.dev default to circuit-ref.mike10010100.com
+    const normalizedRef = merged.refereeUrl.replace(/\/+$/, '');
+    if (
+      normalizedRef === LEGACY_WORKERS_DEV_REFEREE_URL ||
+      (normalizedRef === '' && !localStorage.getItem(REFEREE_DEFAULT_MIGRATED_KEY))
+    ) {
       merged.refereeUrl = DEFAULT_REFEREE_URL;
       localStorage.setItem(REFEREE_DEFAULT_MIGRATED_KEY, '1');
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));

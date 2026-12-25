@@ -3,6 +3,12 @@
   "name": "bluesky-circuit-referee",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-24",
+  "routes": [
+    {
+      "pattern": "circuit-ref.mike10010100.com",
+      "custom_domain": true
+    }
+  ],
   "upload_source_maps": true,
   "observability": {
     "enabled": true,

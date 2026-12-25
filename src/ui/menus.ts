@@ -1080,7 +1080,7 @@ export function renderSettingsForm(
     </div>
     <div class="setting-row">
       <label for="set-referee">ATProto Referee Worker URL (Live Pacing · clear to disable)</label>
-      <input id="set-referee" type="text" placeholder="https://bluesky-circuit-referee.saas-economics-simulator.workers.dev" value="${escapeAttr(settings.refereeUrl)}" />
+      <input id="set-referee" type="text" placeholder="https://circuit-ref.mike10010100.com" value="${escapeAttr(settings.refereeUrl)}" />
     </div>
     <div class="setting-row">
       <label for="set-vr-lock">VR Cockpit Horizon Lock (${vrSupported ? 'WebXR Ready' : 'No Headset Detected'})</label>
