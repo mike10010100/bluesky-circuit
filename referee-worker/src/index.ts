@@ -66,6 +66,16 @@ const CORS_HEADERS: Record<string, string> = {
 };
 
 const MAX_BODY_BYTES = 64 * 1024;
+const MAX_TELEMETRY_BODY_BYTES = 4 * 1024;
+const ALLOWED_TELEMETRY_KINDS = new Set([
+  'pageerror',
+  'unhandledrejection',
+  'webgl_context_lost',
+  'pds_error',
+  'p2p_error',
+  'referee_error',
+  'worker_error',
+]);
 const MAX_PROOF_TICKS = 36_000;
 const MAX_PROOF_ENCODED_LEN = 48_000;
 const COUNTDOWN_MS = 3200;
@@ -257,7 +267,7 @@ function jsonRes(body: unknown, status = 200, extraHeaders?: Record<string, stri
   });
 }
 
-async function readBoundedJsonBody<T>(request: Request): Promise<T> {
+async function readBoundedJsonBody<T>(request: Request, maxBytes = MAX_BODY_BYTES): Promise<T> {
   if (!request.body) return (await request.json()) as T;
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -268,7 +278,7 @@ async function readBoundedJsonBody<T>(request: Request): Promise<T> {
       if (done) break;
       if (value) {
         total += value.byteLength;
-        if (total > MAX_BODY_BYTES) throw new Error('PAYLOAD_TOO_LARGE');
+        if (total > maxBytes) throw new Error('PAYLOAD_TOO_LARGE');
         chunks.push(value);
       }
     }
@@ -576,6 +586,44 @@ export async function handleRefereeRequest(
       simMs,
       verifyDurationMs: verifyMs,
     });
+  }
+
+  // Zero-cost privacy-safe client crash & error logging -> Cloudflare Workers Observability (Logs & Issues)
+  if (request.method === 'POST' && url.pathname === '/v1/telemetry/error') {
+    let body: Record<string, unknown>;
+    try {
+      body = await readBoundedJsonBody<Record<string, unknown>>(request, MAX_TELEMETRY_BODY_BYTES);
+    } catch (err) {
+      const code = err instanceof Error && err.message === 'PAYLOAD_TOO_LARGE' ? 413 : 400;
+      return jsonRes({ ok: false, reason: code === 413 ? 'PAYLOAD_TOO_LARGE' : 'INVALID_JSON' }, code);
+    }
+    const kind = typeof body.kind === 'string' ? body.kind.trim() : '';
+    const rawMsg = typeof body.message === 'string' ? body.message.trim() : '';
+    if (!ALLOWED_TELEMETRY_KINDS.has(kind) || !rawMsg) {
+      return jsonRes({ ok: false, reason: 'INVALID_TELEMETRY' }, 400);
+    }
+    const clean = (v: unknown, max: number): string | undefined =>
+      typeof v === 'string' && v.trim()
+        ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max)
+        : undefined;
+
+    console.error(
+      JSON.stringify({
+        event: 'client_error',
+        appVersion: clean(body.appVersion, 24) ?? 'unknown',
+        simVersion: clean(body.simVersion, 16) ?? 'unknown',
+        kind,
+        message: clean(body.message, 240),
+        stack: clean(body.stack, 700),
+        mode: clean(body.mode, 24),
+        gameMode: clean(body.gameMode, 24),
+        trackId: clean(body.trackId, 48),
+        carId: clean(body.carId, 48),
+        uaFamily: clean(body.uaFamily, 48),
+        viewport: clean(body.viewport, 24),
+      }),
+    );
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
 
   return jsonRes({ ok: false, reason: 'NOT_FOUND' }, 404);

@@ -2779,29 +2779,198 @@ dialog.picker-dialog {
   border: 1px solid #67e8f9;
 }
 
-@media (max-width: 980px) {
+@media (max-width: 980px) and (min-height: 521px) {
   .lobby-dock {
-    grid-template-columns: 1fr;
-    max-height: 62vh;
-    overflow-y: auto;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .lobby-launch-card {
+    grid-column: 1 / -1;
   }
 }
 
-/* Mobile viewport adaptations (safe areas + compact HUD + menu scroll down to 320px) */
-@media (max-width: 760px) {
-  .menu-shell {
-    padding: max(12px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
-    gap: 10px;
+/* Short landscape phones (e.g. 844x390 iPhone rotated sideways): keep 3-column dock & START RACE above the fold! */
+@media (max-height: 520px) and (min-width: 560px) {
+  .menu-layer {
+    padding: max(8px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(8px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
   }
-  .logo-title {
-    font-size: 26px;
-  }
-  .header-actions {
+  .lobby-shell {
     gap: 6px;
   }
+  .lobby-top-group {
+    gap: 6px;
+  }
+  .logo-kicker {
+    display: none;
+  }
+  .logo-title {
+    font-size: 24px;
+  }
   .header-actions .btn {
-    padding: 7px 10px;
+    padding: 5px 10px;
+    font-size: 11px;
+  }
+  .mode-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    gap: 5px;
+  }
+  .mode-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .mode-tab {
+    padding: 5px 10px;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .daily-chip-btn {
+    padding: 4px 10px;
     font-size: 10px;
+    max-width: 100%;
+  }
+  .lobby-dock {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.15fr);
+    gap: 8px;
+  }
+  .lobby-card {
+    padding: 9px 11px;
+    gap: 5px;
+  }
+  .hero-title {
+    font-size: 15px;
+  }
+  .lobby-hero-card .compact-stats,
+  .lobby-hero-card .synergy-tip,
+  .lobby-hero-card .pick-pb {
+    display: none;
+  }
+  .hero-picker-btn {
+    padding: 6px 8px;
+    font-size: 10px;
+  }
+  .quick-config {
+    gap: 5px;
+  }
+  .quick-config label {
+    font-size: 9px;
+  }
+  .quick-config select {
+    padding: 4px 6px;
+    font-size: 11px;
+  }
+  .btn-start {
+    padding: 9px 12px;
+    font-size: 15px;
+  }
+}
+
+/* Mobile portrait & narrow screens (320px - 760px): START RACE always visible on first load with zero scrolling! */
+@media (max-width: 760px) {
+  .menu-layer {
+    padding: max(10px, env(safe-area-inset-top, 0px)) max(10px, env(safe-area-inset-right, 0px)) max(12px, env(safe-area-inset-bottom, 0px)) max(10px, env(safe-area-inset-left, 0px));
+  }
+  .menu-shell,
+  .lobby-shell {
+    gap: 8px;
+  }
+  .lobby-top-group {
+    gap: 8px;
+  }
+  .menu-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .logo-kicker {
+    display: none;
+  }
+  .logo-title {
+    font-size: 24px;
+    line-height: 1;
+  }
+  .header-actions {
+    width: 100%;
+    gap: 6px;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+  }
+  .header-actions .btn {
+    flex: 1 1 auto;
+    padding: 6px 8px;
+    font-size: 10px;
+    text-align: center;
+  }
+  .lobby-nav-row {
+    gap: 6px;
+  }
+  .mode-tabs {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    gap: 6px;
+    padding-bottom: 2px;
+  }
+  .mode-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .mode-tab {
+    flex: 0 0 auto;
+    padding: 7px 11px;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .daily-chip-btn {
+    width: 100%;
+    justify-content: space-between;
+    padding: 5px 10px;
+    font-size: 10px;
+    overflow: hidden;
+  }
+  .daily-chip-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lobby-dock {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    max-height: none;
+    overflow: visible;
+  }
+  .lobby-card {
+    padding: 10px 11px;
+    gap: 6px;
+  }
+  .lobby-launch-card {
+    grid-column: 1 / -1;
+  }
+  .hero-card-head {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .hero-kicker {
+    font-size: 9px;
+  }
+  .hero-title {
+    font-size: 14px;
+  }
+  .hero-sub {
+    font-size: 10px;
+  }
+  .lobby-hero-card .compact-stats,
+  .lobby-hero-card .synergy-tip,
+  .lobby-hero-card .pick-pb {
+    display: none;
+  }
+  .hero-picker-btn {
+    padding: 7px 8px;
+    font-size: 10px;
+  }
+  .btn-start {
+    padding: 11px 14px;
+    font-size: 16px;
   }
   .hud-top-left {
     top: max(8px, env(safe-area-inset-top, 0px));

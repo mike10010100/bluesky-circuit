@@ -69,6 +69,7 @@ import {
   saveLocalLapRecord,
   saveSettings,
 } from './storage/settings';
+import { ClientErrorTelemetry } from './storage/telemetry';
 import { formatLapTime, RaceHud, type ReplayInspectHudState } from './ui/hud';
 import {
   installCopyCommandHandlers,
@@ -169,6 +170,7 @@ class BlueSkyCircuitApp {
 
   private settings: GameSettings = loadSettings();
   private auth: AtprotoAuthManager;
+  private telemetry: ClientErrorTelemetry;
   private leaderboard: AtprotoLeaderboardProvider;
   private leaderboardScope: LeaderboardScope = 'global';
   private p2p: P2PRaceSession;
@@ -283,6 +285,13 @@ class BlueSkyCircuitApp {
     this.injectedRefereeUrl = injectedEndpoints?.refereeUrl;
     this.injectedDrandBaseUrl = injectedEndpoints?.drandBaseUrl;
     const effectiveRefereeUrl = this.getEffectiveRefereeUrl();
+    this.telemetry = new ClientErrorTelemetry(effectiveRefereeUrl, () => ({
+      mode: this.mode,
+      gameMode: this.gameMode,
+      trackId: this.selectedTrackId,
+      carId: this.selectedCarId,
+    }));
+    this.telemetry.installGlobalListeners(this.canvas);
 
     this.leaderboard = new AtprotoLeaderboardProvider(this.auth, undefined, {
       relayUrl: injectedEndpoints?.relayUrl ?? this.settings.atprotoRelayUrl,
@@ -630,7 +639,9 @@ class BlueSkyCircuitApp {
       this.leaderboard.setRelayUrl(this.settings.atprotoRelayUrl);
     }
     if ('refereeUrl' in patch) {
-      this.leaderboard.setTrustedRefereeUrl(this.getEffectiveRefereeUrl());
+      const eff = this.getEffectiveRefereeUrl();
+      this.leaderboard.setTrustedRefereeUrl(eff);
+      this.telemetry.setEndpoint(eff);
     }
     if ('cameraMode' in patch && patch.cameraMode) {
       this.playerCameraModes[0] = patch.cameraMode;
@@ -1794,6 +1805,7 @@ class BlueSkyCircuitApp {
           );
           this.statusBanner = `LAP ${lapTimeStr}${proofTag} PUBLISHED TO YOUR BLUESKY PDS (${res.record.uri?.slice(0, 42) ?? 'OK'})`;
         } else if (res.publishError) {
+          this.telemetry.report('pds_error', res.publishError);
           this.setLapToast(
             `LAP ${lapTimeStr} SAVED LOCALLY · PDS ERROR: ${res.publishError.slice(0, 110)}`,
             'err',

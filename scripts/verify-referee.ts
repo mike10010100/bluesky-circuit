@@ -271,6 +271,34 @@ async function run(): Promise<void> {
     console.log(
       `[PASS] Stateless Cloudflare Referee Worker + Ed25519 BSCS1 Stamp E2E verified (legit LIVE ★ attested; speedup bot, 0.25x slow-mo TAS, wrong nonce, tampered Ed25519 sig & rogue issuer ALL REJECTED!)`,
     );
+
+    // 4j. Privacy-safe free client error telemetry endpoint -> 204 valid, 400 invalid kind, 413 oversized
+    const telOk = await fetch(`${baseUrl}/v1/telemetry/error`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        appVersion: '1.0.0',
+        simVersion: SIM_VERSION,
+        kind: 'pageerror',
+        message: 'Synthetic verification beacon',
+        mode: 'menu',
+        uaFamily: 'desktop/linux/chrome',
+      }),
+    });
+    assert(telOk.status === 204, `Expected 204 for valid telemetry beacon, got ${telOk.status}`);
+    const telBad = await fetch(`${baseUrl}/v1/telemetry/error`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'bogus_kind', message: 'nope' }),
+    });
+    assert(telBad.status === 400, `Expected 400 for bogus telemetry kind, got ${telBad.status}`);
+    const telHuge = await fetch(`${baseUrl}/v1/telemetry/error`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'pageerror', message: 'x'.repeat(5000) }),
+    });
+    assert(telHuge.status === 413, `Expected 413 for oversized telemetry payload, got ${telHuge.status}`);
+    console.log('[PASS] Free Cloudflare error telemetry endpoint verified (204 valid, 400 invalid kind, 413 >4KB cap)');
   } finally {
     server.close();
   }
