@@ -252,6 +252,7 @@ class BlueSkyCircuitApp {
   private lapToast: { text: string; kind: 'info' | 'ok' | 'err'; expiresMs: number } | null = null;
   private lastPublishNotice: { text: string; kind: 'info' | 'ok' | 'err' } | null = null;
   private pendingLapSave: Promise<void> | null = null;
+  private carThumbQueueRaf = 0;
 
   private lastFrameMs = performance.now();
 
@@ -305,6 +306,18 @@ class BlueSkyCircuitApp {
       repoCacheTtlMs: injectedEndpoints?.repoCacheTtlMs,
       maxEntriesPerTrack: injectedEndpoints?.maxEntriesPerTrack,
       trustedRefereeUrl: effectiveRefereeUrl,
+    });
+
+    this.carPickerDialog.addEventListener('close', () => {
+      if (this.carThumbQueueRaf) {
+        cancelAnimationFrame(this.carThumbQueueRaf);
+        this.carThumbQueueRaf = 0;
+      }
+      if (this.mode === 'menu') {
+        const track = ALL_TRACKS.find((t) => t.id === this.selectedTrackId) ?? ALL_TRACKS[0];
+        const car = ALL_CARS.find((c) => c.id === this.selectedCarId) ?? PROGRESS_CARS[0];
+        this.renderer.setMenuShowcase(car, track);
+      }
     });
 
     this.p2p = new P2PRaceSession(
@@ -830,6 +843,53 @@ class BlueSkyCircuitApp {
     if (!this.trackPickerDialog.open) this.trackPickerDialog.showModal();
   }
 
+  private queueGarageThumbnails(): void {
+    if (this.carThumbQueueRaf) {
+      cancelAnimationFrame(this.carThumbQueueRaf);
+      this.carThumbQueueRaf = 0;
+    }
+    const pending = Array.from(
+      this.carPickerBody.querySelectorAll<HTMLImageElement>('img[data-car-thumb]:not(.is-ready)'),
+    );
+    if (pending.length === 0) return;
+
+    const specMap = new Map(ALL_CARS.map((c) => [c.id, c]));
+    let retries = 0;
+    const renderBatch = () => {
+      this.carThumbQueueRaf = 0;
+      if (!this.carPickerDialog.open) return;
+      let renderedThisFrame = 0;
+      let stalledThisFrame = false;
+      while (pending.length > 0 && renderedThisFrame < 4) {
+        const img = pending[0];
+        if (!img.isConnected) {
+          pending.shift();
+          continue;
+        }
+        const carId = img.dataset.carThumb;
+        const spec = carId ? specMap.get(carId) : undefined;
+        if (!spec) {
+          pending.shift();
+          continue;
+        }
+        const url = this.renderer.renderCarThumbnail(spec);
+        if (!url) {
+          // Transient WebGL context loss/restore — retry next animation frame
+          stalledThisFrame = true;
+          break;
+        }
+        pending.shift();
+        img.src = url;
+        img.classList.add('is-ready');
+        renderedThisFrame++;
+      }
+      if (pending.length > 0 && (!stalledThisFrame || ++retries < 180)) {
+        this.carThumbQueueRaf = requestAnimationFrame(renderBatch);
+      }
+    };
+    this.carThumbQueueRaf = requestAnimationFrame(renderBatch);
+  }
+
   private openCarPickerDialog(): void {
     const render = () => {
       const activeTrack = ALL_TRACKS.find((t) => t.id === this.selectedTrackId) ?? ALL_TRACKS[0];
@@ -845,6 +905,7 @@ class BlueSkyCircuitApp {
           activeTrack,
           speedUnit: this.settings.speedUnit,
           saveData: this.saveData,
+          getCarThumbnail: (carId) => this.renderer.getCachedCarThumbnail(carId),
         },
         {
           onSelectCarClassFilter: (filter) => {
@@ -855,6 +916,10 @@ class BlueSkyCircuitApp {
             this.showAllVariants = showAll;
             render();
           },
+          onPreviewCar: (carId) => {
+            const spec = ALL_CARS.find((c) => c.id === carId);
+            if (spec) this.renderer.setMenuShowcase(spec, activeTrack);
+          },
           onSelectCar: (carId) => {
             this.selectedCarId = carId;
             if (this.p2p.isActive()) this.p2p.updateLocalCar(carId);
@@ -863,9 +928,10 @@ class BlueSkyCircuitApp {
           },
         },
       );
+      this.queueGarageThumbnails();
     };
-    render();
     if (!this.carPickerDialog.open) this.carPickerDialog.showModal();
+    render();
   }
 
   private openAuthDialog(): void {

@@ -2,12 +2,14 @@ import * as THREE from 'three';
 import { TRACK_THEMES } from '../content/tracks';
 import { RaceSimulation } from '../sim/raceState';
 import type {
+  CarClass,
   CarSpec,
   CameraMode,
   ChassisArchetype,
   GameSettings,
   GhostReplayData,
   TrackDefinition,
+  TrackThemePalette,
   WeatherKind,
 } from '../sim/types';
 import { sampleGhostAtTime } from '../storage/ghostCodec';
@@ -86,6 +88,20 @@ export class ArcadeRenderer {
   private menuCarRig: CarVisualRig | null = null;
   private menuCarSpecId = '';
   private menuThemeId = '';
+
+  // Lazy offscreen 3D showroom studio for Garage card thumbnails (reuses main WebGL context)
+  private thumbCache = new Map<string, string>();
+  private thumbScene: THREE.Scene | null = null;
+  private thumbMount: THREE.Group | null = null;
+  private thumbRingMat: THREE.MeshBasicMaterial | null = null;
+  private thumbCam: THREE.PerspectiveCamera | null = null;
+  private thumbRawTarget: THREE.WebGLRenderTarget | null = null;
+  private thumbPostTarget: THREE.WebGLRenderTarget | null = null;
+  private thumbPixelBuf: Uint8Array | null = null;
+  private thumbCanvas: HTMLCanvasElement | null = null;
+  private thumbCtx: CanvasRenderingContext2D | null = null;
+  private thumbImgData: ImageData | null = null;
+  private thumbStudioTheme: TrackThemePalette | null = null;
 
   private reducedMotion = false;
   private lastLogicalW = 1280;
@@ -246,6 +262,234 @@ export class ArcadeRenderer {
       );
       this.menuTurntable.add(this.menuCarRig.root);
     }
+  }
+
+  getCachedCarThumbnail(carId: string): string | undefined {
+    return this.thumbCache.get(carId);
+  }
+
+  private ensureThumbStudio(): void {
+    if (this.thumbScene) return;
+    const THUMB_W = 280;
+    const THUMB_H = 158;
+    const studioTheme: TrackThemePalette = {
+      ...TRACK_THEMES.coastal,
+      skyZenith: '#07122b',
+      skyMid: '#0e2554',
+      skyHorizon: '#1e4b94',
+      sunColor: '#fff5df',
+      sunDirection: { x: 0.68, y: 0.86, z: -0.56 },
+      ambientSky: '#9be0ff',
+      ambientGround: '#1a2c54',
+      fogColor: '#0e2554',
+      fogDensity: 0,
+      isNight: false,
+      hasAurora: false,
+    };
+    this.thumbStudioTheme = studioTheme;
+
+    const scene = new THREE.Scene();
+    const skyGeo = new THREE.SphereGeometry(80, 20, 12);
+    const skyMat = createSkyDomeMaterial(studioTheme);
+    scene.add(new THREE.Mesh(skyGeo, skyMat));
+
+    const podiumGeo = new THREE.CylinderGeometry(3.45, 3.8, 0.24, 24);
+    const podiumMat = createArcadeFacetMaterial(studioTheme, {
+      color: '#13203d',
+      specStrength: 0.35,
+      rimStrength: 0.25,
+    });
+    const podium = new THREE.Mesh(podiumGeo, podiumMat);
+    podium.position.y = -0.12;
+    scene.add(podium);
+
+    const ringGeo = new THREE.TorusGeometry(3.52, 0.06, 6, 32);
+    ringGeo.rotateX(Math.PI / 2);
+    this.thumbRingMat = new THREE.MeshBasicMaterial({ color: '#38bdf8' });
+    const ring = new THREE.Mesh(ringGeo, this.thumbRingMat);
+    ring.position.y = 0.01;
+    scene.add(ring);
+
+    const floorGeo = new THREE.PlaneGeometry(140, 140);
+    floorGeo.rotateX(-Math.PI / 2);
+    const floorMat = createArcadeFacetMaterial(studioTheme, {
+      color: '#09142c',
+      specStrength: 0.2,
+      rimStrength: 0.08,
+    });
+    const floor = new THREE.Mesh(floorGeo, floorMat);
+    floor.position.y = -0.25;
+    scene.add(floor);
+
+    this.thumbMount = new THREE.Group();
+    scene.add(this.thumbMount);
+    this.thumbScene = scene;
+
+    this.thumbCam = new THREE.PerspectiveCamera(32, THUMB_W / THUMB_H, 0.2, 120);
+    this.thumbRawTarget = new THREE.WebGLRenderTarget(THUMB_W * 2, THUMB_H * 2, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      type: THREE.UnsignedByteType,
+      samples: 0,
+    });
+    this.thumbPostTarget = new THREE.WebGLRenderTarget(THUMB_W, THUMB_H, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      type: THREE.UnsignedByteType,
+      samples: 0,
+    });
+    this.thumbPixelBuf = new Uint8Array(THUMB_W * THUMB_H * 4);
+    this.thumbCanvas = document.createElement('canvas');
+    this.thumbCanvas.width = THUMB_W;
+    this.thumbCanvas.height = THUMB_H;
+    this.thumbCtx = this.thumbCanvas.getContext('2d');
+    this.thumbImgData = this.thumbCtx ? this.thumbCtx.createImageData(THUMB_W, THUMB_H) : null;
+  }
+
+  /**
+   * Render & cache a supersampled 3D front-3/4 showroom thumbnail for any CarSpec
+   * using the active WebGLRenderer and exact in-game flat-shaded shaders.
+   */
+  renderCarThumbnail(spec: CarSpec): string {
+    const cached = this.thumbCache.get(spec.id);
+    if (cached) return cached;
+    if (this.renderer.getContext().isContextLost()) return '';
+
+    this.ensureThumbStudio();
+    if (
+      !this.thumbScene ||
+      !this.thumbMount ||
+      !this.thumbCam ||
+      !this.thumbRawTarget ||
+      !this.thumbPostTarget ||
+      !this.thumbPixelBuf ||
+      !this.thumbCanvas ||
+      !this.thumbCtx ||
+      !this.thumbImgData ||
+      !this.thumbStudioTheme
+    ) {
+      return '';
+    }
+
+    const tierRingHex: Record<CarClass, string> = {
+      D: '#34d399',
+      C: '#38bdf8',
+      B: '#c084fc',
+      A: '#fb923c',
+    };
+    if (this.thumbRingMat) {
+      this.thumbRingMat.color.set(tierRingHex[spec.carClass]);
+    }
+
+    const rig = buildCarVisualRig(
+      spec.archetype,
+      spec.primaryColor,
+      spec.secondaryColor,
+      spec.accentColor,
+      this.thumbStudioTheme,
+      false,
+    );
+    for (const fw of rig.frontWheels) {
+      fw.rotation.y = 0.24;
+    }
+    this.thumbMount.add(rig.root);
+    rig.root.updateMatrixWorld(true);
+
+    // Auto-frame every archetype (from compact Kei to tall Raid Truck & stretched Longtail)
+    const box = new THREE.Box3().setFromObject(rig.exteriorGroup);
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    const yaw = 0.66; // front-right 3/4 hero angle
+    const pitch = 0.26;
+    const dir = new THREE.Vector3(
+      Math.sin(yaw) * Math.cos(pitch),
+      Math.sin(pitch),
+      -Math.cos(yaw) * Math.cos(pitch),
+    );
+    const projHalfW = 0.5 * (size.x * Math.abs(Math.cos(yaw)) + size.z * Math.abs(Math.sin(yaw)));
+    const projHalfH =
+      0.5 *
+      (size.y * Math.cos(pitch) +
+        (size.x * Math.sin(yaw) + size.z * Math.cos(yaw)) * Math.sin(pitch) * 0.45);
+    const vFov = THREE.MathUtils.degToRad(this.thumbCam.fov);
+    const hFov = 2 * Math.atan(Math.tan(vFov / 2) * this.thumbCam.aspect);
+    const dist =
+      Math.max(projHalfH / Math.tan(vFov / 2), projHalfW / Math.tan(hFov / 2)) * 1.28 +
+      Math.max(size.x, size.z) * 0.24;
+
+    const lookAt = new THREE.Vector3(center.x, Math.max(0.46, center.y + 0.03), center.z + 0.04);
+    this.thumbCam.position.copy(lookAt).addScaledVector(dir, dist);
+    this.thumbCam.lookAt(lookAt);
+
+    const w = this.thumbCanvas.width;
+    const h = this.thumbCanvas.height;
+
+    // Save main post-process uniform state before rendering offscreen thumbnail
+    const prevTarget = this.renderer.getRenderTarget();
+    const prevResX = this.postMaterial.uniforms.uResolution.value.x;
+    const prevResY = this.postMaterial.uniforms.uResolution.value.y;
+    const prevRetro = this.postMaterial.uniforms.uRetro.value;
+    const prevSpeed = this.postMaterial.uniforms.uSpeedFactor.value;
+    const prevBoost = this.postMaterial.uniforms.uBoostFactor.value;
+    const prevDiffuse = this.postMaterial.uniforms.tDiffuse.value;
+
+    this.renderer.setScissorTest(false);
+    this.renderer.setRenderTarget(this.thumbRawTarget);
+    this.renderer.clear(true, true, true);
+    this.renderer.render(this.thumbScene, this.thumbCam);
+
+    this.postMaterial.uniforms.tDiffuse.value = this.thumbRawTarget.texture;
+    this.postMaterial.uniforms.uResolution.value.set(w, h);
+    this.postMaterial.uniforms.uRetro.value = 0;
+    this.postMaterial.uniforms.uSpeedFactor.value = 0;
+    this.postMaterial.uniforms.uBoostFactor.value = 0;
+
+    this.renderer.setRenderTarget(this.thumbPostTarget);
+    this.renderer.clear(true, true, true);
+    this.renderer.render(this.postScene, this.postCamera);
+
+    this.renderer.readRenderTargetPixels(this.thumbPostTarget, 0, 0, w, h, this.thumbPixelBuf);
+
+    // Restore renderer & post-process state cleanly
+    this.postMaterial.uniforms.tDiffuse.value = prevDiffuse;
+    this.postMaterial.uniforms.uResolution.value.set(prevResX, prevResY);
+    this.postMaterial.uniforms.uRetro.value = prevRetro;
+    this.postMaterial.uniforms.uSpeedFactor.value = prevSpeed;
+    this.postMaterial.uniforms.uBoostFactor.value = prevBoost;
+    this.renderer.setRenderTarget(prevTarget);
+
+    // Cleanly dispose temporary car rig geometries & materials (preserve shared shadow texture)
+    this.thumbMount.remove(rig.root);
+    rig.root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.geometry.dispose();
+        if (Array.isArray(obj.material)) {
+          for (const m of obj.material) m.dispose();
+        } else {
+          obj.material.dispose();
+        }
+      }
+    });
+
+    // Guard against transient WebGL context loss / incomplete readback returning blank alpha=0
+    const midAlpha = this.thumbPixelBuf[(Math.floor(h / 2) * w + Math.floor(w / 2)) * 4 + 3];
+    if (this.renderer.getContext().isContextLost() || this.thumbPixelBuf[3] === 0 || midAlpha === 0) {
+      return '';
+    }
+
+    // Flip WebGL bottom-up rows into 2D canvas top-down ImageData
+    const dst = this.thumbImgData.data;
+    const rowBytes = w * 4;
+    for (let y = 0; y < h; y++) {
+      const srcOffset = (h - 1 - y) * rowBytes;
+      const dstOffset = y * rowBytes;
+      dst.set(this.thumbPixelBuf.subarray(srcOffset, srcOffset + rowBytes), dstOffset);
+    }
+    this.thumbCtx.putImageData(this.thumbImgData, 0, 0);
+    const dataUrl = this.thumbCanvas.toDataURL('image/png');
+
+    this.thumbCache.set(spec.id, dataUrl);
+    return dataUrl;
   }
 
   /**

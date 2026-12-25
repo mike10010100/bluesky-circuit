@@ -2712,8 +2712,8 @@ dialog.arcade-dialog[open] {
 }
 
 dialog.picker-dialog {
-  width: min(980px, 94vw);
-  max-height: 86vh;
+  width: min(1080px, 95vw);
+  max-height: 88vh;
   padding: 20px 22px;
 }
 
@@ -2763,7 +2763,66 @@ dialog.picker-dialog {
 }
 
 .car-picker-grid {
-  grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+}
+
+/* 3D Garage Card Thumbnails (offscreen supersampled WebGL showroom renders) */
+.car-thumb-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 7px;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 72%, rgba(28, 86, 174, 0.45), rgba(7, 17, 42, 0.96) 76%);
+  border: 1px solid rgba(125, 211, 252, 0.22);
+  margin-bottom: 2px;
+}
+
+.car-thumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 0.16s ease-out, transform 0.22s ease-out;
+}
+
+.car-thumb.is-ready {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .car-card:hover .car-thumb.is-ready,
+  .car-card:focus-visible .car-thumb.is-ready {
+    transform: scale(1.045);
+  }
+}
+
+.car-card.is-locked .car-thumb {
+  filter: saturate(0.22) brightness(0.6);
+}
+
+.car-thumb-swatch {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+}
+
+.car-thumb-tier {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  background: rgba(6, 15, 36, 0.82);
+  border: 1px solid rgba(125, 211, 252, 0.28);
+  backdrop-filter: blur(4px);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+/* Defer layout/paint strictly for off-screen cards in ALL 75 view (modern-web-guidance) */
+.car-picker-grid .car-card:nth-child(n + 9) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 286px;
 }
 
 /* HUD live surface chips */
@@ -2867,6 +2926,21 @@ dialog.picker-dialog {
 
 /* Mobile portrait & narrow screens (320px - 760px): START RACE always visible on first load with zero scrolling! */
 @media (max-width: 760px) {
+  dialog.picker-dialog {
+    padding: 14px;
+    max-height: 90vh;
+  }
+  dialog.picker-dialog h1 {
+    font-size: 20px;
+    line-height: 1.1;
+  }
+  dialog.picker-dialog .dialog-sub {
+    margin-top: 3px;
+  }
+  .car-picker-grid {
+    grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+    gap: 8px;
+  }
   .menu-layer {
     padding: max(10px, env(safe-area-inset-top, 0px)) max(10px, env(safe-area-inset-right, 0px)) max(12px, env(safe-area-inset-bottom, 0px)) max(10px, env(safe-area-inset-left, 0px));
   }

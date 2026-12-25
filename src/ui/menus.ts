@@ -661,11 +661,13 @@ export function renderCarPickerDialog(
     activeTrack: TrackDefinition;
     speedUnit: 'kmh' | 'mph';
     saveData: SaveProgressData;
+    getCarThumbnail?: (carId: string) => string | undefined;
   },
   callbacks: {
     onSelectCarClassFilter: (filter: CarClass | 'ALL') => void;
     onToggleAllVariants: (showAll: boolean) => void;
     onSelectCar: (carId: string) => void;
+    onPreviewCar?: (carId: string) => void;
   },
 ): void {
   const {
@@ -678,6 +680,7 @@ export function renderCarPickerDialog(
     activeTrack,
     speedUnit,
     saveData,
+    getCarThumbnail,
   } = params;
   const isChamp = activeMode === 'championship';
   const baseRoster = isChamp ? progressCars : showAllVariants ? allCars : progressCars;
@@ -699,11 +702,13 @@ export function renderCarPickerDialog(
       const selected = c.id === selectedCarId ? 'selected' : '';
       const tier = CLASS_TIER_META[c.carClass];
       const topSpd = Math.round(c.topSpeed * (speedUnit === 'mph' ? 2.23694 : 3.6));
+      const cachedThumb = getCarThumbnail?.(c.id);
       return `
         <button type="button" class="pick-card car-card ${selected} ${!unlocked ? 'is-locked' : ''}" data-car-id="${c.id}" ${!unlocked ? 'disabled' : ''}>
-          <div class="pick-top">
-            <span class="car-swatch" style="background:${c.primaryColor};border-color:${c.accentColor}"></span>
-            <span class="tier-pill tier-${c.carClass.toLowerCase()}">${!unlocked ? 'TOP-3 UNLOCK' : tier.label}</span>
+          <div class="car-thumb-frame">
+            <img class="car-thumb${cachedThumb ? ' is-ready' : ''}" data-car-thumb="${c.id}" width="280" height="158" alt="" decoding="async"${cachedThumb ? ` src="${cachedThumb}"` : ''} />
+            <span class="car-swatch car-thumb-swatch" style="background:${c.primaryColor};border-color:${c.accentColor}"></span>
+            <span class="tier-pill car-thumb-tier tier-${c.carClass.toLowerCase()}">${!unlocked ? 'TOP-3 UNLOCK' : tier.label}</span>
           </div>
           <div class="pick-title">${escapeHtml(c.name)}</div>
           <div class="pick-sub">
@@ -758,7 +763,12 @@ export function renderCarPickerDialog(
     );
   });
   body.querySelectorAll<HTMLButtonElement>('[data-car-id]').forEach((btn) => {
-    btn.addEventListener('click', () => callbacks.onSelectCar(btn.dataset.carId!));
+    const carId = btn.dataset.carId!;
+    btn.addEventListener('click', () => callbacks.onSelectCar(carId));
+    if (!btn.disabled && callbacks.onPreviewCar) {
+      btn.addEventListener('pointerenter', () => callbacks.onPreviewCar?.(carId));
+      btn.addEventListener('focus', () => callbacks.onPreviewCar?.(carId));
+    }
   });
 }
 
