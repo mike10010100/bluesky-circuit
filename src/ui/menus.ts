@@ -1,4 +1,13 @@
-import { CLASS_TIER_META, computeOffroadAffinity, SURFACE_META } from '../sim/surface';
+import {
+  applyRaceCcToSpec,
+  CANONICAL_TIME_ATTACK_CC,
+  CLASS_TIER_META,
+  computeOffroadAffinity,
+  RACE_CC_LIST,
+  RACE_CC_META,
+  sanitizeRaceCc,
+  SURFACE_META,
+} from '../sim/surface';
 import type { DualSenseStatus } from '../input/dualsenseTriggers';
 import {
   getCachedTrackThumbnail,
@@ -16,6 +25,7 @@ import type {
   GhostReplayData,
   GhostTargetKind,
   LapRecord,
+  RaceCc,
   SaveProgressData,
   SplitScreenLayout,
   TrackCupDefinition,
@@ -42,7 +52,6 @@ export interface MenuState {
   allCars: CarSpec[];
   progressCars: CarSpec[];
   carClassFilter: CarClass | 'ALL';
-  showAllVariants: boolean;
   selectedTrackId: string;
   selectedCarId: string;
   splitCarIds: string[];
@@ -112,9 +121,23 @@ function renderSurfaceSynergy(track: TrackDefinition, car: CarSpec): string {
     return `<div class="synergy-tip synergy-good">✓ OFFROAD / RALLY CHASSIS EXCELS ON ${surfName}</div>`;
   }
   if (aff <= 0.25) {
-    return `<div class="synergy-tip synergy-warn">⚠ LOW ${surfName} GRIP — TRY RALLYE DELTA 4X OR NOMAD RAID</div>`;
+    return `<div class="synergy-tip synergy-warn">⚠ LOW ${surfName} GRIP — TRY RALLYE DELTA 4X OR NOMAD RAID 4X4</div>`;
   }
   return `<div class="synergy-tip synergy-mid">• BALANCED BUILD FOR ${surfName} SURFACE</div>`;
+}
+
+function renderRaceCcSelect(selectedCc: RaceCc): string {
+  const safe = sanitizeRaceCc(selectedCc);
+  const options = RACE_CC_LIST.map((cc) => {
+    const m = RACE_CC_META[cc];
+    return `<option value="${cc}" ${cc === safe ? 'selected' : ''}>${m.label}</option>`;
+  }).join('');
+  return `
+    <label>
+      <span>RACE CLASS</span>
+      <select data-race-cc>${options}</select>
+    </label>
+  `;
 }
 
 function offroadRating(car: CarSpec): number {
@@ -165,9 +188,12 @@ export function renderMainMenu(
 
   const surfMeta = SURFACE_META[activeTrack.surface];
   const tierMeta = CLASS_TIER_META[activeCar.carClass];
+  const activeCc: RaceCc = isTA ? CANONICAL_TIME_ATTACK_CC : sanitizeRaceCc(settings.raceCc);
+  const activeCcMeta = RACE_CC_META[activeCc];
+  const scaledActiveCar = applyRaceCcToSpec(activeCar, activeCc);
   const activePb = bestRecords[activeTrack.id];
   const activeMedal = saveData.trackMedals[activeTrack.id] ?? 'none';
-  const topKmh = Math.round(activeCar.topSpeed * (settings.speedUnit === 'mph' ? 2.23694 : 3.6));
+  const topKmh = Math.round(scaledActiveCar.topSpeed * (settings.speedUnit === 'mph' ? 2.23694 : 3.6));
   const unitTag = settings.speedUnit === 'mph' ? 'MPH' : 'KM/H';
   const unlockedTracksCount = saveData.unlockedTrackIds.length;
   const unlockedCarsCount = saveData.unlockedCarIds.filter((id) =>
@@ -181,6 +207,7 @@ export function renderMainMenu(
   if (activeMode === 'quick-race') {
     modeConfigHtml = `
       <div class="quick-config">
+        ${renderRaceCcSelect(settings.raceCc)}
         <label>
           <span>DIFFICULTY</span>
           <select data-diff>
@@ -198,15 +225,6 @@ export function renderMainMenu(
             <option value="29" ${settings.aiCount === 29 ? 'selected' : ''}>30 CARS</option>
           </select>
         </label>
-        <label>
-          <span>CAMERA</span>
-          <select data-cam>
-            <option value="chase-far" ${settings.cameraMode === 'chase-far' ? 'selected' : ''}>CHASE FAR</option>
-            <option value="chase-close" ${settings.cameraMode === 'chase-close' ? 'selected' : ''}>CHASE CLOSE</option>
-            <option value="hood" ${settings.cameraMode === 'hood' ? 'selected' : ''}>HOOD</option>
-            <option value="cockpit" ${settings.cameraMode === 'cockpit' ? 'selected' : ''}>COCKPIT</option>
-          </select>
-        </label>
       </div>
     `;
   } else if (isChamp) {
@@ -214,9 +232,10 @@ export function renderMainMenu(
       <div class="mode-compact-block">
         <div class="mode-info-top">
           <strong>${escapeHtml(activeCup.name)} · ${cupTracks.length} ROUNDS</strong>
-          ${cupResult ? `<span class="medal-badge medal-${cupResult.medal}">${cupResult.medal.toUpperCase()} · ${cupResult.bestPoints} PTS</span>` : '<span class="pill">10-6-4-3-2-1 PTS</span>'}
+          ${cupResult ? `<span class="medal-badge medal-${cupResult.medal}">${cupResult.medal.toUpperCase()} · ${cupResult.bestPoints} PTS</span>` : `<span class="pill">${unlockedTracksCount}/${tracks.length} TRK · ${unlockedCarsCount}/${progressCars.length} CARS</span>`}
         </div>
         <div class="quick-config two-col">
+          ${renderRaceCcSelect(settings.raceCc)}
           <label>
             <span>DIFFICULTY</span>
             <select data-diff>
@@ -224,10 +243,6 @@ export function renderMainMenu(
               <option value="pro" ${settings.difficulty === 'pro' ? 'selected' : ''}>PRO</option>
               <option value="ace" ${settings.difficulty === 'ace' ? 'selected' : ''}>ACE</option>
             </select>
-          </label>
-          <label>
-            <span>PROGRESS</span>
-            <div class="stat-pill-val">${unlockedTracksCount}/${tracks.length} TRK · ${unlockedCarsCount}/${progressCars.length} CARS</div>
           </label>
         </div>
       </div>
@@ -239,6 +254,10 @@ export function renderMainMenu(
         : 'IMPORTED GHOST (NONE)';
     modeConfigHtml = `
       <div class="mode-compact-block">
+        <div class="mode-info-top">
+          <strong>TIME ATTACK · HOT LAP</strong>
+          <span class="pill">200CC STANDARD · GLOBAL PARITY</span>
+        </div>
         <div class="quick-config two-col">
           <label>
             <span>RIVAL GHOST</span>
@@ -261,7 +280,8 @@ export function renderMainMenu(
   } else if (isSplit) {
     modeConfigHtml = `
       <div class="mode-compact-block">
-        <div class="quick-config two-col">
+        <div class="quick-config">
+          ${renderRaceCcSelect(settings.raceCc)}
           <label>
             <span>SPLIT LAYOUT</span>
             <select data-split-layout>
@@ -288,7 +308,8 @@ export function renderMainMenu(
     const p2pActive = p2pSnapshot.role !== 'idle';
     modeConfigHtml = `
       <div class="mode-compact-block">
-        <div class="quick-config">
+        <div class="quick-config two-col">
+          ${renderRaceCcSelect(settings.raceCc)}
           <label>
             <span>LAPS</span>
             <select data-p2p-laps>
@@ -370,7 +391,7 @@ export function renderMainMenu(
         </div>
         <div class="hero-meta-row">
           ${activeCar.traitBadge ? `<span class="trait-pill">${escapeHtml(activeCar.traitBadge)}</span>` : ''}
-          <span class="hero-sub">TOP ~${topKmh} ${unitTag}</span>
+          <span class="hero-sub">TOP ~${topKmh} ${unitTag} @ ${activeCcMeta.shortLabel}</span>
         </div>
         <div class="stat-bars compact-stats">
           <div><span>SPD</span><i style="width:${activeCar.ratings.speed}%"></i></div>
@@ -380,7 +401,7 @@ export function renderMainMenu(
           <div><span>OFF</span><i class="bar-offroad" style="width:${offroadRating(activeCar)}%"></i></div>
         </div>
         <button type="button" class="btn hero-picker-btn" data-open-car-picker>
-          OPEN GARAGE (${isChamp ? `${unlockedCarsCount}/${progressCars.length}` : `${allCars.length} CARS`})
+          OPEN GARAGE (${isChamp ? `${unlockedCarsCount}/${progressCars.length}` : `${allCars.length} FLAGSHIP`})
         </button>
       </section>
     `;
@@ -394,17 +415,17 @@ export function renderMainMenu(
 
   const startBtnLabel = isP2P
     ? p2pSnapshot.role !== 'idle'
-      ? `OPEN LIVE LOBBY <span>ROOM ${escapeHtml(p2pSnapshot.roomId)} · ${p2pSnapshot.peers.length} DRIVERS</span>`
+      ? `OPEN LIVE LOBBY <span>ROOM ${escapeHtml(p2pSnapshot.roomId)} · ${p2pSnapshot.peers.length} DRIVERS · ${RACE_CC_META[p2pSnapshot.config.raceCc].shortLabel}</span>`
       : atprotoSession
-        ? `HOST LIVE RACE <span>${escapeHtml(activeTrack.name)} · ${escapeHtml(activeCar.name)}</span>`
-        : `HOST P2P CODE <span>${escapeHtml(activeTrack.name)} · ${escapeHtml(activeCar.name)}</span>`
+        ? `HOST LIVE RACE <span>${escapeHtml(activeTrack.name)} · ${activeCcMeta.shortLabel}</span>`
+        : `HOST P2P CODE <span>${escapeHtml(activeTrack.name)} · ${activeCcMeta.shortLabel}</span>`
     : isChamp
-      ? `START ${escapeHtml(activeCup.name)} <span>${cupTracks.length} ROUNDS · ${escapeHtml(activeCar.name)}</span>`
+      ? `START ${escapeHtml(activeCup.name)} <span>${cupTracks.length} ROUNDS · ${activeCcMeta.shortLabel}</span>`
       : isTA
-        ? `START TIME ATTACK <span>${escapeHtml(activeTrack.name)} · ${surfMeta.shortLabel}</span>`
+        ? `START TIME ATTACK <span>${escapeHtml(activeTrack.name)} · 200CC · ${surfMeta.shortLabel}</span>`
         : isSplit
-          ? `START ${splitPlayerCount}P SPLIT-SCREEN <span>${escapeHtml(activeTrack.name)}</span>`
-          : `START RACE <span>${escapeHtml(activeTrack.name)} · ${tierMeta.shortLabel}</span>`;
+          ? `START ${splitPlayerCount}P SPLIT-SCREEN <span>${escapeHtml(activeTrack.name)} · ${activeCcMeta.shortLabel}</span>`
+          : `START RACE <span>${escapeHtml(activeTrack.name)} · ${activeCcMeta.label}</span>`;
 
   const dsTransportShort =
     dualsenseStatus?.transport === 'bluetooth'
@@ -517,6 +538,9 @@ export function renderMainMenu(
     el.addEventListener('click', () => callbacks.onOpenGhostDialog());
   });
   container.querySelector('[data-enter-vr]')?.addEventListener('click', () => callbacks.onEnterVR());
+  container.querySelector<HTMLSelectElement>('[data-race-cc]')?.addEventListener('change', (e) => {
+    callbacks.onUpdateSettings({ raceCc: sanitizeRaceCc(Number((e.target as HTMLSelectElement).value)) });
+  });
   container.querySelector<HTMLSelectElement>('[data-diff]')?.addEventListener('change', (e) => {
     callbacks.onUpdateSettings({ difficulty: (e.target as HTMLSelectElement).value as Difficulty });
   });
@@ -721,7 +745,7 @@ export function renderCarPickerDialog(
     allCars: CarSpec[];
     progressCars: CarSpec[];
     carClassFilter: CarClass | 'ALL';
-    showAllVariants: boolean;
+    activeRaceCc: RaceCc;
     selectedCarId: string;
     activeTrack: TrackDefinition;
     speedUnit: 'kmh' | 'mph';
@@ -730,7 +754,6 @@ export function renderCarPickerDialog(
   },
   callbacks: {
     onSelectCarClassFilter: (filter: CarClass | 'ALL') => void;
-    onToggleAllVariants: (showAll: boolean) => void;
     onSelectCar: (carId: string) => void;
     onPreviewCar?: (carId: string) => void;
   },
@@ -740,7 +763,7 @@ export function renderCarPickerDialog(
     allCars,
     progressCars,
     carClassFilter,
-    showAllVariants,
+    activeRaceCc,
     selectedCarId,
     activeTrack,
     speedUnit,
@@ -748,17 +771,16 @@ export function renderCarPickerDialog(
     getCarThumbnail,
   } = params;
   const isChamp = activeMode === 'championship';
-  const baseRoster = isChamp ? progressCars : showAllVariants ? allCars : progressCars;
-  const classRank: Record<CarClass, number> = isChamp
-    ? { D: 0, C: 1, B: 2, A: 3 }
-    : { A: 0, B: 1, C: 2, D: 3 };
+  const baseRoster = progressCars;
+  const styleOrder: Record<CarClass, number> = { A: 0, C: 1, B: 2, D: 3 };
   const visibleCars = (
     carClassFilter === 'ALL'
       ? [...baseRoster]
       : baseRoster.filter((c) => c.carClass === carClassFilter)
-  ).sort((a, b) => classRank[a.carClass] - classRank[b.carClass]);
+  ).sort((a, b) => styleOrder[a.carClass] - styleOrder[b.carClass]);
 
   const surf = SURFACE_META[activeTrack.surface];
+  const ccMeta = RACE_CC_META[sanitizeRaceCc(activeRaceCc)];
   const unitTag = speedUnit === 'mph' ? 'MPH' : 'KM/H';
 
   const carCards = visibleCars
@@ -766,7 +788,8 @@ export function renderCarPickerDialog(
       const unlocked = !isChamp || saveData.unlockedCarIds.includes(c.id);
       const selected = c.id === selectedCarId ? 'selected' : '';
       const tier = CLASS_TIER_META[c.carClass];
-      const topSpd = Math.round(c.topSpeed * (speedUnit === 'mph' ? 2.23694 : 3.6));
+      const scaled = applyRaceCcToSpec(c, activeRaceCc);
+      const topSpd = Math.round(scaled.topSpeed * (speedUnit === 'mph' ? 2.23694 : 3.6));
       const cachedThumb = getCarThumbnail?.(c.id);
       return `
         <button type="button" class="pick-card car-card ${selected} ${!unlocked ? 'is-locked' : ''}" data-car-id="${c.id}" ${!unlocked ? 'disabled' : ''}>
@@ -777,7 +800,7 @@ export function renderCarPickerDialog(
           </div>
           <div class="pick-title">${escapeHtml(c.name)}</div>
           <div class="pick-sub">
-            ${c.traitBadge ? `<span class="trait-pill">${escapeHtml(c.traitBadge)}</span> ` : ''}~${topSpd} ${unitTag}
+            ${c.traitBadge ? `<span class="trait-pill">${escapeHtml(c.traitBadge)}</span> ` : ''}~${topSpd} ${unitTag} @ ${ccMeta.shortLabel}
           </div>
           <div class="stat-bars">
             <div><span>SPD</span><i style="width:${c.ratings.speed}%"></i></div>
@@ -798,20 +821,17 @@ export function renderCarPickerDialog(
     </div>
     <div class="picker-toolbar">
       <div class="class-pills">
-        ${(['ALL', 'D', 'C', 'B', 'A'] as const)
+        ${(['ALL', 'A', 'C', 'B', 'D'] as const)
           .map((cls) => {
-            const label = cls === 'ALL' ? 'ALL TIERS' : `${CLASS_TIER_META[cls].cc} (${cls})`;
+            const label = cls === 'ALL' ? `ALL ${allCars.length}` : CLASS_TIER_META[cls].label;
             return `<button type="button" class="filter-chip ${carClassFilter === cls ? 'active' : ''}" data-class-filter="${cls}">${label}</button>`;
           })
           .join('')}
       </div>
       ${
         isChamp
-          ? `<span class="roster-count">${saveData.unlockedCarIds.filter((id) => progressCars.some((c) => c.id === id)).length}/${progressCars.length} UNLOCKED</span>`
-          : `<div class="roster-toggle">
-              <button type="button" class="filter-chip ${!showAllVariants ? 'active' : ''}" data-roster-mode="chassis">20 CHASSIS</button>
-              <button type="button" class="filter-chip ${showAllVariants ? 'active' : ''}" data-roster-mode="all">ALL ${allCars.length}</button>
-            </div>`
+          ? `<span class="roster-count">${saveData.unlockedCarIds.filter((id) => progressCars.some((c) => c.id === id)).length}/${progressCars.length} UNLOCKED · ${ccMeta.shortLabel}</span>`
+          : `<span class="roster-count">${allCars.length} FLAGSHIP · BALANCED @ ${ccMeta.shortLabel}</span>`
       }
     </div>
     <div class="picker-grid car-picker-grid">${carCards}</div>
@@ -820,11 +840,6 @@ export function renderCarPickerDialog(
   body.querySelectorAll<HTMLButtonElement>('[data-class-filter]').forEach((btn) => {
     btn.addEventListener('click', () =>
       callbacks.onSelectCarClassFilter(btn.dataset.classFilter as CarClass | 'ALL'),
-    );
-  });
-  body.querySelectorAll<HTMLButtonElement>('[data-roster-mode]').forEach((btn) => {
-    btn.addEventListener('click', () =>
-      callbacks.onToggleAllVariants(btn.dataset.rosterMode === 'all'),
     );
   });
   body.querySelectorAll<HTMLButtonElement>('[data-car-id]').forEach((btn) => {
@@ -864,10 +879,10 @@ export function renderP2PLobbyDialog(
   const isGuest = snapshot.role === 'guest';
   const connectedOthers = snapshot.connectedPeerCount;
 
-  const carOptions = (['A', 'B', 'C', 'D'] as const)
+  const carOptions = (['A', 'C', 'B', 'D'] as const)
     .map((cls) => {
       const grp = cars.filter((c) => c.carClass === cls);
-      return `<optgroup label="CLASS ${cls}">${grp
+      return `<optgroup label="${CLASS_TIER_META[cls].label}">${grp
         .map(
           (c) =>
             `<option value="${escapeAttr(c.id)}" ${c.id === localCarId ? 'selected' : ''}>${escapeHtml(c.name)}</option>`,
@@ -975,7 +990,7 @@ export function renderP2PLobbyDialog(
         <span class="pill ${connectedOthers > 0 ? 'pill-live' : ''}">${connectedOthers > 0 ? `P2P CONNECTED · ${snapshot.averageRttMs || 1}ms RTT` : 'AWAITING PEERS'}</span>
       </div>
       <div class="p2p-room-meta">
-        <span>${escapeHtml(track.name)} · ${snapshot.config.laps} LAPS · ${snapshot.config.aiCount > 0 ? `+${snapshot.config.aiCount} AI` : 'HUMANS ONLY'} · ${snapshot.config.noContact ? 'GHOST (NO CONTACT)' : 'FULL CONTACT'}</span>
+        <span>${escapeHtml(track.name)} · ${RACE_CC_META[sanitizeRaceCc(snapshot.config.raceCc)].shortLabel} · ${snapshot.config.laps} LAPS · ${snapshot.config.aiCount > 0 ? `+${snapshot.config.aiCount} AI` : 'HUMANS ONLY'} · ${snapshot.config.noContact ? 'GHOST (NO CONTACT)' : 'FULL CONTACT'}</span>
         ${
           isHost
             ? `<button type="button" class="hud-chip-btn" data-p2p-toggle-contact>

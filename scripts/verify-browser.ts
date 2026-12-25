@@ -298,31 +298,38 @@ async function run(): Promise<void> {
       errors.push(`pageerror: ${err.message}`);
     });
 
-    // 1. Load Main Menu & verify live 3D showcase + 48 tracks / 75 cars + direct Jetstream connect
+    // 1. Load Main Menu & verify live 3D showcase + 48 wild tracks / 12 balanced flagship cars + direct Jetstream connect
     await page.goto(url, { waitUntil: 'networkidle' });
     await page.waitForFunction(() => window.__BSC_DEBUG__?.().jetstreamConnected === true, null, { timeout: 10000 });
     const menuState = await page.evaluate(() => window.__BSC_DEBUG__?.());
     assert(menuState?.mode === 'menu', `Expected menu mode, got ${menuState?.mode}`);
     assert(
-      menuState?.trackCount === 48 && menuState?.carCount === 75 && menuState?.progressCarCount === 20,
+      menuState?.trackCount === 48 && menuState?.carCount === 12 && menuState?.progressCarCount === 12,
       `Unexpected catalog counts: tracks=${menuState?.trackCount}, cars=${menuState?.carCount}, progress=${menuState?.progressCarCount}`,
     );
-    console.log('[PASS] Main Menu rendered + direct browser Jetstream connected (8 Cups / 48 Circuits / 75 Machines)');
+    console.log('[PASS] Main Menu rendered + direct browser Jetstream connected (8 Cups / 48 Wild Circuits / 12 Flagship Machines)');
 
-    // 1b. Verify Streamlined Arcade Lobby -> Garage <dialog> 75-car roster toggle + CC speed tier filters
+    // 1b. Verify Race CC selector (100CC / 150CC / 200CC / 300CC) + 12-car Visual Garage build filters
+    await page.selectOption('[data-race-cc]', '300');
+    await page.waitForTimeout(120);
+    const hyperState = await page.evaluate(() => window.__BSC_DEBUG__?.());
+    assert(hyperState?.raceCc === 300, `Expected raceCc=300 after selecting 300CC, got ${hyperState?.raceCc}`);
+    await page.selectOption('[data-race-cc]', '200');
+    await page.waitForTimeout(120);
+
     await page.click('[data-open-car-picker]');
-    await page.waitForTimeout(200);
-    await page.click('#car-picker-dialog [data-roster-mode="all"]');
-    await page.waitForTimeout(200);
-    const all75Count = await page.locator('#car-picker-dialog .car-card').count();
-    assert(all75Count === 75, `Expected 75 car cards in ALL 75 Garage view, got ${all75Count}`);
-    await page.click('#car-picker-dialog [data-roster-mode="chassis"]');
+    await page.waitForTimeout(250);
+    const flagship12Count = await page.locator('#car-picker-dialog .car-card').count();
+    assert(flagship12Count === 12, `Expected 12 curated flagship car cards in Garage, got ${flagship12Count}`);
+    await page.click('#car-picker-dialog [data-class-filter="B"]');
     await page.waitForTimeout(150);
-    const chassis20Count = await page.locator('#car-picker-dialog .car-card').count();
-    assert(chassis20Count === 20, `Expected 20 chassis cards in 20 CHASSIS Garage view, got ${chassis20Count}`);
+    const rally3Count = await page.locator('#car-picker-dialog .car-card').count();
+    assert(rally3Count === 3, `Expected 3 RALLY · 4X4 cars under B filter, got ${rally3Count}`);
+    await page.click('#car-picker-dialog [data-class-filter="ALL"]');
+    await page.waitForTimeout(150);
     await page.click('#car-picker-dialog button[value="close"]');
     await page.waitForTimeout(150);
-    console.log('[PASS] Garage <dialog> roster toggle verified (20 Progress Chassis <-> 75 Total Machines)');
+    console.log('[PASS] Race CC selector (100CC–300CC) & 12-machine Garage style filters verified');
 
     // 2. Start race on Riviera Sunway (Coastal)
     await page.click('[data-start-race]');

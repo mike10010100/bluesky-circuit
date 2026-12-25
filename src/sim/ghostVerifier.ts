@@ -1,10 +1,11 @@
-import { ALL_CARS } from '../content/cars';
+import { ALL_CARS, resolveCarSpecById } from '../content/cars';
 import { ALL_TRACKS } from '../content/tracks';
 import { TrackSpline } from './spline';
-import { SIM_VERSION, type CarSpec, type GhostReplayData, type LapRecord, type TrackDefinition } from './types';
+import { applyRaceCcToSpec, CANONICAL_TIME_ATTACK_CC, sanitizeRaceCc } from './surface';
+import { SIM_VERSION, type CarSpec, type GhostReplayData, type LapRecord, type RaceCc, type TrackDefinition } from './types';
 import { crc32, decodeGhostCode, GHOST_SAMPLE_HZ, synthesizeParGhost } from '../storage/ghostCodec';
 
-export const ALLOWED_SIM_VERSIONS = new Set<string>(['0.3.0', '0.4.0', SIM_VERSION]);
+export const ALLOWED_SIM_VERSIONS = new Set<string>(['0.3.0', '0.4.0', '0.5.0', SIM_VERSION]);
 
 export interface GhostVerificationResult {
   ok: boolean;
@@ -24,7 +25,7 @@ export function getCanonicalTrack(trackId: string): TrackDefinition | undefined 
 }
 
 export function getCanonicalCar(carId: string): CarSpec | undefined {
-  return carMap.get(carId);
+  return carMap.get(carId) ?? resolveCarSpecById(carId);
 }
 
 function getCachedSpline(track: TrackDefinition): TrackSpline {
@@ -37,18 +38,24 @@ function getCachedSpline(track: TrackDefinition): TrackSpline {
 }
 
 /**
- * Compute a conservative theoretical lower-bound lap time (ms) for a given `(track, car)`
- * in solo Time Attack (zero slipstream/bump-drafting), used as an O(1) pre-decompression reject gate.
+ * Compute a conservative theoretical lower-bound lap time (ms) for a given `(track, car, raceCc)`
+ * in solo Time Attack (canonical 200CC) or live P2P (any Race CC), used as an O(1) pre-decompression reject gate.
  */
-export function getMinTheoreticalLapMs(trackId: string, carId: string): number {
-  const key = `${trackId}|${carId}`;
+export function getMinTheoreticalLapMs(
+  trackId: string,
+  carId: string,
+  raceCc: RaceCc = CANONICAL_TIME_ATTACK_CC,
+): number {
+  const safeCc = sanitizeRaceCc(raceCc);
+  const track = trackMap.get(trackId);
+  const baseCar = getCanonicalCar(carId);
+  if (!track || !baseCar) return 10_000;
+
+  const key = `${trackId}|${baseCar.id}|${safeCc}`;
   const cached = minLapMsCache.get(key);
   if (cached !== undefined) return cached;
 
-  const track = trackMap.get(trackId);
-  const car = carMap.get(carId);
-  if (!track || !car) return 10_000;
-
+  const car = applyRaceCcToSpec(baseCar, safeCc);
   const spline = getCachedSpline(track);
   // Solo peak speed (full drift-exit boost + slight downhill margin)
   const peakSoloSpeed = car.topSpeed + 7.4 + 4.0;
@@ -116,8 +123,9 @@ export async function verifyAtprotoLapRecord(
   const track = trackMap.get(record.trackId);
   if (!track) return { ok: false, reason: 'UNKNOWN_TRACK' };
 
-  const spec = carMap.get(record.carId);
-  if (!spec) return { ok: false, reason: 'UNKNOWN_CAR' };
+  const baseSpec = getCanonicalCar(record.carId);
+  if (!baseSpec) return { ok: false, reason: 'UNKNOWN_CAR' };
+  const spec = applyRaceCcToSpec(baseSpec, CANONICAL_TIME_ATTACK_CC);
 
   if (!ALLOWED_SIM_VERSIONS.has(record.simVersion)) {
     return { ok: false, reason: 'UNSUPPORTED_SIM_VERSION' };
@@ -195,7 +203,7 @@ export async function verifyAtprotoLapRecord(
     ) {
       return { ok: false, reason: 'INVALID_SAMPLE_VALUE' };
     }
-    if (smp.yOffset < -0.05 || smp.yOffset > 1.65) {
+    if (smp.yOffset < -0.05 || smp.yOffset > 2.8) {
       return { ok: false, reason: 'INVALID_ALTITUDE' };
     }
 

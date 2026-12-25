@@ -9,6 +9,7 @@ import {
 import { stepCarPhysics } from './physics';
 import { RaceSimulation } from './raceState';
 import { ExecutionChainHasher } from './sha256';
+import { CANONICAL_TIME_ATTACK_CC } from './surface';
 import {
   FIXED_DT,
   SIM_VERSION,
@@ -613,6 +614,7 @@ export async function verifyInputProofDeterministic(
     allSpecs: [spec],
     aiCount: 0,
     difficulty: 'pro',
+    raceCc: CANONICAL_TIME_ATTACK_CC,
     laps: 9999,
     manualTransmission: proof.manualTransmission,
     playerName: proof.handle,

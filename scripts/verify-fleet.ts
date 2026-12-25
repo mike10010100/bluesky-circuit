@@ -28,6 +28,7 @@ import {
 } from '../src/input/dualsenseTriggers';
 import { RaceSimulation } from '../src/sim/raceState';
 import { TrackSpline } from '../src/sim/spline';
+import { applyRaceCcToSpec, RACE_CC_LIST } from '../src/sim/surface';
 import { FIXED_DT, type CarClass, type ChassisArchetype } from '../src/sim/types';
 import {
   applyRaceProgression,
@@ -50,8 +51,8 @@ async function run(): Promise<void> {
   // 1. Catalog integrity invariants
   assert(TRACK_CUPS.length === 8, `Expected 8 cups, got ${TRACK_CUPS.length}`);
   assert(ALL_TRACKS.length === 48, `Expected 48 tracks, got ${ALL_TRACKS.length}`);
-  assert(PROGRESS_CARS.length === 20, `Expected 20 progress chassis, got ${PROGRESS_CARS.length}`);
-  assert(ALL_CARS.length === 75, `Expected 75 total cars, got ${ALL_CARS.length}`);
+  assert(PROGRESS_CARS.length === 12, `Expected 12 curated flagship machines, got ${PROGRESS_CARS.length}`);
+  assert(ALL_CARS.length === 12, `Expected 12 total curated cars, got ${ALL_CARS.length}`);
 
   const trackIds = new Set<string>();
   const trackNames = new Set<string>();
@@ -77,10 +78,10 @@ async function run(): Promise<void> {
     classCounts[pc.carClass]++;
     assert(pc.isProgressChassis === true, `Progress car ${pc.id} missing isProgressChassis=true`);
   }
-  assert(archetypes.size === 20, `Expected 20 unique chassis archetypes, got ${archetypes.size}`);
+  assert(archetypes.size === 12, `Expected 12 unique chassis archetypes, got ${archetypes.size}`);
   assert(
-    classCounts.D === 5 && classCounts.C === 5 && classCounts.B === 5 && classCounts.A === 5,
-    `Expected 5 progress cars per class D/C/B/A, got ${JSON.stringify(classCounts)}`,
+    classCounts.D === 3 && classCounts.C === 3 && classCounts.B === 3 && classCounts.A === 3,
+    `Expected 3 flagship cars per style D/C/B/A, got ${JSON.stringify(classCounts)}`,
   );
   for (const car of ALL_CARS) {
     assert(!carIds.has(car.id), `Duplicate car id: ${car.id}`);
@@ -121,8 +122,7 @@ async function run(): Promise<void> {
       `maxCurv=${peakCurv.toFixed(4)}, maxSlope=${(peakSlope * 100).toFixed(1)}%\n`,
   );
 
-  // 3. Full 24-car 2-lap AI races across ALL 48 tracks (verifies zero stuck cars, zero escapes, zero NaNs, & par calibration)
-  const classACars = ALL_CARS.filter((c) => c.carClass === 'A');
+  // 3. Full 24-car 2-lap AI races across ALL 48 wild tracks (verifies zero stuck cars, zero escapes, zero NaNs, & par calibration)
   const raceFailures: string[] = [];
   const parWarnings: string[] = [];
   let totalCarsFinished = 0;
@@ -131,13 +131,14 @@ async function run(): Promise<void> {
 
   for (let tIdx = 0; tIdx < ALL_TRACKS.length; tIdx++) {
     const track = ALL_TRACKS[tIdx];
-    const spec = classACars[tIdx % classACars.length];
+    const spec = PROGRESS_CARS[tIdx % PROGRESS_CARS.length];
     const sim = new RaceSimulation({
       track,
       playerSpec: spec,
-      allSpecs: classACars,
+      allSpecs: PROGRESS_CARS,
       aiCount: 23,
       difficulty: 'pro',
+      raceCc: 200,
       laps: 2,
       manualTransmission: false,
       rngSeed: 2000 + tIdx,
@@ -237,15 +238,19 @@ async function run(): Promise<void> {
     `\n[FLEET]   ALL 48/48 TRACKS PASSED! ${totalCarsFinished}/${totalCarsRaced} AI cars finished | worstWobble=${worstWobble.toFixed(2)} flips/s\n`,
   );
 
-  // 4. Verify ALL 20 Progress Chassis physics contracts + Class D < C < B < A speed hierarchy
-  const classSpeedSums: Record<CarClass, number> = { D: 0, C: 0, B: 0, A: 0 };
+  // 4. Verify ALL 12 Flagship Chassis physics contracts, balanced parity (no car gets smoked!), Race CC 100..300 scaling, & crest jump airtime
+  let minBaseTop = Infinity;
+  let maxBaseTop = 0;
   for (const spec of PROGRESS_CARS) {
+    minBaseTop = Math.min(minBaseTop, spec.topSpeed);
+    maxBaseTop = Math.max(maxBaseTop, spec.topSpeed);
     const sim = new RaceSimulation({
       track: ALL_TRACKS[0],
       playerSpec: spec,
       allSpecs: PROGRESS_CARS,
       aiCount: 0,
       difficulty: 'pro',
+      raceCc: 200,
       laps: 3,
       manualTransmission: false,
     });
@@ -257,14 +262,13 @@ async function run(): Promise<void> {
       sim.step(FIXED_DT, { throttle: 1, brake: 0, steer: 0, drift: false });
     }
     const speed4s = sim.playerCar.speed;
-    assert(speed4s > 35, `${spec.id} (${spec.archetype}) failed to accelerate (${speed4s.toFixed(1)} m/s)`);
-    classSpeedSums[spec.carClass] += spec.topSpeed;
+    assert(speed4s > 55, `${spec.id} (${spec.archetype}) failed to accelerate at 200CC (${speed4s.toFixed(1)} m/s)`);
 
     // 2D lateral momentum & drift + exit boost check on Riviera Turn 1 (s=290)
     sim.playerCar.s = 290;
     sim.playerCar.d = -5.5;
     sim.playerCar.psi = 0;
-    sim.playerCar.vLong = Math.min(62, spec.topSpeed * 0.85);
+    sim.playerCar.vLong = Math.min(68, sim.playerCar.spec.topSpeed * 0.85);
     sim.playerCar.vLat = 0;
     sim.playerCar.speed = sim.playerCar.vLong;
     sim.playerCar.yawVel = 0;
@@ -284,23 +288,50 @@ async function run(): Promise<void> {
     assert(sim.playerCar.boostTimer > 0.2, `${spec.id} (${spec.archetype}) failed to trigger drift exit boost`);
   }
 
-  const avgD = classSpeedSums.D / 5;
-  const avgC = classSpeedSums.C / 5;
-  const avgB = classSpeedSums.B / 5;
-  const avgA = classSpeedSums.A / 5;
   assert(
-    avgD < avgC && avgC < avgB && avgB < avgA,
-    `Class speed hierarchy broken: D=${avgD.toFixed(1)}, C=${avgC.toFixed(1)}, B=${avgB.toFixed(1)}, A=${avgA.toFixed(1)}`,
+    maxBaseTop / minBaseTop <= 1.08,
+    `Balanced flagship garage violated: max=${maxBaseTop} vs min=${minBaseTop} (ratio ${(maxBaseTop / minBaseTop).toFixed(3)})`,
   );
+
+  // Verify Race CC scaling monotonically across 100CC -> 150CC -> 200CC -> 300CC on the SAME machine
+  const kaze = PROGRESS_CARS.find((c) => c.id === 'kaze-kei')!;
+  const ccTops = RACE_CC_LIST.map((cc) => applyRaceCcToSpec(kaze, cc).topSpeed);
+  assert(
+    ccTops[0] < ccTops[1] && ccTops[1] < ccTops[2] && ccTops[2] < ccTops[3] && ccTops[3] > ccTops[0] * 1.5,
+    `Race CC speed progression invalid: ${ccTops.join(' -> ')}`,
+  );
+
+  // Verify wild crest jump airtime on Edelweiss Crest Rollercoaster at 200CC!
+  const coasterTrack = ALL_TRACKS.find((t) => t.id === 'edelweiss-crest')!;
+  const airSim = new RaceSimulation({
+    track: coasterTrack,
+    playerSpec: PROGRESS_CARS[0],
+    allSpecs: PROGRESS_CARS,
+    aiCount: 0,
+    difficulty: 'ace',
+    raceCc: 200,
+    laps: 1,
+    manualTransmission: false,
+    rngSeed: 42,
+  });
+  airSim.phase = 'racing';
+  let peakAirY = 0;
+  for (let i = 0; i < 60 * 120 && airSim.playerCar.lap < 2; i++) {
+    airSim.step(FIXED_DT, { throttle: 1, brake: 0, steer: 0, drift: false }, { autopilotPlayer: true });
+    if (airSim.playerCar.yOffset > peakAirY) peakAirY = airSim.playerCar.yOffset;
+  }
+  assert(peakAirY >= 0.35, `Expected real crest jump airtime on Edelweiss Crest (>= 0.35m), got ${peakAirY.toFixed(2)}m`);
+
   console.log(
-    `[CHASSIS] ALL 20/20 chassis archetypes passed! Avg topSpeed: D=${(avgD * 3.6).toFixed(0)}, C=${(avgC * 3.6).toFixed(0)}, B=${(avgB * 3.6).toFixed(0)}, A=${(avgA * 3.6).toFixed(0)} km/h`,
+    `[CHASSIS] ALL 12/12 balanced flagship builds passed! Base band=[${(minBaseTop * 3.6).toFixed(0)}..${(maxBaseTop * 3.6).toFixed(0)}] km/h | ` +
+      `Race CC (${kaze.name}): ${ccTops.map((v, i) => `${RACE_CC_LIST[i]}CC=${(v * 3.6).toFixed(0)}`).join(', ')} km/h | Crest air=${peakAirY.toFixed(2)}m`,
   );
 
   // 5. PS5 DualSense Haptics Engine behavioral contract verification
   {
     const sim = new RaceSimulation({
       track: ALL_TRACKS[0],
-      playerSpec: PROGRESS_CARS[15],
+      playerSpec: PROGRESS_CARS[0],
       allSpecs: PROGRESS_CARS,
       aiCount: 0,
       difficulty: 'pro',
@@ -522,11 +553,11 @@ async function run(): Promise<void> {
     );
   }
 
-  // 6. 8-Cup × 6-Round & 20-Chassis Championship progression verification
+  // 6. 8-Cup × 6-Round & 12-Flagship Championship progression verification
   {
     let save = createDefaultSaveData(ALL_TRACKS, PROGRESS_CARS);
     assert(save.unlockedTrackIds.length === 1, `Expected 1 starter track, got ${save.unlockedTrackIds.length}`);
-    assert(save.unlockedCarIds.length === 5, `Expected 5 Class D starter chassis, got ${save.unlockedCarIds.length}`);
+    assert(save.unlockedCarIds.length === 4, `Expected 4 multi-style starter chassis, got ${save.unlockedCarIds.length}`);
 
     const cup1Tracks = getTracksForCup(TRACK_CUPS[0].id);
     let session = createChampionshipSession(TRACK_CUPS[0].id, TRACK_CUPS[0].name, cup1Tracks, PROGRESS_CARS[0].id, 'MIKE');
@@ -548,16 +579,16 @@ async function run(): Promise<void> {
     assert(session.completed, '6-round Cup 1 should be completed');
     const fin = finalizeChampionshipCup(save, session);
     assert(fin.finalRank === 1 && fin.cupMedal === 'gold', 'Expected Gold 1st place in 6-round Cup 1');
-    // Winning all 6 rounds of Cup 1 MUST unlock Round 1 of Cup 2 (ALL_TRACKS[6]) + 6 additional Progress chassis!
+    // Winning all 6 rounds of Cup 1 MUST unlock Round 1 of Cup 2 (ALL_TRACKS[6]) + 6 additional Flagship chassis!
     assert(
       fin.next.unlockedTrackIds.includes(ALL_TRACKS[6].id),
       'Completing Cup 1 failed to unlock Cup 2 opening circuit!',
     );
     assert(
-      fin.next.unlockedCarIds.length === 11,
-      `Expected 5 starter + 6 unlocked = 11 chassis after Cup 1, got ${fin.next.unlockedCarIds.length}`,
+      fin.next.unlockedCarIds.length === 10,
+      `Expected 4 starter + 6 unlocked = 10 chassis after Cup 1, got ${fin.next.unlockedCarIds.length}`,
     );
-    console.log(`[CHAMP48] 8-Cup × 6-Round progression OK: Cup 1 GOLD (60 pts) unlocked Cup 2 + 11/20 chassis`);
+    console.log(`[CHAMP48] 8-Cup × 6-Round progression OK: Cup 1 GOLD (60 pts) unlocked Cup 2 + 10/12 flagship chassis`);
   }
 
   console.log(`\nALL MILESTONE 3 FLEET CHECKS PASSED in ${((Date.now() - t0) / 1000).toFixed(1)}s!`);

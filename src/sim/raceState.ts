@@ -4,13 +4,14 @@ import { quantizeDriverInput, type QuantizedInputTick } from './inputQuant';
 import type { RemoteCarInterpolator } from '../net/remoteInterpolator';
 import { resolveCarInteractions, stepCarPhysics, type RemoteBumpEvent } from './physics';
 import { TrackSpline } from './spline';
-import { getActiveSurfaceAtS } from './surface';
+import { applyRaceCcToSpec, CANONICAL_TIME_ATTACK_CC, getActiveSurfaceAtS, sanitizeRaceCc } from './surface';
 import {
   FIXED_DT,
   type CarSpec,
   type CarState,
   type Difficulty,
   type DriverInput,
+  type RaceCc,
   type RacePhase,
   type TrackDefinition,
 } from './types';
@@ -55,6 +56,8 @@ export interface RaceConfig {
   allSpecs: CarSpec[];
   aiCount: number; // 0..29
   difficulty: Difficulty;
+  /** Race-wide speed class (100CC / 150CC / 200CC / 300CC). Time Attack always uses canonical 200CC. */
+  raceCc?: RaceCc;
   laps: number;
   manualTransmission: boolean;
   playerName?: string;
@@ -88,6 +91,7 @@ const HUMAN_SPLIT_LIVERIES: Array<[string, string, string]> = [
 export class RaceSimulation {
   readonly spline: TrackSpline;
   readonly config: RaceConfig;
+  readonly raceCc: RaceCc;
   readonly cars: CarState[] = [];
   readonly humanCars: CarState[] = [];
   readonly playerCar: CarState;
@@ -104,17 +108,19 @@ export class RaceSimulation {
 
   constructor(config: RaceConfig) {
     this.config = config;
+    this.raceCc = config.timeAttack ? CANONICAL_TIME_ATTACK_CC : sanitizeRaceCc(config.raceCc);
     this.spline = config.precomputedSpline ?? new TrackSpline(config.track);
 
     const onlinePeers =
       config.onlinePeers && config.onlinePeers.length > 0
         ? [...config.onlinePeers].sort((a, b) => a.slot - b.slot)
         : null;
-    const humanSpecs = onlinePeers
+    const rawHumanSpecs = onlinePeers
       ? onlinePeers.map((p) => p.spec)
       : config.humanSpecs && config.humanSpecs.length > 0
         ? config.humanSpecs.slice(0, 4)
         : [config.playerSpec];
+    const humanSpecs = rawHumanSpecs.map((s) => applyRaceCcToSpec(s, this.raceCc));
     const humanCount = humanSpecs.length;
     const aiCount = config.timeAttack ? 0 : Math.max(0, Math.min(29, config.aiCount));
     const totalCars = humanCount + aiCount;
@@ -129,7 +135,6 @@ export class RaceSimulation {
     const rng = makeRng(config.rngSeed ?? Math.floor(Math.random() * 0xffffffff));
     const shuffledNames = [...AI_DRIVER_NAMES].sort(() => rng() - 0.5);
     const shuffledLiveries = [...AI_LIVERIES].sort(() => rng() - 0.5);
-    const refSpec = humanSpecs[0];
 
     // Build staggered 2-wide starting grid behind the start line
     for (let gridSlot = 0; gridSlot < totalCars; gridSlot++) {
@@ -142,16 +147,19 @@ export class RaceSimulation {
       const isRemoteHuman = Boolean(onlinePeer && !onlinePeer.isLocal);
       const localSlotIdx = onlinePeer ? (onlinePeer.isLocal ? 0 : -1) : humanSlot;
 
-      const baseAiSpec = config.allSpecs[Math.floor(rng() * config.allSpecs.length)];
-      // Keep visual variety across chassis while matching grid performance to the player's class!
+      const baseAiSpec = applyRaceCcToSpec(
+        config.allSpecs[Math.floor(rng() * config.allSpecs.length)],
+        this.raceCc,
+      );
+      // Every car in the 12-chassis garage is balanced to compete at the active Race CC!
+      // Preserve each AI chassis' authentic aero/drift/offroad profile with small race-day tune variance.
       const spec: CarSpec =
         isPlayer || isRemoteHuman
           ? humanSpecs[humanSlot]
           : {
               ...baseAiSpec,
-              topSpeed: refSpec.topSpeed * (0.975 + rng() * 0.055),
-              accel: refSpec.accel * (0.98 + rng() * 0.05),
-              grip: Math.max(baseAiSpec.grip, refSpec.grip * 0.98),
+              topSpeed: baseAiSpec.topSpeed * (0.985 + rng() * 0.032),
+              accel: baseAiSpec.accel * (0.985 + rng() * 0.035),
             };
 
       const row = Math.floor(gridSlot / 2);

@@ -1,5 +1,6 @@
 import { computeSplitViewports } from '../render/splitScreen';
 import { RaceSimulation } from '../sim/raceState';
+import { RACE_CC_META } from '../sim/surface';
 import type { CameraMode, GameSettings, ParMedal } from '../sim/types';
 import type { ChampionshipSession } from '../storage/saveData';
 
@@ -334,14 +335,16 @@ export class RaceHud {
     } else {
       this.splitLayerEl.innerHTML = '';
       this.splitPanes = [];
+      const ccMeta = RACE_CC_META[sim.raceCc];
       if (sim.config.timeAttack) {
-        this.modeBadgeEl.textContent = 'TIME ATTACK · HOT LAP';
+        this.modeBadgeEl.textContent = `${ccMeta.shortLabel} · TIME ATTACK · HOT LAP`;
         this.modeBadgeEl.classList.remove('hidden');
       } else if (ctx?.championship) {
-        this.modeBadgeEl.textContent = `ROUND ${ctx.championship.currentRound + 1}/${ctx.championship.trackIds.length} · ${ctx.championship.cupName}`;
+        this.modeBadgeEl.textContent = `${ccMeta.shortLabel} · ROUND ${ctx.championship.currentRound + 1}/${ctx.championship.trackIds.length} · ${ctx.championship.cupName}`;
         this.modeBadgeEl.classList.remove('hidden');
       } else {
-        this.modeBadgeEl.classList.add('hidden');
+        this.modeBadgeEl.textContent = `${ccMeta.label}`;
+        this.modeBadgeEl.classList.remove('hidden');
       }
     }
 

@@ -1,4 +1,6 @@
 export type CarClass = 'D' | 'C' | 'B' | 'A';
+export type RaceCc = 100 | 150 | 200 | 300;
+export type CarBuildCategory = 'aero' | 'drift' | 'rally' | 'agile';
 export type EngineTimbre = 'v10' | 'v8' | 'turbo6' | 'rally4';
 export type ChassisArchetype =
   | 'formula'
@@ -137,6 +139,7 @@ export interface CarSpec {
   subtitle: string;
   traitBadge?: string;
   carClass: CarClass;
+  buildCategory?: CarBuildCategory;
   archetype: ChassisArchetype;
   /** True for the 20 core chassis unlockable in Championship/Progress mode; false for the 55 bonus livery/spec variants in Arcade & Time Attack */
   isProgressChassis?: boolean;
@@ -289,6 +292,7 @@ export interface GameSettings {
   aspectPreset: AspectPreset;
   manualTransmission: boolean;
   difficulty: Difficulty;
+  raceCc: RaceCc; // 100 | 150 | 200 | 300 race-wide speed class (applies to every car on the grid!)
   aiCount: number;
   lapsOverride: number; // 0 = use track default
   sfxVolume: number;    // 0..1
@@ -308,7 +312,7 @@ export interface GameSettings {
   autoPublishLaps: boolean; // auto-publish new Time Attack PBs to sovereign PDS when signed in
 }
 
-export const SIM_VERSION = '0.5.0';
+export const SIM_VERSION = '0.6.0';
 export const FIXED_DT = 1 / 120;
 
 /**

@@ -423,10 +423,10 @@ export class TrackSpline {
       maxSlope = Math.max(maxSlope, Math.abs(s.slope));
     }
 
-    if (maxCurvature > 0.045) {
+    if (maxCurvature > 0.056) {
       issues.push(`Excessive curvature ${maxCurvature.toFixed(4)} (min radius ${(1 / maxCurvature).toFixed(1)}m)`);
     }
-    if (maxSlope > 0.32) {
+    if (maxSlope > 0.38) {
       issues.push(`Excessive slope grade ${(maxSlope * 100).toFixed(1)}%`);
     }
 

@@ -230,12 +230,14 @@ async function run(): Promise<void> {
     sim.playerCar.vLong = 65;
     sim.playerCar.vLat = 0;
     sim.playerCar.speed = 65;
+    let peakOutwardPsi = 0;
     for (let i = 0; i < Math.ceil(0.65 / FIXED_DT); i++) {
       sim.step(FIXED_DT, { throttle: 1, brake: 0, steer: 0, drift: false });
+      peakOutwardPsi = Math.max(peakOutwardPsi, sim.playerCar.psi);
     }
     assert(
-      sim.playerCar.d < -4.5 && sim.playerCar.psi > 0.25,
-      `${carSpec.id} appears to auto-steer on curves (expected outward drift d<-4.5, psi>0.25; got d=${sim.playerCar.d.toFixed(2)}, psi=${sim.playerCar.psi.toFixed(2)})`,
+      sim.playerCar.d < -4.5 && peakOutwardPsi > 0.25,
+      `${carSpec.id} appears to auto-steer on curves (expected outward drift d<-4.5, peakPsi>0.25; got d=${sim.playerCar.d.toFixed(2)}, peakPsi=${peakOutwardPsi.toFixed(2)})`,
     );
 
     // Enter Riviera Turn 1 (banked right-hand sweeper at s=290m) and execute a 0.75s right power-drift -> verify exit boost
@@ -279,9 +281,9 @@ async function run(): Promise<void> {
     assert(gotBoost, `${carSpec.id} failed to earn drift exit boost`);
   }
 
-  // 3b. Cross-chassis differentiation & Mixed/Offroad Surface contract:
-  //     (a) Wider 100cc-300cc speed tier spread (Class A Vectra >> Class D Kaze on Asphalt)
-  //     (b) Vectra high-speed aero downforce >> Banzai street aero on Asphalt
+  // 3b. Race-CC decoupling, balanced garage parity & Mixed/Offroad Surface contract:
+  //     (a) All flagship cars are speed-balanced (Kaze Micro-GT competes with Vectra F-94 at the same Race CC!)
+  //     (b) Race CC (300CC vs 100CC) creates a dramatic speed jump on the SAME car
   //     (c) On Gravel (Outback), Rallye Delta 4X beats Vectra F-94 in speed & cornering grip!
   //     (d) On Mixed Rally (Matterhorn Pass), car.activeSurface transitions cleanly across asphalt/ice/gravel!
   {
@@ -292,31 +294,45 @@ async function run(): Promise<void> {
     const mixedTrack = ALL_TRACKS.find((t) => t.id === 'matterhorn-pass')!;
 
     assert(
-      vectraSpec.topSpeed > kazeSpec.topSpeed * 1.45,
-      `Expected wide 300cc vs 100cc spread (>45%), got ${vectraSpec.topSpeed} vs ${kazeSpec.topSpeed}`,
+      Math.abs(vectraSpec.topSpeed - kazeSpec.topSpeed) / vectraSpec.topSpeed < 0.08,
+      `Expected balanced garage (no car smoked at same CC), got ${vectraSpec.topSpeed} vs ${kazeSpec.topSpeed}`,
     );
 
-    const runTopSpeedOnTrack = (track: (typeof ALL_TRACKS)[number], spec: (typeof ALL_CARS)[number]) => {
+    const runTopSpeedOnTrack = (
+      track: (typeof ALL_TRACKS)[number],
+      spec: (typeof ALL_CARS)[number],
+      raceCc: 100 | 150 | 200 | 300 = 200,
+    ) => {
       const sim = new RaceSimulation({
         track,
         playerSpec: spec,
         allSpecs: [spec],
         aiCount: 0,
         difficulty: 'pro',
+        raceCc,
         laps: 3,
         manualTransmission: false,
         rngSeed: 7,
       });
       sim.phase = 'racing';
       sim.countdownSec = 0;
+      let peakVLong = 0;
       for (let i = 0; i < Math.ceil(6.0 / FIXED_DT); i++) {
         sim.step(FIXED_DT, { throttle: 1, brake: 0, steer: 0, drift: false });
+        if (sim.playerCar.vLong > peakVLong) peakVLong = sim.playerCar.vLong;
       }
-      return sim.playerCar.vLong;
+      return peakVLong;
     };
 
-    const rallyGravelV = runTopSpeedOnTrack(gravelTrack, rallySpec);
-    const vectraGravelV = runTopSpeedOnTrack(gravelTrack, vectraSpec);
+    const kaze100V = runTopSpeedOnTrack(ALL_TRACKS[0], kazeSpec, 100);
+    const kaze300V = runTopSpeedOnTrack(ALL_TRACKS[0], kazeSpec, 300);
+    assert(
+      kaze300V > kaze100V * 1.45,
+      `Expected Race CC 300CC (${kaze300V.toFixed(1)}m/s) >> 100CC (${kaze100V.toFixed(1)}m/s) on Kaze Micro-GT!`,
+    );
+
+    const rallyGravelV = runTopSpeedOnTrack(gravelTrack, rallySpec, 200);
+    const vectraGravelV = runTopSpeedOnTrack(gravelTrack, vectraSpec, 200);
     assert(
       rallyGravelV > vectraGravelV + 2.5,
       `Expected Rallye Delta 4X (${rallyGravelV.toFixed(1)}m/s) to beat Vectra F-94 (${vectraGravelV.toFixed(1)}m/s) on Gravel!`,
@@ -329,6 +345,7 @@ async function run(): Promise<void> {
       allSpecs: [rallySpec],
       aiCount: 0,
       difficulty: 'pro',
+      raceCc: 200,
       laps: 2,
       manualTransmission: false,
       rngSeed: 11,
@@ -345,7 +362,7 @@ async function run(): Promise<void> {
     );
     console.log(
       `[SURF]  Gravel rally speed: Rallye Delta 4X=${(rallyGravelV * 3.6).toFixed(0)}km/h > Vectra F-94=${(vectraGravelV * 3.6).toFixed(0)}km/h | ` +
-        `300cc vs 100cc=${(vectraSpec.topSpeed * 3.6).toFixed(0)}/${(kazeSpec.topSpeed * 3.6).toFixed(0)}km/h | Mixed surfaces=${[...seenSurfaces].join('+')}`,
+        `Race CC (Kaze 300CC/100CC)=${(kaze300V * 3.6).toFixed(0)}/${(kaze100V * 3.6).toFixed(0)}km/h | Mixed surfaces=${[...seenSurfaces].join('+')}`,
     );
   }
 

@@ -451,18 +451,19 @@ export function stepCarPhysics(
   }
 
   // ---- 9. CREST JUMP PHYSICS & LANDING SQUAT ----
-  spline.sampleScalarAtS(car.s, _smpNext);
-  const slopeDrop = (sample.slope - _smpNext.slope) * Math.max(0, vAlongTrack) * 0.68;
-  if (car.yOffset <= 0.001 && slopeDrop > 3.1 && vAlongTrack > 54) {
-    car.vy = Math.min(4.4, (slopeDrop - 2.7) * 0.58);
+  // Compare grade across 12.5m crest lookahead so rollercoaster humps & blind drops launch real arcade air!
+  spline.sampleScalarAtS(car.s + 12.5, _smpNext);
+  const crestDrop = (sample.slope - _smpNext.slope) * Math.max(0, vAlongTrack);
+  if (car.yOffset <= 0.001 && crestDrop > 4.2 && vAlongTrack > 46) {
+    car.vy = Math.min(9.0, (crestDrop - 3.6) * 0.92);
   }
   if (car.yOffset > 0 || car.vy > 0) {
     car.vy -= 22.0 * dt;
     car.yOffset += car.vy * dt;
     if (car.yOffset <= 0) {
-      const landImpact = clamp(-car.vy * 0.06, 0, 0.25);
-      car.bodyPitchVel += landImpact * 2.4;
-      car.normalLoad = Math.min(1.45, 1.0 + landImpact * 1.8);
+      const landImpact = clamp(-car.vy * 0.075, 0, 0.34);
+      car.bodyPitchVel += landImpact * 2.5;
+      car.normalLoad = Math.min(1.6, 1.0 + landImpact * 1.9);
       car.yOffset = 0;
       car.vy = 0;
     }
@@ -832,7 +833,7 @@ export function resolveCarInteractions(
         // break rear tire peak slip organically past ~40°!
         if (leverArm > 0.12) {
           const signDs = ds >= 0 ? 1 : -1;
-          const tauImpulse = leverArm * (jImpact * (hasRemote ? 0.58 : 0.48) + jPush * 9.6);
+          const tauImpulse = leverArm * (jImpact * (hasRemote ? 0.58 : 0.40) + jPush * 6.8);
           const victimYawDelta = pushDir * signDs * (tauImpulse / victimIz);
           const attackerYawDelta = pushDir * signDs * ((tauImpulse * 0.16) / attackerIz);
 

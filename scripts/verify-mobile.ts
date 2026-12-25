@@ -150,11 +150,11 @@ async function run(): Promise<void> {
         check(trackDlgOk.inVp && trackDlgOk.closeHit, `${vp.name} Track Picker dialog out of bounds`);
         await page.keyboard.press('Escape');
 
-        // Check Garage dialog + 20/20 3D thumbnails
+        // Check Garage dialog + 12/12 3D thumbnails
         await page.locator('[data-open-car-picker]').click();
         await page.waitForSelector('#car-picker-dialog[open]');
         await page.waitForFunction(
-          () => document.querySelectorAll('#car-picker-body img.car-thumb.is-ready').length === 20,
+          () => document.querySelectorAll('#car-picker-body img.car-thumb.is-ready').length === 12,
         );
         await page.waitForTimeout(160);
         if (vp.isLandscape) {

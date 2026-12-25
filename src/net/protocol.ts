@@ -1,4 +1,5 @@
-import type { Difficulty } from '../sim/types';
+import { sanitizeRaceCc } from '../sim/surface';
+import type { Difficulty, RaceCc } from '../sim/types';
 import { sanitizeBlueskyAvatarUrl, sanitizeHandleText } from '../storage/atprotoAuth';
 import { crc32 } from '../storage/ghostCodec';
 
@@ -49,6 +50,7 @@ export interface P2PLobbyConfig {
   laps: number;
   aiCount: number;
   difficulty: Difficulty;
+  raceCc: RaceCc;
   maxPlayers: number;
   noContact: boolean;
 }
@@ -59,6 +61,7 @@ export interface P2PRaceStartPayload {
   laps: number;
   aiCount: number;
   difficulty: Difficulty;
+  raceCc: RaceCc;
   noContact: boolean;
   rngSeed: number;
   countdownDelayMs: number;
@@ -139,6 +142,7 @@ export interface ManualSignalEnvelope {
   laps?: number;
   aiCount?: number;
   difficulty?: Difficulty;
+  raceCc?: RaceCc;
   noContact?: boolean;
   sdp: string;
 }
@@ -438,6 +442,7 @@ export async function decodeManualSignalCode(rawInput: string): Promise<ManualSi
     laps: typeof parsed.laps === 'number' ? parsed.laps : undefined,
     aiCount: typeof parsed.aiCount === 'number' ? parsed.aiCount : undefined,
     difficulty: parsed.difficulty,
+    raceCc: parsed.raceCc !== undefined ? sanitizeRaceCc(parsed.raceCc) : undefined,
     noContact: Boolean(parsed.noContact),
     sdp: parsed.sdp,
   };

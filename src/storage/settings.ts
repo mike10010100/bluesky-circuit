@@ -14,6 +14,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   aspectPreset: 'auto',
   manualTransmission: false,
   difficulty: 'pro',
+  raceCc: 200, // 100 | 150 | 200 | 300 race-wide speed class (every car competes equally!)
   aiCount: 23, // 24-car full grid including player
   lapsOverride: 0,
   sfxVolume: 0.72,

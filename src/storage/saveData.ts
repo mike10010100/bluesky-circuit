@@ -41,14 +41,15 @@ export function evaluateParMedal(lapMs: number, par: TrackDefinition['parTimesMs
 }
 
 export function createDefaultSaveData(tracks: TrackDefinition[], cars: CarSpec[]): SaveProgressData {
-  // Championship progression starts with Circuit 1 & starter Class D Progress chassis (or Class C if no Class D present).
-  // Quick Race, Time Attack & Split-Screen keep every one of the 48 tracks & 75 cars immediately playable.
+  // Championship starts with Circuit 1 and 4 distinct starter builds (1 per style: Aero, Drift, Rally, Agile)
+  // so every player immediately has a competitive tarmac, drift, offroad & hairpin machine!
   const firstTrack = tracks[0]?.id ? [tracks[0].id] : [];
   const progressCars = cars.filter((c) => c.isProgressChassis !== false);
-  const hasClassD = progressCars.some((c) => c.carClass === 'D');
-  const starterCars = progressCars
-    .filter((c) => (hasClassD ? c.carClass === 'D' : c.carClass === 'C' || c.carClass === 'D'))
-    .map((c) => c.id);
+  const preferredStarters = ['corsa-stratos', 'banzai-rspec', 'rallye-delta', 'kaze-kei'];
+  const starterCars = preferredStarters.filter((id) => progressCars.some((c) => c.id === id));
+  if (starterCars.length === 0) {
+    starterCars.push(...progressCars.slice(0, 4).map((c) => c.id));
+  }
   if (starterCars.length === 0 && cars[0]) starterCars.push(cars[0].id);
 
   return {

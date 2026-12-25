@@ -1,7 +1,7 @@
 import './styles/main.css';
 
 import { ArcadeSoundEngine } from './audio/soundEngine';
-import { ALL_CARS, PROGRESS_CARS } from './content/cars';
+import { ALL_CARS, PROGRESS_CARS, resolveCarSpecById } from './content/cars';
 import { ALL_TRACKS, getTracksForCup, TRACK_CUPS } from './content/tracks';
 import { GamepadHapticsEngine } from './input/haptics';
 import { InputManager } from './input/inputManager';
@@ -23,6 +23,7 @@ import {
 } from './sim/inputProof';
 import { RaceSimulation } from './sim/raceState';
 import { ExecutionChainHasher } from './sim/sha256';
+import { CANONICAL_TIME_ATTACK_CC, sanitizeRaceCc } from './sim/surface';
 import {
   FIXED_DT,
   type CameraMode,
@@ -33,6 +34,7 @@ import {
   type GhostTargetKind,
   type LapRecord,
   type ParMedal,
+  type RaceCc,
   type SaveProgressData,
   type TrackSurfaceKind,
 } from './sim/types';
@@ -114,6 +116,7 @@ declare global {
       cupId: string;
       trackId: string;
       carId: string;
+      raceCc: RaceCc;
       trackCount: number;
       carCount: number;
       progressCarCount: number;
@@ -195,7 +198,6 @@ class BlueSkyCircuitApp {
   private selectedTrackId = ALL_TRACKS[0].id;
   private selectedCarId = PROGRESS_CARS.find((c) => c.id === 'vectra-f94')?.id ?? PROGRESS_CARS[0].id;
   private carClassFilter: CarClass | 'ALL' = 'ALL';
-  private showAllVariants = false;
   private splitCarIds: string[] = [
     'vectra-f94',
     'corsa-stratos',
@@ -710,6 +712,9 @@ class BlueSkyCircuitApp {
     if ('touchControls' in patch) {
       this.syncTouchControlsVisibility();
     }
+    if ('raceCc' in patch && this.p2p.getRole() === 'host') {
+      this.p2p.updateLobbyConfig({ raceCc: this.settings.raceCc });
+    }
     if (this.mode === 'menu') {
       this.refreshMenu();
     }
@@ -777,7 +782,6 @@ class BlueSkyCircuitApp {
         allCars: ALL_CARS,
         progressCars: PROGRESS_CARS,
         carClassFilter: this.carClassFilter,
-        showAllVariants: this.showAllVariants,
         selectedTrackId: this.selectedTrackId,
         selectedCarId: this.selectedCarId,
         splitCarIds: this.splitCarIds,
@@ -1002,6 +1006,8 @@ class BlueSkyCircuitApp {
   private openCarPickerDialog(): void {
     const render = () => {
       const activeTrack = ALL_TRACKS.find((t) => t.id === this.selectedTrackId) ?? ALL_TRACKS[0];
+      const activeRaceCc: RaceCc =
+        this.gameMode === 'time-attack' ? CANONICAL_TIME_ATTACK_CC : sanitizeRaceCc(this.settings.raceCc);
       renderCarPickerDialog(
         this.carPickerBody,
         {
@@ -1009,7 +1015,7 @@ class BlueSkyCircuitApp {
           allCars: ALL_CARS,
           progressCars: PROGRESS_CARS,
           carClassFilter: this.carClassFilter,
-          showAllVariants: this.showAllVariants,
+          activeRaceCc,
           selectedCarId: this.selectedCarId,
           activeTrack,
           speedUnit: this.settings.speedUnit,
@@ -1019,10 +1025,6 @@ class BlueSkyCircuitApp {
         {
           onSelectCarClassFilter: (filter) => {
             this.carClassFilter = filter;
-            render();
-          },
-          onToggleAllVariants: (showAll) => {
-            this.showAllVariants = showAll;
             render();
           },
           onPreviewCar: (carId) => {
@@ -1149,6 +1151,7 @@ class BlueSkyCircuitApp {
             laps: this.p2pLaps,
             aiCount: this.p2pAiCount,
             difficulty: this.settings.difficulty,
+            raceCc: this.settings.raceCc,
             noContact: this.p2pNoContact,
             carId: this.selectedCarId,
             handleFallback: this.activeDriverHandle(),
@@ -1218,6 +1221,7 @@ class BlueSkyCircuitApp {
         laps: this.p2pLaps,
         aiCount: this.p2pAiCount,
         difficulty: this.settings.difficulty,
+        raceCc: this.settings.raceCc,
         noContact: this.p2pNoContact,
         carId: this.selectedCarId,
         handleFallback: this.activeDriverHandle(),
@@ -1237,6 +1241,7 @@ class BlueSkyCircuitApp {
         laps: this.p2pLaps,
         aiCount: this.p2pAiCount,
         difficulty: this.settings.difficulty,
+        raceCc: this.settings.raceCc,
         noContact: this.p2pNoContact,
         carId: this.selectedCarId,
         handleFallback: this.activeDriverHandle(),
@@ -1294,12 +1299,10 @@ class BlueSkyCircuitApp {
       slot: p.slot,
       handle: p.handle,
       avatarUrl: p.avatar,
-      spec: ALL_CARS.find((c) => c.id === p.carId) ?? PROGRESS_CARS[0],
+      spec: resolveCarSpecById(p.carId) ?? PROGRESS_CARS[0],
       isLocal: p.slot === localSlot,
     }));
     const localPeer = onlinePeers.find((p) => p.isLocal) ?? onlinePeers[0];
-    const sameClassPool = ALL_CARS.filter((c) => c.carClass === localPeer.spec.carClass);
-    const aiPool = sameClassPool.length >= 6 ? sameClassPool : PROGRESS_CARS;
 
     this.remoteInterpolator.reset();
     this.p2pTelemetryAccumSec = 0;
@@ -1309,9 +1312,10 @@ class BlueSkyCircuitApp {
     this.sim = new RaceSimulation({
       track,
       playerSpec: localPeer.spec,
-      allSpecs: aiPool,
+      allSpecs: PROGRESS_CARS,
       aiCount: payload.aiCount,
       difficulty: payload.difficulty,
+      raceCc: sanitizeRaceCc(payload.raceCc),
       laps: payload.laps,
       manualTransmission: this.settings.manualTransmission,
       playerName: localPeer.handle,
@@ -1429,18 +1433,17 @@ class BlueSkyCircuitApp {
       : [driverHandle];
 
     const aiCount = isTA ? 0 : isSplit ? this.splitAiCount : this.gameMode === 'championship' ? 23 : this.settings.aiCount;
-
-    const sameClassPool = ALL_CARS.filter((c) => c.carClass === humanSpecs[0].carClass);
-    const aiPool = sameClassPool.length >= 6 ? sameClassPool : PROGRESS_CARS;
+    const activeRaceCc: RaceCc = isTA ? CANONICAL_TIME_ATTACK_CC : sanitizeRaceCc(this.settings.raceCc);
 
     const nextSim = new RaceSimulation({
       track,
       playerSpec: humanSpecs[0],
       humanSpecs,
       humanNames,
-      allSpecs: aiPool,
+      allSpecs: PROGRESS_CARS,
       aiCount,
       difficulty: this.settings.difficulty,
+      raceCc: activeRaceCc,
       laps: this.settings.lapsOverride > 0 ? this.settings.lapsOverride : track.laps,
       manualTransmission: this.settings.manualTransmission,
       playerName: driverHandle,
@@ -1869,7 +1872,7 @@ class BlueSkyCircuitApp {
     try {
       const proof = await decodeInputProof(record.inputProof);
       const track = ALL_TRACKS.find((t) => t.id === proof.trackId);
-      const spec = ALL_CARS.find((c) => c.id === proof.carId);
+      const spec = resolveCarSpecById(proof.carId);
       if (!track || !spec) return;
 
       if (this.ghostDialog.open) this.ghostDialog.close();
@@ -2154,6 +2157,7 @@ class BlueSkyCircuitApp {
       cupId: this.selectedCupId,
       trackId: this.selectedTrackId,
       carId: this.selectedCarId,
+      raceCc: this.sim?.raceCc ?? (this.gameMode === 'time-attack' ? CANONICAL_TIME_ATTACK_CC : this.settings.raceCc),
       trackCount: ALL_TRACKS.length,
       carCount: ALL_CARS.length,
       progressCarCount: PROGRESS_CARS.length,

@@ -1,5 +1,6 @@
 import { getCanonicalCar, getCanonicalTrack, getMinTheoreticalLapMs } from '../sim/ghostVerifier';
-import type { Difficulty } from '../sim/types';
+import { sanitizeRaceCc } from '../sim/surface';
+import type { Difficulty, RaceCc } from '../sim/types';
 import {
   ATPROTO_LOBBY_NSID,
   ATPROTO_SIGNAL_NSID,
@@ -139,6 +140,7 @@ export class P2PRaceSession {
     laps: 3,
     aiCount: 10,
     difficulty: 'pro',
+    raceCc: 200,
     maxPlayers: 8,
     noContact: false,
   };
@@ -274,6 +276,7 @@ export class P2PRaceSession {
     laps: number;
     aiCount: number;
     difficulty: Difficulty;
+    raceCc?: RaceCc;
     noContact?: boolean;
     carId: string;
     handleFallback: string;
@@ -295,6 +298,7 @@ export class P2PRaceSession {
       laps: params.laps,
       aiCount: params.aiCount,
       difficulty: params.difficulty,
+      raceCc: sanitizeRaceCc(params.raceCc),
       maxPlayers: 8,
       noContact: Boolean(params.noContact),
     };
@@ -311,6 +315,7 @@ export class P2PRaceSession {
       laps: this.config.laps,
       aiCount: this.config.aiCount,
       difficulty: this.config.difficulty,
+      raceCc: this.config.raceCc,
       noContact: this.config.noContact,
       maxPlayers: this.config.maxPlayers,
       createdAt: nowIso,
@@ -336,6 +341,7 @@ export class P2PRaceSession {
     laps: number;
     aiCount: number;
     difficulty: Difficulty;
+    raceCc?: RaceCc;
     noContact?: boolean;
     carId: string;
     handleFallback: string;
@@ -353,6 +359,7 @@ export class P2PRaceSession {
         laps: params.laps,
         aiCount: params.aiCount,
         difficulty: params.difficulty,
+        raceCc: sanitizeRaceCc(params.raceCc),
         maxPlayers: 8,
         noContact: Boolean(params.noContact),
       };
@@ -411,6 +418,7 @@ export class P2PRaceSession {
       laps: this.config.laps,
       aiCount: this.config.aiCount,
       difficulty: this.config.difficulty,
+      raceCc: this.config.raceCc,
       noContact: this.config.noContact,
       sdp,
     });
@@ -497,6 +505,7 @@ export class P2PRaceSession {
       aiCount: typeof val.aiCount === 'number' && val.aiCount >= 0 && val.aiCount <= 22 ? Math.round(val.aiCount) : 10,
       difficulty:
         val.difficulty === 'novice' || val.difficulty === 'ace' ? val.difficulty : 'pro',
+      raceCc: sanitizeRaceCc(val.raceCc),
       maxPlayers: typeof val.maxPlayers === 'number' ? Math.max(2, Math.min(8, Math.round(val.maxPlayers))) : 8,
       noContact: Boolean(val.noContact),
     };
@@ -578,6 +587,7 @@ export class P2PRaceSession {
       laps: env.laps ?? 3,
       aiCount: env.aiCount ?? 10,
       difficulty: env.difficulty ?? 'pro',
+      raceCc: sanitizeRaceCc(env.raceCc),
       maxPlayers: 8,
       noContact: Boolean(env.noContact),
     };
@@ -639,10 +649,14 @@ export class P2PRaceSession {
   // ==================== LOBBY CONTROLS & LIVE RACE SYNC ====================
 
   updateLobbyConfig(
-    patch: Partial<Pick<P2PLobbyConfig, 'trackId' | 'laps' | 'aiCount' | 'difficulty' | 'noContact'>>,
+    patch: Partial<Pick<P2PLobbyConfig, 'trackId' | 'laps' | 'aiCount' | 'difficulty' | 'raceCc' | 'noContact'>>,
   ): void {
     if (this.role !== 'host') return;
-    this.config = { ...this.config, ...patch };
+    this.config = {
+      ...this.config,
+      ...patch,
+      raceCc: patch.raceCc !== undefined ? sanitizeRaceCc(patch.raceCc) : this.config.raceCc,
+    };
     this.broadcastLobbyState();
     this.emitState();
   }
@@ -692,6 +706,7 @@ export class P2PRaceSession {
       laps: this.config.laps,
       aiCount: this.config.aiCount,
       difficulty: this.config.difficulty,
+      raceCc: this.config.raceCc,
       noContact: this.config.noContact,
       rngSeed,
       countdownDelayMs: 600,
@@ -1040,6 +1055,7 @@ export class P2PRaceSession {
           msg.config.difficulty === 'novice' || msg.config.difficulty === 'ace'
             ? msg.config.difficulty
             : 'pro',
+        raceCc: sanitizeRaceCc(msg.config.raceCc),
         noContact: Boolean(msg.config.noContact),
       };
       if (typeof msg.yourSlot === 'number' && msg.yourSlot >= 0 && msg.yourSlot <= 7) {
@@ -1087,6 +1103,7 @@ export class P2PRaceSession {
         laps: Math.max(1, Math.min(20, Math.round(Number(p.laps) || 3))),
         aiCount: Math.max(0, Math.min(22, Math.round(Number(p.aiCount) || 0))),
         difficulty: p.difficulty === 'novice' || p.difficulty === 'ace' ? p.difficulty : 'pro',
+        raceCc: sanitizeRaceCc(p.raceCc),
         noContact: Boolean(p.noContact),
         rngSeed: Number.isFinite(p.rngSeed) ? Math.floor(p.rngSeed) : 1,
         countdownDelayMs: Math.max(100, Math.min(5000, Math.round(Number(p.countdownDelayMs) || 600))),
@@ -1110,12 +1127,13 @@ export class P2PRaceSession {
       const authoritativeSlot = this.role === 'host' ? link.slot : msg.slot;
       if (typeof authoritativeSlot !== 'number' || authoritativeSlot < 0 || authoritativeSlot > 7) return;
       if (typeof msg.finishTimeMs !== 'number' || !Number.isFinite(msg.finishTimeMs)) return;
-      const minRaceMs = getMinTheoreticalLapMs(this.config.trackId, link.carId) * this.config.laps * 0.85;
+      const minRaceMs =
+        getMinTheoreticalLapMs(this.config.trackId, link.carId, this.config.raceCc) * this.config.laps * 0.85;
       if (msg.finishTimeMs < minRaceMs || msg.finishTimeMs > 3_600_000) return;
       const bestLapMs =
         typeof msg.bestLapMs === 'number' &&
         Number.isFinite(msg.bestLapMs) &&
-        msg.bestLapMs >= getMinTheoreticalLapMs(this.config.trackId, link.carId) * 0.85
+        msg.bestLapMs >= getMinTheoreticalLapMs(this.config.trackId, link.carId, this.config.raceCc) * 0.85
           ? Math.round(msg.bestLapMs)
           : null;
 

@@ -672,7 +672,7 @@ async function run(): Promise<void> {
     // 9. Regression: GhostRecorder MUST capture the final lap of a 1-lap Quick Race (when car.finished flips true!)
     const oneLapSim = new RaceSimulation({
       track,
-      playerSpec: PROGRESS_CARS[15],
+      playerSpec: PROGRESS_CARS[0],
       allSpecs: PROGRESS_CARS,
       aiCount: 0,
       difficulty: 'pro',
@@ -681,7 +681,7 @@ async function run(): Promise<void> {
       playerName: 'mike10010100.com',
       timeAttack: false,
     });
-    const oneLapRec = new GhostRecorder(track.id, PROGRESS_CARS[15].id, 'mike10010100.com');
+    const oneLapRec = new GhostRecorder(track.id, PROGRESS_CARS[0].id, 'mike10010100.com');
     let finalLapGhost: ReturnType<GhostRecorder['recordStep']> = null;
     for (let i = 0; i < 60 * 90 && !finalLapGhost; i++) {
       oneLapSim.step(
