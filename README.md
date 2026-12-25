@@ -1,6 +1,6 @@
 # Blue Sky Circuit
 
-**Play live:** https://mike10010100.github.io/bluesky-circuit/  
+**Play live:** https://circuit.mike10010100.com/  
 **Stateless ATProto Referee:** https://circuit-ref.mike10010100.com
 
 A 100% browser-based 1990s flat-shaded low-poly Sega-style arcade racer powered by Three.js, custom GLSL shaders, Web Audio motorsport synthesis, WebXR VR, PS5 DualSense haptics, **sovereign ATProto (Bluesky)** global leaderboards & ghost storage, **cryptographic 120 Hz Speedrun Proof Cams**, and **zero-server live P2P WebRTC multiplayer**.

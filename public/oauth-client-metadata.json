@@ -1,9 +1,9 @@
 {
-  "client_id": "https://mike10010100.github.io/bluesky-circuit/oauth-client-metadata.json",
+  "client_id": "https://circuit.mike10010100.com/oauth-client-metadata.json",
   "client_name": "Blue Sky Circuit",
-  "client_uri": "https://mike10010100.github.io/bluesky-circuit/",
+  "client_uri": "https://circuit.mike10010100.com/",
   "redirect_uris": [
-    "https://mike10010100.github.io/bluesky-circuit/"
+    "https://circuit.mike10010100.com/"
   ],
   "scope": "atproto transition:generic",
   "grant_types": [
