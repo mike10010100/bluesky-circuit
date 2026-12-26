@@ -123,22 +123,104 @@ export function computeAiInput(
   const targetNear = spline.getAiTargetAtS(car.s + 18);
   const maxSafeOffset = sample.halfWidth - 2.0;
 
+  // Side-by-side & diagonal-closure mirror awareness:
+  // Compute safe lateral corridor [leftCorridor, rightCorridor] so AI leaves clean racing room
+  // when wheel-to-wheel AND never clips diagonally across a rival's rear quarter while overtaking!
+  let leftCorridor = -maxSafeOffset;
+  let rightCorridor = maxSafeOffset;
+  let boxedInBlocker: CarState | null = null;
+  let boxedInDs = 14.0;
+  let quarterHookTarget: CarState | null = null;
+
+  for (let i = 0; i < allCars.length; i++) {
+    const other = allCars[i];
+    if (other.index === car.index) continue;
+    const ds = spline.deltaS(car.s, other.s); // >0 means other is ahead of car
+    const dd = other.d - car.d; // >0 means other is to the right of car
+    const closingSpeed = Math.max(0, car.vLong - other.vLong);
+
+    // Detect if our front bumper is accidentally hooking a rival's rear quarter panel (the PIT pocket!)
+    if (ds > 1.0 && ds < 4.9 && Math.abs(dd) < 2.55 && car.vLong >= other.vLong - 2.5) {
+      quarterHookTarget = other;
+    }
+
+    // 1. Wheel-to-wheel / quarter-panel / fast-mirror overlap envelope (carLength=4.45m, carWidth=2.1m)
+    const closingAhead = Math.max(0, car.vLong - other.vLong);
+    const closingBehind = Math.max(0, other.vLong - car.vLong);
+    const sideAhead = 8.2 + Math.min(10.0, closingAhead * 0.55);
+    const sideBehind = -6.5 - Math.min(11.0, closingBehind * 0.55);
+    const isSideBySide = ds > -6.5 && ds < 8.2 && Math.abs(dd) < 5.2;
+    const isDiagonalApproach =
+      ((ds >= 8.2 && ds < sideAhead) || (ds <= -6.5 && ds > sideBehind)) &&
+      Math.abs(dd) >= 1.5 &&
+      Math.abs(dd) < 4.8;
+
+    if (isSideBySide || isDiagonalApproach) {
+      // Predictive lateral position (0.3s lookahead) catches simultaneous double-merges before bumpers touch!
+      const otherVr = -other.vLong * Math.sin(other.psi) + other.vLat * Math.cos(other.psi);
+      const predOtherD = other.d + clamp(otherVr * 0.3, -1.6, 1.6);
+      const effectiveOtherD = dd < 0 ? Math.max(other.d, predOtherD) : Math.min(other.d, predOtherD);
+      // Required lateral center-to-center spacing (2.1m width + 1.1m clean racing room)
+      const clearance = 3.2;
+      if (dd < 0) {
+        leftCorridor = Math.max(leftCorridor, effectiveOtherD + clearance);
+      } else if (dd > 0) {
+        rightCorridor = Math.min(rightCorridor, effectiveOtherD - clearance);
+      }
+    }
+
+    // 2. Immediate bumper-to-bumper collision prevention (only when genuinely closing inside 8.5m!)
+    const brakeWindow = 7.2 + Math.min(4.5, closingSpeed * 0.28);
+    if (ds > 4.0 && ds < brakeWindow && Math.abs(dd) < 2.25 && other.vLong < car.vLong - 2.0) {
+      if (ds < boxedInDs) {
+        boxedInDs = ds;
+        boxedInBlocker = other;
+      }
+    }
+  }
+
+  // Helper to check if a candidate passing lane has an occupied side-by-side / approaching / fast-closing car
+  const isLaneOccupied = (candLane: number): boolean => {
+    for (let i = 0; i < allCars.length; i++) {
+      const other = allCars[i];
+      if (other.index === car.index) continue;
+      const ds = spline.deltaS(car.s, other.s);
+      const closingAhead = Math.max(0, car.vLong - other.vLong);
+      const closingBehind = Math.max(0, other.vLong - car.vLong);
+      const minDs = -6.8 - Math.min(10.0, closingBehind * 0.5);
+      const maxDs = 13.5 + Math.min(10.0, closingAhead * 0.6);
+      if (ds > minDs && ds < maxDs) {
+        const otherVr = -other.vLong * Math.sin(other.psi) + other.vLat * Math.cos(other.psi);
+        const predD = other.d + clamp(otherVr * 0.35, -1.8, 1.8);
+        if (Math.abs(other.d - candLane) < 3.1 || Math.abs(predD - candLane) < 3.1) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
   // Periodic strategic lane choice (never flickers frame-to-frame!)
   car.aiLaneTimer -= dt;
   if (car.aiLaneTimer <= 0) {
-    let chosenLane = targetNear.offset * prof.apexWeight + car.aiPreferredLane * prof.laneBiasWeight;
-    let nextDelay = 0.6 + (car.index % 5) * 0.14;
+    // Hold 2-wide formation off the standing start (before crossing s=0 on Lap 0) unless passing a truly slower starter
+    let chosenLane =
+      car.lap === 0 && car.totalProgress < -2
+        ? car.d
+        : targetNear.offset * prof.apexWeight + car.aiPreferredLane * prof.laneBiasWeight;
+    let nextDelay = car.lap === 0 ? 0.55 : 0.6 + (car.index % 5) * 0.14;
 
-    // 1. Check for a slower car directly blocking ahead
+    // 1. Check for a genuinely slower car directly blocking ahead (NEVER treat same-speed grid launches as blockers!)
     let blocker: CarState | null = null;
     let closestDs = 24.0;
     for (let i = 0; i < allCars.length; i++) {
       const other = allCars[i];
       if (other.index === car.index) continue;
       const ds = spline.deltaS(car.s, other.s);
-      if (ds > 2.5 && ds < closestDs) {
+      if (ds > 3.5 && ds < closestDs) {
         const dd = Math.abs(other.d - car.d);
-        if (dd < 2.8 && other.speed < car.speed + 2.5) {
+        const isClosing = other.vLong < car.vLong - 0.8 || (ds < 9.0 && other.vLong < car.vLong + 0.15);
+        if (dd < 2.65 && isClosing) {
           closestDs = ds;
           blocker = other;
         }
@@ -146,20 +228,37 @@ export function computeAiInput(
     }
 
     if (blocker) {
-      // Pick the cleaner open side with plenty of clearance and commit for ~1.1s
-      const roomRight = maxSafeOffset - blocker.d;
-      const roomLeft = maxSafeOffset + blocker.d;
-      const goRight = roomRight >= roomLeft;
-      chosenLane = blocker.d + (goRight ? prof.overtakeClear : -prof.overtakeClear);
-      nextDelay = 1.05;
-    } else if (prof.defendPlayer && playerCar && !playerCar.finished) {
+      // Evaluate both sides with mirror checks so we never swerve blindly into an adjacent rival
+      const passMargin = Math.max(3.35, prof.overtakeClear);
+      const candRight = clamp(blocker.d + passMargin, -maxSafeOffset, maxSafeOffset);
+      const candLeft = clamp(blocker.d - passMargin, -maxSafeOffset, maxSafeOffset);
+      const rightValid = maxSafeOffset - blocker.d >= 2.95 && !isLaneOccupied(candRight);
+      const leftValid = maxSafeOffset + blocker.d >= 2.95 && !isLaneOccupied(candLeft);
+
+      if (rightValid && leftValid) {
+        const roomRight = maxSafeOffset - blocker.d;
+        const roomLeft = maxSafeOffset + blocker.d;
+        chosenLane = roomRight >= roomLeft ? candRight : candLeft;
+        nextDelay = 1.05;
+      } else if (rightValid) {
+        chosenLane = candRight;
+        nextDelay = 1.05;
+      } else if (leftValid) {
+        chosenLane = candLeft;
+        nextDelay = 1.05;
+      } else {
+        // Both sides currently occupied in dense pack: hold our clean lane and re-check shortly!
+        chosenLane = car.d;
+        nextDelay = 0.3;
+      }
+    } else if (prof.defendPlayer && playerCar && !playerCar.finished && car.lap >= 1) {
       // Defensive veteran smoothly covers the player's lane when player closes within 22m behind
       const dsBehind = spline.deltaS(playerCar.s, car.s);
       if (dsBehind > 4 && dsBehind < 22 && Math.abs(sample.curvature) < 0.008) {
         chosenLane = clamp(playerCar.d * 0.7 + targetNear.offset * 0.3, -maxSafeOffset * 0.85, maxSafeOffset * 0.85);
         nextDelay = 0.85;
       }
-    } else if (prof.draftHunt && Math.abs(sample.curvature) < 0.0045) {
+    } else if (prof.draftHunt && Math.abs(sample.curvature) < 0.0045 && car.lap >= 1) {
       // Slipstreamer tucks cleanly into the wake of a rival 12..34m ahead on straights
       for (let i = 0; i < allCars.length; i++) {
         const other = allCars[i];
@@ -177,11 +276,27 @@ export function computeAiInput(
     car.aiLaneTimer = nextDelay;
   }
 
-  // Smoothly slew the tracked lane position so lane changes sweep gracefully without jerking
-  const laneDiff = car.aiTargetLane - car.aiSmoothLane;
-  const maxLaneStep = prof.laneSlewRate * dt;
+  // Enforce continuous wheel-to-wheel safe corridor without mutating strategic intent
+  let safeTargetLane: number;
+  if (leftCorridor > rightCorridor) {
+    // Squeezed 3-wide: calmly split the exact center of the gap!
+    safeTargetLane = clamp((leftCorridor + rightCorridor) * 0.5, -maxSafeOffset, maxSafeOffset);
+  } else {
+    safeTargetLane = clamp(car.aiTargetLane, leftCorridor, rightCorridor);
+  }
+
+  // Smoothly slew the tracked lane position so lane changes sweep gracefully without jerking.
+  // Never let aiSmoothLane run >2.5m ahead of actual car.d (prevents stale lag when yielding to a rival!).
+  const yieldUrgent = car.d < leftCorridor - 0.15 || car.d > rightCorridor + 0.15;
+  if (yieldUrgent && Math.sign(safeTargetLane - car.d) !== Math.sign(car.aiSmoothLane - car.d)) {
+    car.aiSmoothLane = car.d;
+  } else {
+    car.aiSmoothLane = clamp(car.aiSmoothLane, car.d - 2.6, car.d + 2.6);
+  }
+  const laneDiff = safeTargetLane - car.aiSmoothLane;
+  const maxLaneStep = prof.laneSlewRate * (yieldUrgent ? 2.4 : 1.0) * dt;
   if (Math.abs(laneDiff) <= maxLaneStep) {
-    car.aiSmoothLane = car.aiTargetLane;
+    car.aiSmoothLane = safeTargetLane;
   } else {
     car.aiSmoothLane += Math.sign(laneDiff) * maxLaneStep;
   }
@@ -218,7 +333,7 @@ export function computeAiInput(
 
   const speedSafe = Math.max(12, Math.abs(car.vLong));
   const lateralErr = car.aiSmoothLane - car.d;
-  const mergeDist = clamp(24 + speedSafe * 0.46, 24, 62);
+  const mergeDist = clamp(24 + speedSafe * 0.46, 24, 62) * (yieldUrgent ? 0.58 : 1.0);
   const desiredTravelPsi = clamp(Math.atan2(-lateralErr, mergeDist), -0.36, 0.36);
 
   const actualTravelPsi = wrapAng(car.psi - car.slipAngle);
@@ -262,10 +377,23 @@ export function computeAiInput(
   const gripSpeedBonus = Math.sqrt(car.spec.grip * surfGripEff * (1.0 + car.spec.downforce * 0.22));
   const cornerCap =
     Math.min(targetNear.speed, targetAhead.speed) * gripSpeedBonus * car.aiBrakingMargin * prof.brakeAggression;
-  const desiredSpeed = Math.min(
+  let desiredSpeed = Math.min(
     car.spec.topSpeed * paceMult,
     cornerCap * clamp(paceMult * 1.03, 0.86, 1.12),
   );
+
+  // If a slower car is directly ahead and we haven't cleared their rear bumper laterally yet,
+  // lift off slightly instead of punting their rear quarter panel (only when truly close!)
+  if (boxedInBlocker && boxedInDs < 9.5) {
+    const gapFactor = clamp((boxedInDs - 4.7) / 4.8, 0, 1);
+    const matchSpeed = Math.max(12, boxedInBlocker.vLong + gapFactor * 4.0);
+    desiredSpeed = Math.min(desiredSpeed, matchSpeed);
+  }
+  // If our front bumper accidentally grazed a rival's rear quarter panel, feather throttle for a split second
+  // so AI releases pressure instead of accidentally following through a full police PIT maneuver!
+  if (quarterHookTarget) {
+    desiredSpeed = Math.min(desiredSpeed, Math.max(10, quarterHookTarget.vLong - 2.0));
+  }
 
   let throttle = 1.0;
   let brake = 0.0;

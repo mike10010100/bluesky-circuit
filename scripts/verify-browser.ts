@@ -532,8 +532,8 @@ async function run(): Promise<void> {
     await friendPage.screenshot({ path: path.join(SCREENSHOT_DIR, '14-global-atproto-leaderboard.png') });
     console.log('[PASS] 100% Client-Side Global ATProto Leaderboard + live browser Web Worker BSC2 SIM ✓ push verified');
 
-    // Test Speedrun Proof Cam (`WATCH` button) on the #1 BSC2 SIM ✓ run!
-    await friendPage.click('[data-watch-lb-idx="0"]');
+    // Test Speedrun Proof Cam (`WATCH` button) on the BSC2 SIM ✓ run!
+    await friendPage.locator('[data-watch-lb-idx]').first().click();
     await friendPage.waitForFunction(
       () => {
         const d = window.__BSC_DEBUG__?.();
