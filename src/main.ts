@@ -44,6 +44,11 @@ import {
   AtprotoLeaderboardProvider,
   type ClientAtprotoOptions,
 } from './storage/atprotoLeaderboard';
+import { CommunityTrackHub } from './storage/atprotoTracks';
+import {
+  CUSTOM_TRACK_CUP_ID,
+  extractTrackTargetFromHash,
+} from './storage/customTracks';
 import { loadTodayDailyChallenge, type DailyChallengeInfo } from './storage/drandDaily';
 import {
   computeGhostDeltaMs,
@@ -76,6 +81,7 @@ import {
 import { ClientErrorTelemetry } from './storage/telemetry';
 import { ControlsDialogController, type ControlsDialogTab } from './ui/controlsDialog';
 import { formatLapTime, RaceHud, type ReplayInspectHudState } from './ui/hud';
+import { TrackForgeStudio } from './ui/trackForge';
 import {
   installCopyCommandHandlers,
   renderAuthDialog,
@@ -120,6 +126,8 @@ declare global {
       carId: string;
       raceCc: RaceCc;
       trackCount: number;
+      customTrackCount: number;
+      forgeOpen: boolean;
       carCount: number;
       progressCarCount: number;
       hapticsEnabled: boolean;
@@ -171,6 +179,8 @@ class BlueSkyCircuitApp {
   private trackPickerBody = document.getElementById('track-picker-body')!;
   private carPickerDialog = document.getElementById('car-picker-dialog') as HTMLDialogElement;
   private carPickerBody = document.getElementById('car-picker-body')!;
+  private trackForgeDialog = document.getElementById('track-forge-dialog') as HTMLDialogElement;
+  private trackForgeBody = document.getElementById('track-forge-body')!;
 
   private renderer!: ArcadeRenderer;
   private sound = new ArcadeSoundEngine();
@@ -178,6 +188,8 @@ class BlueSkyCircuitApp {
   private input!: InputManager;
   private gamepadNav!: GamepadUiNavigator;
   private controlsCtrl!: ControlsDialogController;
+  private trackHub!: CommunityTrackHub;
+  private trackForge!: TrackForgeStudio;
   private controlsReturnTo: 'none' | 'pause' | 'settings' = 'none';
   private lastPauseToggleMs = -1000;
   private touchControls!: TouchControlsOverlay;
@@ -323,15 +335,70 @@ class BlueSkyCircuitApp {
       trustedRefereeUrl: effectiveRefereeUrl,
     });
 
+    this.trackHub = new CommunityTrackHub(this.auth, {
+      relayUrl: injectedEndpoints?.relayUrl ?? this.settings.atprotoRelayUrl,
+      slingshotUrl: injectedEndpoints?.slingshotUrl,
+      publicAppViewUrl: injectedEndpoints?.publicAppViewUrl,
+      plcDirectoryUrl: injectedEndpoints?.plcDirectoryUrl,
+      pdsOverrideUrl: injectedEndpoints?.pdsOverrideUrl,
+    });
+    this.trackForge = new TrackForgeStudio(this.trackForgeBody, {
+      isSignedIn: () => this.auth.isSignedIn(),
+      getAuthorHandle: () => this.auth.getSession()?.handle,
+      getCurrentTrack: () => this.resolveTrackById(this.selectedTrackId),
+      onTestDrive: (track) => {
+        this.selectedTrackId = track.id;
+        this.selectedCupId = CUSTOM_TRACK_CUP_ID;
+        this.leaderboardTrackFilter = track.id;
+        if (this.trackForgeDialog.open) this.trackForgeDialog.close();
+        if (this.gameMode === 'championship') this.gameMode = 'quick-race';
+        this.paused = false;
+        void this.launchRaceForCurrentSelection();
+      },
+      onSaveLocal: (track) => {
+        this.trackHub.saveLocalTrack(track);
+        this.selectedTrackId = track.id;
+        this.selectedCupId = CUSTOM_TRACK_CUP_ID;
+        if (this.mode === 'menu') this.refreshMenu();
+      },
+      onPublishToPds: async (track) => {
+        const res = await this.trackHub.publishTrackToPds(track);
+        this.selectedTrackId = res.track.id;
+        this.selectedCupId = CUSTOM_TRACK_CUP_ID;
+        if (this.mode === 'menu') this.refreshMenu();
+        return { uri: res.uri, track: res.track };
+      },
+      onPostToBluesky: async (track, shareUrl) => {
+        const res = await this.auth.postCustomTrackToBluesky({
+          trackName: track.name,
+          tagline: track.tagline,
+          shareUrl,
+        });
+        return { bskyUrl: res.bskyUrl };
+      },
+      onRequireSignIn: () => {
+        this.openAuthDialog();
+      },
+    });
+
     this.trackPickerDialog.addEventListener('close', () => {
       if (this.trackThumbQueueRaf) {
         cancelAnimationFrame(this.trackThumbQueueRaf);
         this.trackThumbQueueRaf = 0;
       }
       if (this.mode === 'menu') {
-        const track = ALL_TRACKS.find((t) => t.id === this.selectedTrackId) ?? ALL_TRACKS[0];
+        const track = this.resolveTrackById(this.selectedTrackId);
         const car = ALL_CARS.find((c) => c.id === this.selectedCarId) ?? PROGRESS_CARS[0];
         this.renderer.setMenuShowcase(car, track);
+      }
+    });
+
+    this.trackForgeDialog.addEventListener('close', () => {
+      this.trackForgeDialog.returnValue = '';
+      if (this.mode === 'menu') {
+        this.refreshMenu();
+      } else if (this.mode === 'race' && this.paused) {
+        this.pauseDialog.showModal();
       }
     });
 
@@ -341,7 +408,7 @@ class BlueSkyCircuitApp {
         this.carThumbQueueRaf = 0;
       }
       if (this.mode === 'menu') {
-        const track = ALL_TRACKS.find((t) => t.id === this.selectedTrackId) ?? ALL_TRACKS[0];
+        const track = this.resolveTrackById(this.selectedTrackId);
         const car = ALL_CARS.find((c) => c.id === this.selectedCarId) ?? PROGRESS_CARS[0];
         this.renderer.setMenuShowcase(car, track);
       }
@@ -619,6 +686,9 @@ class BlueSkyCircuitApp {
         this.paused = false;
         this.input.markMenuTransition();
         this.restartCurrentRace();
+      } else if (choice === 'forge') {
+        const activeTr = this.sim?.config.track;
+        this.openTrackForge(activeTr?.isCustom ? activeTr : undefined);
       } else if (choice === 'controls') {
         this.openControls('gamepad', 'pause');
       } else if (choice === 'settings') {
@@ -674,6 +744,25 @@ class BlueSkyCircuitApp {
   }
 
   private async checkUrlHash(): Promise<void> {
+    const trackTarget = extractTrackTargetFromHash(window.location.hash);
+    if (trackTarget) {
+      try {
+        const importedTrack = await this.trackHub.importTrackFromInput(window.location.hash);
+        this.selectedTrackId = importedTrack.id;
+        this.selectedCupId = CUSTOM_TRACK_CUP_ID;
+        this.leaderboardTrackFilter = importedTrack.id;
+        if (this.gameMode === 'championship') this.gameMode = 'quick-race';
+        this.statusBanner = `🛠️ Loaded custom forged circuit "${importedTrack.name}"${
+          importedTrack.authorHandle ? ` by @${importedTrack.authorHandle}` : ''
+        } — hit START RACE!`;
+        this.refreshMenu();
+      } catch (err) {
+        this.statusBanner = `Could not load shared track: ${err instanceof Error ? err.message : String(err)}`;
+        this.refreshMenu();
+      }
+      return;
+    }
+
     const raceInvite = extractRaceInviteFromHash(window.location.hash);
     if (raceInvite) {
       this.gameMode = 'online-p2p';
@@ -855,9 +944,28 @@ class BlueSkyCircuitApp {
     return this.auth.getSession()?.handle || this.settings.playerTag || 'YOU';
   }
 
+  private getAllAvailableTracks() {
+    return [...ALL_TRACKS, ...this.trackHub.getAllCustomTracks()];
+  }
+
+  private resolveTrackById(trackId: string) {
+    return (
+      ALL_TRACKS.find((t) => t.id === trackId) ??
+      this.trackHub.getAllCustomTracks().find((t) => t.id === trackId) ??
+      ALL_TRACKS[0]
+    );
+  }
+
+  private openTrackForge(track?: ReturnType<BlueSkyCircuitApp['resolveTrackById']>): void {
+    if (this.trackPickerDialog.open) this.trackPickerDialog.close();
+    this.trackForge.openWithTrack(track ?? null);
+    if (!this.trackForgeDialog.open) this.trackForgeDialog.showModal();
+  }
+
   private refreshMenu(): void {
     this.ensureValidChampSelection();
-    const track = ALL_TRACKS.find((t) => t.id === this.selectedTrackId) ?? ALL_TRACKS[0];
+    const allTracks = this.getAllAvailableTracks();
+    const track = this.resolveTrackById(this.selectedTrackId);
     const car = ALL_CARS.find((c) => c.id === this.selectedCarId) ?? PROGRESS_CARS[0];
     this.renderer.setMenuShowcase(car, track);
     renderMainMenu(
@@ -866,7 +974,7 @@ class BlueSkyCircuitApp {
         activeMode: this.gameMode,
         cups: TRACK_CUPS,
         selectedCupId: this.selectedCupId,
-        tracks: ALL_TRACKS,
+        tracks: allTracks,
         allCars: ALL_CARS,
         progressCars: PROGRESS_CARS,
         carClassFilter: this.carClassFilter,
@@ -907,6 +1015,10 @@ class BlueSkyCircuitApp {
         },
         onOpenTrackPicker: () => this.openTrackPickerDialog(),
         onOpenCarPicker: () => this.openCarPickerDialog(),
+        onOpenTrackForge: () => {
+          const cur = this.resolveTrackById(this.selectedTrackId);
+          this.openTrackForge(cur.isCustom ? cur : undefined);
+        },
         onSelectSplitCar: (slot, carId) => {
           this.splitCarIds[slot] = carId;
           if (slot === 0) this.selectedCarId = carId;
@@ -961,7 +1073,7 @@ class BlueSkyCircuitApp {
     );
     if (pending.length === 0) return;
 
-    const trackMap = new Map(ALL_TRACKS.map((t) => [t.id, t]));
+    const trackMap = new Map(this.getAllAvailableTracks().map((t) => [t.id, t]));
     const renderBatch = () => {
       this.trackThumbQueueRaf = 0;
       if (!this.trackPickerDialog.open) return;
@@ -987,6 +1099,7 @@ class BlueSkyCircuitApp {
 
   private openTrackPickerDialog(): void {
     const render = () => {
+      const customTracks = this.trackHub.getAllCustomTracks();
       renderTrackPickerDialog(
         this.trackPickerBody,
         {
@@ -995,6 +1108,8 @@ class BlueSkyCircuitApp {
           selectedCupId: this.selectedCupId,
           surfaceFilter: this.trackSurfaceFilter,
           tracks: ALL_TRACKS,
+          customTracks,
+          communityStatus: this.trackHub.getStatus(),
           selectedTrackId: this.selectedTrackId,
           saveData: this.saveData,
           bestRecords: this.bestRecords,
@@ -1004,15 +1119,28 @@ class BlueSkyCircuitApp {
           onSelectCup: (cupId) => {
             this.trackSurfaceFilter = 'ALL';
             this.selectedCupId = cupId;
-            const cTracks = getTracksForCup(cupId);
-            const pick =
-              this.gameMode === 'championship'
-                ? (cTracks.find((t) => this.saveData.unlockedTrackIds.includes(t.id)) ?? cTracks[0])
-                : cTracks[0];
-            if (pick) {
-              this.selectedTrackId = pick.id;
-              this.leaderboardTrackFilter = pick.id;
-              if (this.p2p.getRole() === 'host') this.p2p.updateLobbyConfig({ trackId: pick.id });
+            if (cupId === CUSTOM_TRACK_CUP_ID) {
+              const firstCustom = this.trackHub.getAllCustomTracks()[0];
+              if (firstCustom) {
+                this.selectedTrackId = firstCustom.id;
+                this.leaderboardTrackFilter = firstCustom.id;
+              }
+              if (!this.trackHub.getStatus().lastSyncMs) {
+                void this.trackHub.syncCommunityTracks().then(() => {
+                  if (this.trackPickerDialog.open) render();
+                });
+              }
+            } else {
+              const cTracks = getTracksForCup(cupId);
+              const pick =
+                this.gameMode === 'championship'
+                  ? (cTracks.find((t) => this.saveData.unlockedTrackIds.includes(t.id)) ?? cTracks[0])
+                  : cTracks[0];
+              if (pick) {
+                this.selectedTrackId = pick.id;
+                this.leaderboardTrackFilter = pick.id;
+                if (this.p2p.getRole() === 'host') this.p2p.updateLobbyConfig({ trackId: pick.id });
+              }
             }
             render();
             this.refreshMenu();
@@ -1023,7 +1151,7 @@ class BlueSkyCircuitApp {
           },
           onSelectTrack: (trackId) => {
             this.selectedTrackId = trackId;
-            const tr = ALL_TRACKS.find((t) => t.id === trackId);
+            const tr = this.resolveTrackById(trackId);
             if (tr) this.selectedCupId = tr.cupId;
             this.leaderboardTrackFilter = trackId;
             if (this.p2p.getRole() === 'host') this.p2p.updateLobbyConfig({ trackId });
@@ -1031,11 +1159,40 @@ class BlueSkyCircuitApp {
             this.refreshMenu();
           },
           onPreviewTrack: (trackId) => {
-            const previewTrack = ALL_TRACKS.find((t) => t.id === trackId);
+            const previewTrack = this.resolveTrackById(trackId);
             const activeCar = ALL_CARS.find((c) => c.id === this.selectedCarId) ?? PROGRESS_CARS[0];
             if (previewTrack && this.mode === 'menu') {
               this.renderer.setMenuShowcase(activeCar, previewTrack);
             }
+          },
+          onOpenTrackForge: (track) => {
+            this.openTrackForge(track);
+          },
+          onDeleteCustomTrack: (trackId) => {
+            this.trackHub.deleteLocalTrack(trackId);
+            if (this.selectedTrackId === trackId) {
+              this.selectedTrackId = ALL_TRACKS[0].id;
+            }
+            render();
+            this.refreshMenu();
+          },
+          onImportCustomTrack: async (raw) => {
+            try {
+              const tr = await this.trackHub.importTrackFromInput(raw);
+              this.selectedTrackId = tr.id;
+              this.selectedCupId = CUSTOM_TRACK_CUP_ID;
+              this.leaderboardTrackFilter = tr.id;
+              render();
+              this.refreshMenu();
+              return { ok: true, message: `Imported "${tr.name}" (${tr.id}) — ready to race!` };
+            } catch (err) {
+              return { ok: false, message: err instanceof Error ? err.message : 'Import failed' };
+            }
+          },
+          onSyncCommunityTracks: async () => {
+            render();
+            await this.trackHub.syncCommunityTracks();
+            if (this.trackPickerDialog.open) render();
           },
         },
       );
@@ -1094,7 +1251,7 @@ class BlueSkyCircuitApp {
 
   private openCarPickerDialog(): void {
     const render = () => {
-      const activeTrack = ALL_TRACKS.find((t) => t.id === this.selectedTrackId) ?? ALL_TRACKS[0];
+      const activeTrack = this.resolveTrackById(this.selectedTrackId);
       const activeRaceCc: RaceCc =
         this.gameMode === 'time-attack' ? CANONICAL_TIME_ATTACK_CC : sanitizeRaceCc(this.settings.raceCc);
       renderCarPickerDialog(
@@ -1503,7 +1660,7 @@ class BlueSkyCircuitApp {
     this.replayInspect = null;
     this.activeRefereeSession = null;
     this.activeRunAnchor = '';
-    const track = ALL_TRACKS.find((t) => t.id === this.selectedTrackId) ?? ALL_TRACKS[0];
+    const track = this.resolveTrackById(this.selectedTrackId);
     const car = ALL_CARS.find((c) => c.id === this.selectedCarId) ?? PROGRESS_CARS[0];
     const isSplit = this.gameMode === 'split-screen';
     const isTA = this.gameMode === 'time-attack';
@@ -1732,6 +1889,10 @@ class BlueSkyCircuitApp {
       this.activeRefereeSession = null;
       this.setLapToast('PAUSED · LIVE REFEREE STAMP CLEARED (RESTART FOR LIVE ★)', 'info', 5500);
     }
+    const pauseForgeBtn = this.pauseDialog.querySelector<HTMLElement>('[data-pause-forge]');
+    if (pauseForgeBtn) {
+      pauseForgeBtn.classList.toggle('hidden', !this.sim?.config.track.isCustom);
+    }
     this.pauseDialog.showModal();
     this.gamepadNav.syncSnapshot();
   }
@@ -1891,7 +2052,7 @@ class BlueSkyCircuitApp {
       {
         scope: this.leaderboardScope,
         cups: TRACK_CUPS,
-        tracks: ALL_TRACKS,
+        tracks: this.getAllAvailableTracks(),
         cars: ALL_CARS,
         activeTrackId: trackId,
         records,
@@ -2035,7 +2196,7 @@ class BlueSkyCircuitApp {
       }
 
       this.importedGhost = ghost;
-      const matchedTrack = ALL_TRACKS.find((t) => t.id === record.trackId);
+      const matchedTrack = this.getAllAvailableTracks().find((t) => t.id === record.trackId);
       if (matchedTrack) {
         this.selectedTrackId = matchedTrack.id;
         this.selectedCupId = matchedTrack.cupId;
@@ -2053,7 +2214,7 @@ class BlueSkyCircuitApp {
     if (!record.inputProof) return;
     try {
       const proof = await decodeInputProof(record.inputProof);
-      const track = ALL_TRACKS.find((t) => t.id === proof.trackId);
+      const track = this.getAllAvailableTracks().find((t) => t.id === proof.trackId);
       const spec = resolveCarSpecById(proof.carId);
       if (!track || !spec) return;
 
@@ -2341,6 +2502,8 @@ class BlueSkyCircuitApp {
       carId: this.selectedCarId,
       raceCc: this.sim?.raceCc ?? (this.gameMode === 'time-attack' ? CANONICAL_TIME_ATTACK_CC : this.settings.raceCc),
       trackCount: ALL_TRACKS.length,
+      customTrackCount: this.trackHub.getAllCustomTracks().length,
+      forgeOpen: this.trackForgeDialog.open,
       carCount: ALL_CARS.length,
       progressCarCount: PROGRESS_CARS.length,
       hapticsEnabled: this.settings.hapticsEnabled,

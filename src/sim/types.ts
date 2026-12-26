@@ -222,6 +222,13 @@ export interface TrackDefinition {
   surfaceZones?: TrackSurfaceZone[];
   isStunt?: boolean;
   stuntFeatures?: TrackStuntFeatures;
+  /** True for user-forged / community-shared custom tracks (Track Forge & ATProto PDS) */
+  isCustom?: boolean;
+  authorHandle?: string;
+  authorDid?: string;
+  atUri?: string;
+  shareCode?: string;
+  createdAt?: string;
   laps: number;
   defaultWidth: number;
   vergeWidth: number;

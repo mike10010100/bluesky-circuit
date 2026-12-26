@@ -1,6 +1,11 @@
 import type { BrowserOAuthClient, OAuthSession } from '@atproto/oauth-client-browser';
 import { ALLOWED_SIM_VERSIONS, getCanonicalCar, getCanonicalTrack } from '../sim/ghostVerifier';
-import type { LapRecord } from '../sim/types';
+import type { LapRecord, TrackDefinition } from '../sim/types';
+import {
+  ATPROTO_TRACK_NSID,
+  encodeTrackCode,
+  validateAndBuildCustomTrack,
+} from './customTracks';
 import { computeLapVerificationHash } from './ghostCodec';
 import { ATPROTO_LAP_NSID } from './leaderboard';
 
@@ -461,21 +466,22 @@ export async function fetchUserFollowDids(
 }
 
 /**
- * 100% client-side global player discovery via Bluesky's public Relay (`com.atproto.sync.listReposByCollection`, CORS: *).
- * Returns a single bounded page of DIDs that hold at least one `com.mike10010100.blueskycircuit.lap` record.
+ * 100% client-side global repo discovery for any ATProto collection via Bluesky's public Relay
+ * (`com.atproto.sync.listReposByCollection`, CORS: *).
  */
-export async function listGlobalPlayerDids(params?: {
+export async function listGlobalCollectionDids(params: {
+  collection: string;
   relayUrl?: string;
   cursor?: string;
   limit?: number;
 }): Promise<{ dids: string[]; cursor?: string }> {
-  const base = (params?.relayUrl || DEFAULT_RELAY_URL).replace(/\/+$/, '');
-  const limit = Math.max(1, Math.min(500, params?.limit ?? 200));
+  const base = (params.relayUrl || DEFAULT_RELAY_URL).replace(/\/+$/, '');
+  const limit = Math.max(1, Math.min(500, params.limit ?? 200));
   const qs = new URLSearchParams({
-    collection: ATPROTO_LAP_NSID,
+    collection: params.collection,
     limit: String(limit),
   });
-  if (params?.cursor) qs.set('cursor', params.cursor);
+  if (params.cursor) qs.set('cursor', params.cursor);
 
   const res = await fetch(`${base}/xrpc/com.atproto.sync.listReposByCollection?${qs.toString()}`, {
     signal: AbortSignal.timeout(6000),
@@ -491,6 +497,146 @@ export async function listGlobalPlayerDids(params?: {
     .map((r) => r.did)
     .filter((d): d is string => typeof d === 'string' && d.startsWith('did:'));
   return { dids, cursor: body.cursor };
+}
+
+/**
+ * 100% client-side global player discovery via Bluesky's public Relay (`com.atproto.sync.listReposByCollection`, CORS: *).
+ * Returns a single bounded page of DIDs that hold at least one `com.mike10010100.blueskycircuit.lap` record.
+ */
+export async function listGlobalPlayerDids(params?: {
+  relayUrl?: string;
+  cursor?: string;
+  limit?: number;
+}): Promise<{ dids: string[]; cursor?: string }> {
+  return listGlobalCollectionDids({
+    collection: ATPROTO_LAP_NSID,
+    relayUrl: params?.relayUrl,
+    cursor: params?.cursor,
+    limit: params?.limit,
+  });
+}
+
+/**
+ * Fetch & strictly validate custom stunt tracks (`com.mike10010100.blueskycircuit.track`)
+ * published on a creator's sovereign Bluesky PDS.
+ */
+export async function listRepoCustomTracks(
+  did: string,
+  pdsUrl: string,
+  handle: string,
+  limit = 20,
+  opts?: { allowLocalPds?: boolean },
+): Promise<{ tracks: TrackDefinition[]; rateLimited: boolean }> {
+  if (!isSafePdsUrl(pdsUrl, Boolean(opts?.allowLocalPds))) {
+    return { tracks: [], rateLimited: false };
+  }
+  const base = pdsUrl.replace(/\/+$/, '');
+  const qs = new URLSearchParams({
+    repo: did,
+    collection: ATPROTO_TRACK_NSID,
+    limit: String(Math.max(1, Math.min(50, limit))),
+  });
+  const res = await fetch(`${base}/xrpc/com.atproto.repo.listRecords?${qs.toString()}`, {
+    signal: AbortSignal.timeout(4500),
+  });
+  if (res.status === 429) {
+    return { tracks: [], rateLimited: true };
+  }
+  if (!res.ok) {
+    return { tracks: [], rateLimited: false };
+  }
+  const body = await readBoundedJson<{
+    records?: Array<{ uri?: string; cid?: string; value?: unknown }>;
+  }>(res);
+
+  const safeHandle = sanitizeHandleText(handle);
+  const displayHandle = safeHandle.startsWith('did:') ? `${did.slice(0, 18)}…` : safeHandle;
+  const out: TrackDefinition[] = [];
+
+  for (const item of body.records ?? []) {
+    if (!item.uri || !item.value || typeof item.value !== 'object') continue;
+    const rawVal = item.value as Record<string, unknown>;
+    const validated = validateAndBuildCustomTrack({
+      ...rawVal,
+      authorDid: did,
+      authorHandle: displayHandle,
+      atUri: item.uri,
+    });
+    if (validated.ok && validated.track) {
+      out.push(validated.track);
+    }
+  }
+  return { tracks: out, rateLimited: false };
+}
+
+/**
+ * 100% client-side AT-URI custom track fetch: tries Slingshot fast edge cache first,
+ * then resolves the author's DID document -> sovereign PDS `getRecord`, and validates geometry!
+ */
+export async function fetchAtUriCustomTrack(
+  atUri: string,
+  endpoints?: AtprotoEndpoints,
+): Promise<TrackDefinition> {
+  const { did, collection, rkey } = parseAtUri(atUri);
+  if (collection !== ATPROTO_TRACK_NSID) {
+    throw new Error(`Expected collection ${ATPROTO_TRACK_NSID}, got ${collection}`);
+  }
+
+  let data: { uri?: string; cid?: string; value?: unknown } | null = null;
+  let resolvedHandle = did;
+
+  const slingshot = endpoints?.pdsOverrideUrl
+    ? ''
+    : (endpoints?.slingshotUrl ?? DEFAULT_SLINGSHOT_URL).replace(/\/+$/, '');
+  if (slingshot) {
+    try {
+      const sUrl =
+        `${slingshot}/xrpc/com.atproto.repo.getRecord?repo=${encodeURIComponent(did)}` +
+        `&collection=${encodeURIComponent(collection)}&rkey=${encodeURIComponent(rkey)}`;
+      const sRes = await fetch(sUrl, { signal: AbortSignal.timeout(4000) });
+      if (sRes.ok) {
+        data = await readBoundedJson<{ uri?: string; cid?: string; value?: unknown }>(sRes);
+      }
+    } catch {
+      // fall through to direct sovereign PDS fetch
+    }
+  }
+
+  if (!data) {
+    const mini = await resolveMiniDoc(did, endpoints);
+    resolvedHandle = mini.handle;
+    const recUrl =
+      `${mini.pdsUrl}/xrpc/com.atproto.repo.getRecord?repo=${encodeURIComponent(did)}` +
+      `&collection=${encodeURIComponent(collection)}&rkey=${encodeURIComponent(rkey)}`;
+    const res = await fetch(recUrl, { signal: AbortSignal.timeout(5000) });
+    if (!res.ok) {
+      throw new Error(`PDS getRecord failed (HTTP ${res.status})`);
+    }
+    data = await readBoundedJson<{ uri?: string; cid?: string; value?: unknown }>(res);
+  } else {
+    try {
+      const mini = await resolveMiniDoc(did, endpoints);
+      resolvedHandle = mini.handle;
+    } catch {
+      // keep DID fallback
+    }
+  }
+
+  if (!data?.value || typeof data.value !== 'object') {
+    throw new Error('Track record payload was empty or invalid');
+  }
+  const safeHandle = sanitizeHandleText(resolvedHandle);
+  const displayHandle = safeHandle.startsWith('did:') ? `${did.slice(0, 18)}…` : safeHandle;
+  const res = validateAndBuildCustomTrack({
+    ...(data.value as Record<string, unknown>),
+    authorDid: did,
+    authorHandle: displayHandle,
+    atUri: data.uri ?? atUri,
+  });
+  if (!res.ok || !res.track) {
+    throw new Error(`Invalid ATProto track record: ${res.issues[0] ?? res.reason}`);
+  }
+  return res.track;
 }
 
 /**
@@ -1366,6 +1512,118 @@ export class AtprotoAuthManager {
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
       throw new Error(`Failed posting live race invite (HTTP ${res.status}): ${errText.slice(0, 140)}`);
+    }
+
+    const out = (await res.json()) as { uri: string; cid: string };
+    const { rkey } = parseAtUri(out.uri);
+    return {
+      uri: out.uri,
+      cid: out.cid,
+      bskyUrl: `https://bsky.app/profile/${encodeURIComponent(info.handle)}/post/${encodeURIComponent(rkey)}`,
+    };
+  }
+
+  /**
+   * Publish a forged custom stunt track (`com.mike10010100.blueskycircuit.track`) directly
+   * to the signed-in creator's sovereign Bluesky PDS!
+   */
+  async publishCustomTrack(track: TrackDefinition): Promise<{ uri: string; cid: string; track: TrackDefinition }> {
+    const info = this.sessionInfo;
+    if (!info) throw new Error('Sign in with Bluesky to publish custom tracks to your PDS');
+
+    const check = validateAndBuildCustomTrack({
+      ...track,
+      authorDid: info.did,
+      authorHandle: info.handle,
+    });
+    if (!check.ok || !check.track) {
+      throw new Error(`Track failed validation: ${check.issues[0] ?? check.reason}`);
+    }
+    const clean = check.track;
+    const shareCode = await encodeTrackCode(clean);
+    const createdAt = new Date().toISOString();
+
+    const pdsRecord: Record<string, unknown> = {
+      $type: ATPROTO_TRACK_NSID,
+      version: 1,
+      trackId: clean.id,
+      name: clean.name,
+      location: clean.location,
+      tagline: clean.tagline,
+      theme: clean.theme,
+      surface: clean.surface,
+      ...(clean.surfaceZones?.length ? { surfaceZones: clean.surfaceZones } : {}),
+      laps: clean.laps,
+      defaultWidth: clean.defaultWidth,
+      wallOffset: clean.wallOffset,
+      seed: clean.seed,
+      controlPoints: clean.controlPoints,
+      ...(clean.stuntFeatures ? { stuntFeatures: clean.stuntFeatures } : {}),
+      shareCode,
+      createdAt,
+    };
+
+    const out = await this.createCustomRecord(ATPROTO_TRACK_NSID, pdsRecord);
+    const published: TrackDefinition = {
+      ...clean,
+      authorDid: info.did,
+      authorHandle: info.handle,
+      atUri: out.uri,
+      shareCode,
+      createdAt,
+    };
+    return { uri: out.uri, cid: out.cid, track: published };
+  }
+
+  /**
+   * Post a playable custom track showcase (`app.bsky.feed.post`) to Bluesky with rich-text link facet + cover card!
+   */
+  async postCustomTrackToBluesky(params: {
+    trackName: string;
+    tagline: string;
+    shareUrl: string;
+  }): Promise<{ uri: string; cid: string; bskyUrl: string }> {
+    const info = this.sessionInfo;
+    if (!info) throw new Error('Sign in with Bluesky first to share your track');
+
+    const linkLabel = 'Play it in your browser';
+    const prefix = `🛠️ Just forged "${params.trackName}" in Blue Sky Circuit!\n\n${params.tagline}\n\n🏁 `;
+    const suffix = ' — try to beat my lap time on the PDS leaderboard! #BlueSkyCircuit #ATProto';
+    const text = `${prefix}${linkLabel}${suffix}`;
+    const enc = new TextEncoder();
+    const byteStart = enc.encode(prefix).byteLength;
+    const byteEnd = byteStart + enc.encode(linkLabel).byteLength;
+    const facets: BlueskyRichTextFacet[] = [
+      {
+        index: { byteStart, byteEnd },
+        features: [{ $type: 'app.bsky.richtext.facet#link', uri: params.shareUrl }],
+      },
+    ];
+    const embed = await this.buildExternalEmbedCard({
+      uri: params.shareUrl,
+      title: `TRACK FORGE · ${params.trackName} by @${info.handle}`,
+      description: `${params.tagline} — Click to race this custom stunt track right in your browser on Blue Sky Circuit!`,
+    });
+
+    const res = await this.pdsFetch('/xrpc/com.atproto.repo.createRecord', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        repo: info.did,
+        collection: 'app.bsky.feed.post',
+        record: {
+          $type: 'app.bsky.feed.post',
+          text,
+          facets,
+          embed,
+          createdAt: new Date().toISOString(),
+        },
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`Failed posting custom track to Bluesky (HTTP ${res.status}): ${errText.slice(0, 140)}`);
     }
 
     const out = (await res.json()) as { uri: string; cid: string };

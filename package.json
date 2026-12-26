@@ -9,6 +9,7 @@
     "preview": "vite preview --host 0.0.0.0 --port 4173",
     "verify:sim": "tsx scripts/verify-sim.ts",
     "verify:fleet": "tsx scripts/verify-fleet.ts",
+    "verify:forge": "tsx scripts/verify-forge.ts",
     "verify:atproto": "tsx scripts/verify-atproto.ts",
     "verify:referee": "tsx scripts/verify-referee.ts",
     "verify:p2p": "tsx scripts/verify-p2p.ts",

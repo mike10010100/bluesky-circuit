@@ -38,6 +38,8 @@ import {
   buildBlueskyRaceInvitePost,
   type AtprotoSessionInfo,
 } from '../storage/atprotoAuth';
+import type { CommunityTrackSyncStatus } from '../storage/atprotoTracks';
+import { CUSTOM_TRACK_CUP_ID } from '../storage/customTracks';
 import type { AtprotoSyncStatus } from '../storage/atprotoLeaderboard';
 import type { DailyChallengeInfo } from '../storage/drandDaily';
 import type { P2PSessionSnapshot } from '../net/p2pSession';
@@ -91,6 +93,7 @@ export interface MenuCallbacks {
   onStartRace: () => void;
   onOpenSettings: () => void;
   onOpenControls: () => void;
+  onOpenTrackForge?: () => void;
   onOpenGhostDialog: () => void;
   onOpenAuthDialog: () => void;
   onEnterVR: () => void;
@@ -107,7 +110,8 @@ const CUP_SHORT_NAMES: Record<string, string> = {
   'outback-cup': 'OUTBACK',
   'frost-cup': 'FROST',
   'fantasy-cup': 'FANTASY',
-  'stunt-cup': '⚡ HYPER STUNT CUP · 360° LOOPS · JUMPS · DRAWBRIDGES · SPLITS',
+  'stunt-cup': '⚡ HYPER STUNT CUP · 360° LOOPS · JUMPS · DRAWBRIDGES',
+  [CUSTOM_TRACK_CUP_ID]: '🛠️ TRACK FORGE & BLUESKY COMMUNITY',
 };
 
 function renderSurfaceSynergy(track: TrackDefinition, car: CarSpec): string {
@@ -465,6 +469,7 @@ export function renderMainMenu(
             ${authBtnHtml}
             ${dualsenseBtnHtml}
             ${vrSupported ? '<button type="button" class="btn btn-primary" data-enter-vr>VR</button>' : ''}
+            <button type="button" class="btn btn-forge-header" data-open-forge title="Build & share custom 3D stunt tracks on Bluesky PDS">🛠️ FORGE</button>
             <button type="button" class="btn btn-ghost" data-open-ghost>LEADERBOARD</button>
             <button type="button" class="btn btn-ghost btn-controls-header" data-open-controls>CONTROLS</button>
             <button type="button" class="btn btn-ghost" data-open-settings>SETTINGS</button>
@@ -538,6 +543,7 @@ export function renderMainMenu(
   container.querySelector('[data-open-controls]')?.addEventListener('click', () => callbacks.onOpenControls());
   container.querySelector('[data-open-auth]')?.addEventListener('click', () => callbacks.onOpenAuthDialog());
   container.querySelector('[data-connect-dualsense]')?.addEventListener('click', () => callbacks.onConnectDualSense?.());
+  container.querySelector('[data-open-forge]')?.addEventListener('click', () => callbacks.onOpenTrackForge?.());
   container.querySelectorAll('[data-open-ghost]').forEach((el) => {
     el.addEventListener('click', () => callbacks.onOpenGhostDialog());
   });
@@ -616,6 +622,8 @@ export function renderTrackPickerDialog(
     selectedCupId: string;
     surfaceFilter: TrackSurfaceKind | 'ALL';
     tracks: TrackDefinition[];
+    customTracks?: TrackDefinition[];
+    communityStatus?: CommunityTrackSyncStatus;
     selectedTrackId: string;
     saveData: SaveProgressData;
     bestRecords: Record<string, LapRecord>;
@@ -626,6 +634,10 @@ export function renderTrackPickerDialog(
     onSelectSurfaceFilter: (filter: TrackSurfaceKind | 'ALL') => void;
     onSelectTrack: (trackId: string) => void;
     onPreviewTrack?: (trackId: string) => void;
+    onOpenTrackForge?: (track?: TrackDefinition) => void;
+    onDeleteCustomTrack?: (trackId: string) => void;
+    onImportCustomTrack?: (raw: string) => Promise<{ ok: boolean; message: string }>;
+    onSyncCommunityTracks?: () => Promise<void>;
   },
 ): void {
   const {
@@ -634,21 +646,24 @@ export function renderTrackPickerDialog(
     selectedCupId,
     surfaceFilter,
     tracks,
+    customTracks = [],
+    communityStatus,
     selectedTrackId,
     saveData,
     bestRecords,
     getTrackThumbnail,
   } = params;
   const isChamp = activeMode === 'championship';
+  const isCustomCup = surfaceFilter === 'ALL' && selectedCupId === CUSTOM_TRACK_CUP_ID;
   const activeCup = cups.find((c) => c.id === selectedCupId) ?? cups[0];
 
-  const cupButtons = cups
-    .map((cup) => {
+  const cupButtons = [
+    ...cups.map((cup) => {
       const cTracks = tracks.filter((t) => t.cupId === cup.id);
       const unlockedInCup = cTracks.filter((t) => saveData.unlockedTrackIds.includes(t.id)).length;
       const cupUnlocked = !isChamp || unlockedInCup > 0 || Boolean(cup.isStunt);
       const cupRes = saveData.cupResults[cup.id];
-      const selected = surfaceFilter === 'ALL' && cup.id === activeCup.id ? 'selected' : '';
+      const selected = surfaceFilter === 'ALL' && cup.id === selectedCupId ? 'selected' : '';
       const shortName = CUP_SHORT_NAMES[cup.id] ?? cup.name;
       const medalDot =
         cupRes && cupRes.medal !== 'none'
@@ -661,8 +676,12 @@ export function renderTrackPickerDialog(
           <span class="cup-pill-meta">${cupUnlocked ? countText : 'LOCKED'}</span>
         </button>
       `;
-    })
-    .join('');
+    }),
+    `<button type="button" class="cup-pill cup-forge ${isCustomCup ? 'selected' : ''}" data-cup-id="${CUSTOM_TRACK_CUP_ID}">
+      <span class="cup-pill-name">${CUP_SHORT_NAMES[CUSTOM_TRACK_CUP_ID]}</span>
+      <span class="cup-pill-meta">${customTracks.length} TRK</span>
+    </button>`,
+  ].join('');
 
   const surfaceFilters: Array<{ id: TrackSurfaceKind | 'ALL'; label: string }> = [
     { id: 'ALL', label: 'BY CUP' },
@@ -672,43 +691,87 @@ export function renderTrackPickerDialog(
     { id: 'mixed', label: 'MIXED RALLY' },
   ];
 
-  const visibleTracks =
-    surfaceFilter === 'ALL'
+  const allPool = [...tracks, ...customTracks];
+  const visibleTracks = isCustomCup
+    ? customTracks
+    : surfaceFilter === 'ALL'
       ? tracks.filter((t) => t.cupId === activeCup.id)
-      : tracks.filter((t) => t.surface === surfaceFilter);
+      : allPool.filter((t) => t.surface === surfaceFilter);
 
-  const trackCards = visibleTracks
-    .map((t) => {
-      const pb = bestRecords[t.id];
-      const medal = saveData.trackMedals[t.id] ?? 'none';
-      const unlocked = !isChamp || saveData.unlockedTrackIds.includes(t.id) || Boolean(t.isStunt);
-      const selected = t.id === selectedTrackId ? 'selected' : '';
-      const surf = SURFACE_META[t.surface];
-      const stuntPill = t.isStunt ? '<span class="stunt-pill">⚡ STUNT</span>' : '';
-      const medalTag =
-        medal !== 'none'
-          ? `<span class="medal-badge medal-${medal}">${medal.toUpperCase()}</span>`
-          : '';
-      const lockTag = !unlocked ? '<span class="lock-tag">LOCKED IN CUP</span>' : '';
-      const cachedThumb = getTrackThumbnail?.(t.id) ?? getCachedTrackThumbnail(t.id);
-      const stats = getTrackPreviewStats(t);
-      const statsLabel = `${(stats.lengthMeters / 1000).toFixed(2)} KM${stats.elevationGainMeters >= 4 ? ` · ▲${stats.elevationGainMeters}M` : ''}`;
-      return `
-        <button type="button" class="pick-card track-card ${t.isStunt ? 'is-stunt-track' : ''} ${selected} ${!unlocked ? 'is-locked' : ''}" data-track-id="${t.id}" ${!unlocked ? 'disabled' : ''}>
-          <div class="track-thumb-frame">
-            <img class="track-thumb${cachedThumb ? ' is-ready' : ''}" data-track-thumb="${t.id}" width="280" height="158" alt="" decoding="async"${cachedThumb ? ` src="${cachedThumb}"` : ''} />
-            <span class="surface-pill track-thumb-surface surface-${t.surface}">${surf.label}</span>
-            ${stuntPill}
-            <span class="track-thumb-meta">${medalTag} ${lockTag || `${t.laps} LAPS`}</span>
-            <span class="track-thumb-stats">${statsLabel}</span>
-          </div>
-          <div class="pick-title">${escapeHtml(t.name)}</div>
-          <div class="pick-sub">${escapeHtml(t.location)} · ${escapeHtml(t.tagline)}</div>
-          <div class="pick-pb">PB: <strong>${pb ? formatLapTime(pb.lapMs) : '--:--.--'}</strong> · GOLD: <span>${formatLapTime(t.parTimesMs.gold)}</span></div>
-        </button>
-      `;
-    })
-    .join('');
+  const trackCards =
+    visibleTracks.length === 0 && isCustomCup
+      ? `<div class="forge-empty-state">
+          <p><strong>No custom tracks yet!</strong> Sculpt your own 360° loops, drawbridges, and chasm leaps in Track Forge, paste a <code>BSCT1:</code> / <code>at://</code> track link above, or sync Bluesky community tracks.</p>
+          <button type="button" class="btn btn-primary" data-picker-open-forge>🛠️ LAUNCH TRACK FORGE</button>
+        </div>`
+      : visibleTracks
+          .map((t) => {
+            const pb = bestRecords[t.id];
+            const medal = saveData.trackMedals[t.id] ?? 'none';
+            const unlocked = !isChamp || saveData.unlockedTrackIds.includes(t.id) || Boolean(t.isStunt) || Boolean(t.isCustom);
+            const selected = t.id === selectedTrackId ? 'selected' : '';
+            const surf = SURFACE_META[t.surface];
+            const stuntPill = t.isCustom
+              ? `<span class="stunt-pill forge-pill">${t.atUri ? '🦋 PDS' : '🛠️ FORGE'}</span>`
+              : t.isStunt
+                ? '<span class="stunt-pill">⚡ STUNT</span>'
+                : '';
+            const medalTag =
+              medal !== 'none'
+                ? `<span class="medal-badge medal-${medal}">${medal.toUpperCase()}</span>`
+                : '';
+            const lockTag = !unlocked ? '<span class="lock-tag">LOCKED IN CUP</span>' : '';
+            const cachedThumb = getTrackThumbnail?.(t.id) ?? getCachedTrackThumbnail(t.id);
+            const stats = getTrackPreviewStats(t);
+            const statsLabel = `${(stats.lengthMeters / 1000).toFixed(2)} KM${stats.elevationGainMeters >= 4 ? ` · ▲${stats.elevationGainMeters}M` : ''}`;
+            const authorLine = t.authorHandle ? ` · @${escapeHtml(t.authorHandle)}` : '';
+            return `
+              <div class="track-card-wrap">
+                <button type="button" class="pick-card track-card ${t.isStunt ? 'is-stunt-track' : ''} ${t.isCustom ? 'is-custom-track' : ''} ${selected} ${!unlocked ? 'is-locked' : ''}" data-track-id="${t.id}" ${!unlocked ? 'disabled' : ''}>
+                  <div class="track-thumb-frame">
+                    <img class="track-thumb${cachedThumb ? ' is-ready' : ''}" data-track-thumb="${t.id}" width="280" height="158" alt="" decoding="async"${cachedThumb ? ` src="${cachedThumb}"` : ''} />
+                    <span class="surface-pill track-thumb-surface surface-${t.surface}">${surf.label}</span>
+                    ${stuntPill}
+                    <span class="track-thumb-meta">${medalTag} ${lockTag || `${t.laps} LAPS`}</span>
+                    <span class="track-thumb-stats">${statsLabel}</span>
+                  </div>
+                  <div class="pick-title">${escapeHtml(t.name)}</div>
+                  <div class="pick-sub">${escapeHtml(t.location)}${authorLine} · ${escapeHtml(t.tagline)}</div>
+                  <div class="pick-pb">PB: <strong>${pb ? formatLapTime(pb.lapMs) : '--:--.--'}</strong> · GOLD: <span>${formatLapTime(t.parTimesMs.gold)}</span></div>
+                </button>
+                ${
+                  t.isCustom
+                    ? `<div class="custom-track-actions">
+                        <button type="button" class="btn btn-sm" data-edit-custom-track="${t.id}">🛠️ EDIT / REMIX</button>
+                        <button type="button" class="btn btn-sm btn-danger" data-delete-custom-track="${t.id}">DELETE</button>
+                      </div>`
+                    : ''
+                }
+              </div>
+            `;
+          })
+          .join('');
+
+  const communityBarHtml = isCustomCup
+    ? `<div class="forge-community-bar">
+        <div class="forge-community-top">
+          <button type="button" class="btn btn-primary btn-sm" data-picker-open-forge>+ FORGE NEW TRACK</button>
+          <button type="button" class="btn btn-bsky btn-sm" data-sync-community-tracks ${communityStatus?.syncing ? 'disabled' : ''}>
+            ${communityStatus?.syncing ? 'SYNCING BLUESKY…' : '🦋 SYNC COMMUNITY PDS'}
+          </button>
+          <span class="forge-sync-meta">${
+            communityStatus?.lastSyncMs
+              ? `${communityStatus.communityCount} PDS tracks · ${communityStatus.discoveredAuthors} creators`
+              : '100% client-side ATProto Relay discovery'
+          }</span>
+        </div>
+        <div class="forge-import-row">
+          <input type="text" class="arcade-input" placeholder="Paste BSCT1:... code, at://... URI, or #track=... link" data-import-track-input />
+          <button type="button" class="btn btn-sm" data-import-track-btn>IMPORT</button>
+        </div>
+        <div class="forge-import-status" data-import-track-status></div>
+      </div>`
+    : '';
 
   body.innerHTML = `
     <div class="picker-toolbar">
@@ -722,7 +785,8 @@ export function renderTrackPickerDialog(
       </div>
       <span class="roster-count">${visibleTracks.length} CIRCUITS</span>
     </div>
-    <div class="cup-strip" role="tablist" aria-label="Regional Cups">${cupButtons}</div>
+    <div class="cup-strip" role="tablist" aria-label="Regional & Community Cups">${cupButtons}</div>
+    ${communityBarHtml}
     <div class="picker-grid track-picker-grid">${trackCards}</div>
   `;
 
@@ -742,6 +806,43 @@ export function renderTrackPickerDialog(
       btn.addEventListener('focus', () => callbacks.onPreviewTrack?.(id));
     }
   });
+  body.querySelectorAll<HTMLButtonElement>('[data-picker-open-forge]').forEach((btn) => {
+    btn.addEventListener('click', () => callbacks.onOpenTrackForge?.());
+  });
+  body.querySelectorAll<HTMLButtonElement>('[data-edit-custom-track]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.editCustomTrack!;
+      const tr = customTracks.find((t) => t.id === id);
+      if (tr) callbacks.onOpenTrackForge?.(tr);
+    });
+  });
+  body.querySelectorAll<HTMLButtonElement>('[data-delete-custom-track]').forEach((btn) => {
+    btn.addEventListener('click', () => callbacks.onDeleteCustomTrack?.(btn.dataset.deleteCustomTrack!));
+  });
+  body.querySelector('[data-sync-community-tracks]')?.addEventListener('click', () => {
+    void callbacks.onSyncCommunityTracks?.();
+  });
+  const impBtn = body.querySelector<HTMLButtonElement>('[data-import-track-btn]');
+  const impInp = body.querySelector<HTMLInputElement>('[data-import-track-input]');
+  const impSt = body.querySelector<HTMLElement>('[data-import-track-status]');
+  if (impBtn && impInp && impSt && callbacks.onImportCustomTrack) {
+    impBtn.addEventListener('click', async () => {
+      const raw = impInp.value.trim();
+      if (!raw) {
+        impSt.textContent = 'Paste a BSCT1:... code, at://... URI, or #track=... link first.';
+        impSt.dataset.state = 'err';
+        return;
+      }
+      impBtn.disabled = true;
+      impSt.textContent = 'Importing & validating track geometry…';
+      impSt.dataset.state = 'ok';
+      const res = await callbacks.onImportCustomTrack!(raw);
+      impBtn.disabled = false;
+      impSt.textContent = res.message;
+      impSt.dataset.state = res.ok ? 'ok' : 'err';
+      if (res.ok) impInp.value = '';
+    });
+  }
 }
 
 export function renderCarPickerDialog(

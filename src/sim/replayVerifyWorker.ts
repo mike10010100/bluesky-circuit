@@ -1,9 +1,10 @@
 /// <reference lib="webworker" />
+import { registerDynamicTrack } from './ghostVerifier';
 import {
   verifyInputProofDeterministic,
   type DeterministicReplayResult,
 } from './inputProof';
-import type { LapRecord } from './types';
+import type { LapRecord, TrackDefinition } from './types';
 
 export interface ReplayWorkerRequest {
   id: number;
@@ -15,6 +16,7 @@ export interface ReplayWorkerRequest {
     >
   >;
   includeSimulatedGhost?: boolean;
+  customTrack?: TrackDefinition;
 }
 
 export interface ReplayWorkerResponse {
@@ -25,6 +27,9 @@ export interface ReplayWorkerResponse {
 self.onmessage = async (event: MessageEvent<ReplayWorkerRequest>) => {
   const req = event.data;
   try {
+    if (req.customTrack) {
+      registerDynamicTrack(req.customTrack);
+    }
     const res = await verifyInputProofDeterministic(req.inputProofCode, req.expected);
     if (!req.includeSimulatedGhost && res.simulatedGhost) {
       // Omit large sample array when caller only needs pass/fail + fingerprint (saves structured-clone cost)

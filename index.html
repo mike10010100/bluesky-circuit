@@ -52,6 +52,7 @@
         <form method="dialog" class="dialog-actions">
           <button value="resume" class="btn btn-primary" autofocus>RESUME RACE</button>
           <button value="restart" class="btn">RESTART RACE</button>
+          <button value="forge" class="btn hidden" data-pause-forge>🛠️ EDIT IN TRACK FORGE</button>
           <button value="controls" class="btn">CONTROLS &amp; HAPTICS</button>
           <button value="settings" class="btn">SETTINGS</button>
           <button value="menu" class="btn btn-danger">EXIT TO MENU</button>
@@ -129,6 +130,19 @@
           </form>
         </div>
         <div id="car-picker-body" class="picker-body"></div>
+      </dialog>
+
+      <dialog id="track-forge-dialog" class="arcade-dialog forge-dialog" aria-labelledby="forge-title" closedby="closerequest">
+        <div class="picker-header">
+          <div>
+            <h1 id="forge-title">🛠️ TRACK FORGE</h1>
+            <p class="dialog-sub">SCULPT 360° LOOPS, JUMPS, DRAWBRIDGES &amp; TUNNELS · SHARE VIA LINK OR BLUESKY PDS</p>
+          </div>
+          <form method="dialog">
+            <button value="close" class="btn" autofocus>CLOSE</button>
+          </form>
+        </div>
+        <div id="track-forge-body" class="forge-body"></div>
       </dialog>
     </div>
 

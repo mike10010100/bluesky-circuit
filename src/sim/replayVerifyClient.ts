@@ -1,3 +1,4 @@
+import { getCanonicalTrack } from './ghostVerifier';
 import {
   verifyInputProofDeterministic,
   type DeterministicReplayResult,
@@ -90,11 +91,13 @@ export async function verifyInputProofAsync(
     }, JOB_TIMEOUT_MS);
 
     pendingJobs.set(id, { resolve, timer });
+    const maybeTrack = expected?.trackId ? getCanonicalTrack(expected.trackId) : undefined;
     const req: ReplayWorkerRequest = {
       id,
       inputProofCode,
       expected,
       includeSimulatedGhost: opts?.includeSimulatedGhost ?? false,
+      ...(maybeTrack?.isCustom ? { customTrack: maybeTrack } : {}),
     };
     worker.postMessage(req);
   });

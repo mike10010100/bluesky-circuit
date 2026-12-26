@@ -14,6 +14,7 @@ export interface GhostVerificationResult {
   decoded?: GhostReplayData;
 }
 
+const builtInTrackIds = new Set<string>(ALL_TRACKS.map((t) => t.id));
 const trackMap = new Map<string, TrackDefinition>(ALL_TRACKS.map((t) => [t.id, t]));
 const carMap = new Map<string, CarSpec>(ALL_CARS.map((c) => [c.id, c]));
 const splineCache = new Map<string, TrackSpline>();
@@ -22,6 +23,31 @@ const parGhostCache = new Map<string, GhostReplayData[]>();
 
 export function getCanonicalTrack(trackId: string): TrackDefinition | undefined {
   return trackMap.get(trackId);
+}
+
+/**
+ * Dynamically register a validated custom/community forged track so Time Attack ghosts,
+ * 120 Hz BSC2 proofs, kinematic anti-cheat, and per-track leaderboards work seamlessly.
+ * Built-in official tracks can never be overwritten.
+ */
+export function registerDynamicTrack(track: TrackDefinition): void {
+  if (!track.id || builtInTrackIds.has(track.id)) return;
+  trackMap.set(track.id, track);
+  splineCache.delete(track.id);
+  parGhostCache.delete(track.id);
+  for (const key of Array.from(minLapMsCache.keys())) {
+    if (key.startsWith(`${track.id}|`)) minLapMsCache.delete(key);
+  }
+}
+
+export function unregisterDynamicTrack(trackId: string): void {
+  if (!trackId || builtInTrackIds.has(trackId)) return;
+  trackMap.delete(trackId);
+  splineCache.delete(trackId);
+  parGhostCache.delete(trackId);
+  for (const key of Array.from(minLapMsCache.keys())) {
+    if (key.startsWith(`${trackId}|`)) minLapMsCache.delete(key);
+  }
 }
 
 export function getCanonicalCar(carId: string): CarSpec | undefined {
