@@ -90,6 +90,7 @@ export interface MenuCallbacks {
   onOpenP2PDialog: () => void;
   onStartRace: () => void;
   onOpenSettings: () => void;
+  onOpenControls: () => void;
   onOpenGhostDialog: () => void;
   onOpenAuthDialog: () => void;
   onEnterVR: () => void;
@@ -464,6 +465,7 @@ export function renderMainMenu(
             ${dualsenseBtnHtml}
             ${vrSupported ? '<button type="button" class="btn btn-primary" data-enter-vr>VR</button>' : ''}
             <button type="button" class="btn btn-ghost" data-open-ghost>LEADERBOARD</button>
+            <button type="button" class="btn btn-ghost btn-controls-header" data-open-controls>CONTROLS</button>
             <button type="button" class="btn btn-ghost" data-open-settings>SETTINGS</button>
           </div>
         </header>
@@ -532,6 +534,7 @@ export function renderMainMenu(
   container.querySelector('[data-start-race]')!.addEventListener('click', () => callbacks.onStartRace());
   container.querySelector('[data-start-daily]')?.addEventListener('click', () => callbacks.onStartDailyChallenge());
   container.querySelector('[data-open-settings]')!.addEventListener('click', () => callbacks.onOpenSettings());
+  container.querySelector('[data-open-controls]')?.addEventListener('click', () => callbacks.onOpenControls());
   container.querySelector('[data-open-auth]')?.addEventListener('click', () => callbacks.onOpenAuthDialog());
   container.querySelector('[data-connect-dualsense]')?.addEventListener('click', () => callbacks.onConnectDualSense?.());
   container.querySelectorAll('[data-open-ghost]').forEach((el) => {
@@ -1254,6 +1257,7 @@ export function renderSettingsForm(
     status: DualSenseStatus;
     onConnect: () => void;
     onTest: () => void;
+    onOpenControls?: () => void;
   },
 ): void {
   const hapticPct = Math.round((settings.hapticsIntensity ?? 0.9) * 100);
@@ -1341,9 +1345,10 @@ export function renderSettingsForm(
                 ${dsStatus.connected ? `RECONNECT (${dsShort})` : 'ENABLE PS5 ADAPTIVE TRIGGERS'}
               </button>
               ${dsStatus.connected ? '<button type="button" id="btn-test-dualsense" class="btn btn-small">TEST FEEL</button>' : ''}
+              ${dualsense?.onOpenControls ? '<button type="button" id="btn-open-controls-from-settings" class="btn btn-small">REMAP &amp; HAPTICS LAB</button>' : ''}
             </div>
             ${dsStatus.lastError ? `<div class="setting-hint setting-hint-err" role="status">${escapeHtml(dsStatus.lastError)}</div>` : ''}
-            <div class="setting-hint">Gamepad: Stick/D-Pad Steer · R2 Gas · L2/□ Brake · L1/✕/○ Handbrake-Drift · △ Cam</div>
+            <div class="setting-hint">Gamepad: Stick/D-Pad Steer · R2 Gas · L2/□ Brake · L1/✕/○ Drift · △ Cam · Options / Touchpad Pause</div>
           </div>`
         : ''
     }
@@ -1430,6 +1435,9 @@ export function renderSettingsForm(
   });
   body.querySelector<HTMLButtonElement>('#btn-test-dualsense')?.addEventListener('click', () => {
     dualsense?.onTest();
+  });
+  body.querySelector<HTMLButtonElement>('#btn-open-controls-from-settings')?.addEventListener('click', () => {
+    dualsense?.onOpenControls?.();
   });
   body.querySelector<HTMLSelectElement>('#set-touch')!.addEventListener('change', (e) => {
     onChange({ touchControls: (e.target as HTMLSelectElement).value as 'auto' | 'on' | 'off' });

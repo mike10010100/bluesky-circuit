@@ -1,3 +1,9 @@
+import {
+  formatGamepadBindingShort,
+  formatKeyCode,
+  resolvePromptFamily,
+  type ControlBindings,
+} from '../input/bindings';
 import { computeSplitViewports } from '../render/splitScreen';
 import { RaceSimulation } from '../sim/raceState';
 import { getActiveSurfaceAtS, RACE_CC_META } from '../sim/surface';
@@ -322,6 +328,42 @@ export class RaceHud {
 
   hide(): void {
     this.root.classList.add('hidden');
+  }
+
+  setControlHints(bindings: ControlBindings, activePad: Gamepad | null): void {
+    if (activePad) {
+      const fam = resolvePromptFamily(bindings.buttonPromptStyle, activePad.id);
+      const fmt = (list: ControlBindings['gamepad']['throttle']) =>
+        list.length > 0 ? list.slice(0, 2).map((b) => `<kbd>${escapeHtml(formatGamepadBindingShort(b, fam))}</kbd>`).join('/') : '<kbd>—</kbd>';
+      const gas = bindings.autoAccelerate ? '<kbd>AUTO</kbd>' : fmt(bindings.gamepad.throttle);
+      const brk = fmt(bindings.gamepad.brake);
+      const drf = fmt(bindings.gamepad.drift);
+      const cam = fmt(bindings.gamepad.camera);
+      const pau = fmt(bindings.gamepad.pause);
+      this.hintsEl.innerHTML =
+        `<span>${gas} GAS</span>` +
+        `<span>${brk} BRAKE</span>` +
+        `<span>${drf} DRIFT</span>` +
+        `<span>${cam} CAM</span>` +
+        `<span>${pau} PAUSE</span>`;
+      return;
+    }
+    const fmtK = (list: string[]) =>
+      list.length > 0 ? list.slice(0, 2).map((k) => `<kbd>${escapeHtml(formatKeyCode(k))}</kbd>`).join('/') : '<kbd>—</kbd>';
+    const gas = bindings.autoAccelerate ? '<kbd>AUTO</kbd>' : fmtK(bindings.keyboard.throttle);
+    const left = bindings.keyboard.steerLeft[0] ? formatKeyCode(bindings.keyboard.steerLeft[0]) : 'A';
+    const right = bindings.keyboard.steerRight[0] ? formatKeyCode(bindings.keyboard.steerRight[0]) : 'D';
+    const drf = fmtK(bindings.keyboard.drift.slice(0, 1));
+    const cam = fmtK(bindings.keyboard.camera.slice(0, 1));
+    const rst = fmtK(bindings.keyboard.restart.slice(0, 1));
+    const pau = fmtK(bindings.keyboard.pause.slice(0, 1));
+    this.hintsEl.innerHTML =
+      `<span>${gas} GAS</span>` +
+      `<span><kbd>${escapeHtml(left)}</kbd><kbd>${escapeHtml(right)}</kbd> STEER</span>` +
+      `<span>${drf} DRIFT</span>` +
+      `<span>${cam} CAM</span>` +
+      `<span>${rst} RESTART</span>` +
+      `<span>${pau} PAUSE</span>`;
   }
 
   resetForRace(sim: RaceSimulation, settings: GameSettings, ctx?: { championship?: ChampionshipSession | null }): void {

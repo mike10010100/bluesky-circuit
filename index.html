@@ -52,9 +52,23 @@
         <form method="dialog" class="dialog-actions">
           <button value="resume" class="btn btn-primary" autofocus>RESUME RACE</button>
           <button value="restart" class="btn">RESTART RACE</button>
+          <button value="controls" class="btn">CONTROLS &amp; HAPTICS</button>
           <button value="settings" class="btn">SETTINGS</button>
           <button value="menu" class="btn btn-danger">EXIT TO MENU</button>
         </form>
+      </dialog>
+
+      <dialog id="controls-dialog" class="arcade-dialog controls-dialog" aria-labelledby="controls-title" closedby="any">
+        <div class="picker-header">
+          <div>
+            <h1 id="controls-title">CONTROLS &amp; ACCESSIBILITY</h1>
+            <p class="dialog-sub">CUSTOM REMAP · CONTROLLER · KEYBOARD · ONE-HANDED PRESETS · PS5 HAPTICS LAB</p>
+          </div>
+          <form method="dialog">
+            <button value="close" class="btn btn-primary" autofocus>DONE</button>
+          </form>
+        </div>
+        <div id="controls-body" class="controls-body"></div>
       </dialog>
 
       <dialog id="settings-dialog" class="arcade-dialog settings-dialog" aria-labelledby="settings-title" closedby="any">

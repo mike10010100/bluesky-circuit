@@ -3,6 +3,7 @@ import './styles/main.css';
 import { ArcadeSoundEngine } from './audio/soundEngine';
 import { ALL_CARS, PROGRESS_CARS, resolveCarSpecById } from './content/cars';
 import { ALL_TRACKS, getTracksForCup, TRACK_CUPS } from './content/tracks';
+import { GamepadUiNavigator } from './input/gamepadNav';
 import { GamepadHapticsEngine } from './input/haptics';
 import { InputManager } from './input/inputManager';
 import { isCoarsePointerDevice, TouchControlsOverlay } from './input/touchControls';
@@ -73,6 +74,7 @@ import {
   saveSettings,
 } from './storage/settings';
 import { ClientErrorTelemetry } from './storage/telemetry';
+import { ControlsDialogController, type ControlsDialogTab } from './ui/controlsDialog';
 import { formatLapTime, RaceHud, type ReplayInspectHudState } from './ui/hud';
 import {
   installCopyCommandHandlers,
@@ -155,6 +157,8 @@ class BlueSkyCircuitApp {
   private hudLayer = document.getElementById('hud-layer')!;
   private srStatus = document.getElementById('sr-status')!;
   private pauseDialog = document.getElementById('pause-dialog') as HTMLDialogElement;
+  private controlsDialog = document.getElementById('controls-dialog') as HTMLDialogElement;
+  private controlsBody = document.getElementById('controls-body')!;
   private settingsDialog = document.getElementById('settings-dialog') as HTMLDialogElement;
   private settingsBody = document.getElementById('settings-body')!;
   private ghostDialog = document.getElementById('ghost-dialog') as HTMLDialogElement;
@@ -172,6 +176,10 @@ class BlueSkyCircuitApp {
   private sound = new ArcadeSoundEngine();
   private haptics = new GamepadHapticsEngine();
   private input!: InputManager;
+  private gamepadNav!: GamepadUiNavigator;
+  private controlsCtrl!: ControlsDialogController;
+  private controlsReturnTo: 'none' | 'pause' | 'settings' = 'none';
+  private lastPauseToggleMs = -1000;
   private touchControls!: TouchControlsOverlay;
   private hud!: RaceHud;
 
@@ -403,6 +411,52 @@ class BlueSkyCircuitApp {
         if (this.mode === 'race' && !this.paused) this.restartCurrentRace();
       },
     });
+    this.controlsCtrl = new ControlsDialogController(
+      this.controlsBody,
+      this.input.getBindings(),
+      this.settings,
+      this.haptics.getDualSenseStatus(),
+      {
+        onChangeBindings: (next) => {
+          this.input.setBindings(next);
+          this.hud.setControlHints(next, this.input.getPrimaryGamepad());
+        },
+        onUpdateSettings: (patch) => this.updateSettings(patch),
+        onCaptureStateChange: (capturing) => {
+          this.input.setSuspendedForRemap(capturing);
+          this.gamepadNav.setSuspended(capturing);
+        },
+        onConnectDualSense: () => void this.handleConnectDualSense(),
+        onPlayHapticDemo: (cue) => this.haptics.playDemoCue(cue, this.settings),
+      },
+    );
+    this.gamepadNav = new GamepadUiNavigator({
+      getActiveScope: () => this.getActiveUiScope(),
+      getBindings: () => this.input.getBindings(),
+      onBack: () => this.handleGamepadBack(),
+      onPauseToggle: () => {
+        if (this.mode === 'race') {
+          this.togglePause(false);
+        } else if (this.controlsDialog.open) {
+          this.controlsDialog.close();
+        } else if (this.settingsDialog.open) {
+          this.settingsDialog.close();
+        } else if (this.trackPickerDialog.open) {
+          this.trackPickerDialog.close();
+        } else if (this.carPickerDialog.open) {
+          this.carPickerDialog.close();
+        } else if (this.ghostDialog.open) {
+          this.ghostDialog.close();
+        } else if (this.authDialog.open) {
+          this.authDialog.close();
+        } else if (this.p2pDialog.open) {
+          this.p2pDialog.close();
+        } else {
+          this.openSettings();
+        }
+      },
+      onFeedback: (kind) => this.haptics.pulseUiTick(kind, this.settings),
+    });
     this.hud = new RaceHud(this.hudLayer, {
       onPause: () => this.openPause(),
       onRestart: () => this.restartCurrentRace(),
@@ -433,17 +487,32 @@ class BlueSkyCircuitApp {
       if (this.p2p.isActive()) void this.p2p.leave();
     });
     this.haptics.init();
+    this.haptics.dualsense.onTouchpadClick(() => {
+      if (this.controlsCtrl.isCapturing()) return;
+      if (this.mode === 'race') {
+        this.togglePause(false);
+      } else if (this.controlsDialog.open) {
+        this.controlsDialog.close();
+      } else if (this.settingsDialog.open) {
+        this.settingsDialog.close();
+      }
+    });
     this.haptics.onDualSenseStatusChange(() => {
       if (this.mode === 'menu') this.refreshMenu();
       if (this.settingsDialog.open) this.refreshSettingsDialog();
+      if (this.controlsDialog.open) {
+        this.controlsCtrl.setData(this.input.getBindings(), this.settings, this.haptics.getDualSenseStatus());
+      }
     });
     window.addEventListener('gamepadconnected', () => {
       if (this.mode === 'menu') this.refreshMenu();
       if (this.settingsDialog.open) this.refreshSettingsDialog();
+      if (this.mode === 'race') this.hud.setControlHints(this.input.getBindings(), this.input.getPrimaryGamepad());
     });
     window.addEventListener('gamepaddisconnected', () => {
       if (this.mode === 'menu') this.refreshMenu();
       if (this.settingsDialog.open) this.refreshSettingsDialog();
+      if (this.mode === 'race') this.hud.setControlHints(this.input.getBindings(), this.input.getPrimaryGamepad());
     });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
@@ -538,6 +607,7 @@ class BlueSkyCircuitApp {
         });
       };
       bindOutside(this.settingsDialog);
+      bindOutside(this.controlsDialog);
       bindOutside(this.ghostDialog);
       bindOutside(this.authDialog);
     }
@@ -547,7 +617,10 @@ class BlueSkyCircuitApp {
       this.pauseDialog.returnValue = '';
       if (choice === 'restart') {
         this.paused = false;
+        this.input.markMenuTransition();
         this.restartCurrentRace();
+      } else if (choice === 'controls') {
+        this.openControls('gamepad', 'pause');
       } else if (choice === 'settings') {
         this.openSettings();
       } else if (choice === 'menu') {
@@ -555,13 +628,28 @@ class BlueSkyCircuitApp {
         this.returnToMenu();
       } else {
         this.paused = false;
+        this.input.markMenuTransition();
         this.syncTouchControlsVisibility();
       }
     });
 
+    this.controlsDialog.addEventListener('close', () => {
+      this.controlsDialog.returnValue = '';
+      this.controlsCtrl.close();
+      const ret = this.controlsReturnTo;
+      this.controlsReturnTo = 'none';
+      if (ret === 'settings') {
+        this.openSettings();
+      } else if (ret === 'pause' && this.mode === 'race' && this.paused) {
+        this.pauseDialog.showModal();
+      }
+    });
+
     this.settingsDialog.addEventListener('close', () => {
+      const choice = this.settingsDialog.returnValue;
       this.settingsDialog.returnValue = '';
-      if (this.mode === 'race' && this.paused) {
+      if (choice === 'open-controls') return;
+      if (this.mode === 'race' && this.paused && !this.controlsDialog.open) {
         this.pauseDialog.showModal();
       }
     });
@@ -853,6 +941,7 @@ class BlueSkyCircuitApp {
         onOpenP2PDialog: () => this.openP2PDialog(),
         onStartRace: () => void this.startSelectedMode(),
         onOpenSettings: () => this.openSettings(),
+        onOpenControls: () => this.openControls('gamepad', 'none'),
         onOpenGhostDialog: () => void this.openGhostDialog(),
         onOpenAuthDialog: () => this.openAuthDialog(),
         onEnterVR: () => void this.handleEnterVR(),
@@ -1515,8 +1604,10 @@ class BlueSkyCircuitApp {
     }
 
     this.haptics.reset();
+    this.input.markMenuTransition(260);
     this.hud.show();
     this.hud.resetForRace(this.sim, this.settings, { championship: this.championship });
+    this.hud.setControlHints(this.input.getBindings(), this.input.getPrimaryGamepad());
     this.syncTouchControlsVisibility();
     this.renderer.loadRace(this.sim);
 
@@ -1563,10 +1654,70 @@ class BlueSkyCircuitApp {
     }
   }
 
+  private getActiveUiScope(): HTMLElement | null {
+    if (this.controlsDialog.open) return this.controlsDialog;
+    if (this.settingsDialog.open) return this.settingsDialog;
+    if (this.trackPickerDialog.open) return this.trackPickerDialog;
+    if (this.carPickerDialog.open) return this.carPickerDialog;
+    if (this.ghostDialog.open) return this.ghostDialog;
+    if (this.authDialog.open) return this.authDialog;
+    if (this.p2pDialog.open) return this.p2pDialog;
+    if (this.pauseDialog.open) return this.pauseDialog;
+    if (this.mode === 'race' && this.sim?.phase === 'finished') {
+      const fin = this.hudLayer.querySelector<HTMLElement>('.hud-finish-overlay:not(.hidden)');
+      if (fin) return fin;
+    }
+    if (this.mode === 'race' && this.replayInspect) {
+      const pc = this.hudLayer.querySelector<HTMLElement>('[data-proof-cam]:not(.hidden)');
+      if (pc) return pc;
+    }
+    if (this.mode === 'menu') return this.menuLayer;
+    return null;
+  }
+
+  private handleGamepadBack(): void {
+    if (this.controlsDialog.open) {
+      this.controlsDialog.close();
+      return;
+    }
+    if (this.settingsDialog.open) {
+      this.settingsDialog.close();
+      return;
+    }
+    if (this.trackPickerDialog.open) {
+      this.trackPickerDialog.close();
+      return;
+    }
+    if (this.carPickerDialog.open) {
+      this.carPickerDialog.close();
+      return;
+    }
+    if (this.ghostDialog.open) {
+      this.ghostDialog.close();
+      return;
+    }
+    if (this.authDialog.open) {
+      this.authDialog.close();
+      return;
+    }
+    if (this.p2pDialog.open) {
+      this.p2pDialog.close();
+      return;
+    }
+    if (this.pauseDialog.open) {
+      this.pauseDialog.close('resume');
+      return;
+    }
+    if (this.mode === 'race' && (this.sim?.phase === 'finished' || this.replayInspect)) {
+      this.returnToMenu();
+    }
+  }
+
   private openPause(): void {
     if (
       this.mode !== 'race' ||
       this.pauseDialog.open ||
+      this.controlsDialog.open ||
       this.settingsDialog.open ||
       this.ghostDialog.open ||
       this.authDialog.open ||
@@ -1582,27 +1733,54 @@ class BlueSkyCircuitApp {
       this.setLapToast('PAUSED · LIVE REFEREE STAMP CLEARED (RESTART FOR LIVE ★)', 'info', 5500);
     }
     this.pauseDialog.showModal();
+    this.gamepadNav.syncSnapshot();
   }
 
   private togglePause(viaEscape: boolean): boolean {
     if (this.mode !== 'race') return false;
+    const now = performance.now();
+    if (!viaEscape && now - this.lastPauseToggleMs < 220) {
+      return true;
+    }
     if (
+      this.controlsDialog.open ||
       this.settingsDialog.open ||
       this.pauseDialog.open ||
       this.ghostDialog.open ||
       this.authDialog.open
     ) {
       if (!viaEscape) {
+        this.lastPauseToggleMs = now;
+        // Direct unpause via Options / Touchpad / P resumes cleanly even from sub-dialogs without flicker!
+        this.paused = false;
+        this.controlsReturnTo = 'none';
+        if (this.controlsDialog.open) this.controlsDialog.close();
         if (this.settingsDialog.open) this.settingsDialog.close();
-        else if (this.ghostDialog.open) this.ghostDialog.close();
-        else if (this.authDialog.open) this.authDialog.close();
-        else if (this.pauseDialog.open) this.pauseDialog.close('resume');
+        if (this.ghostDialog.open) this.ghostDialog.close();
+        if (this.authDialog.open) this.authDialog.close();
+        if (this.pauseDialog.open) this.pauseDialog.close('resume');
+        this.input.markMenuTransition();
+        this.gamepadNav.syncSnapshot();
+        this.syncTouchControlsVisibility();
         return true;
       }
       return false;
     }
+    this.lastPauseToggleMs = now;
     this.openPause();
     return true;
+  }
+
+  private openControls(
+    tab: ControlsDialogTab = 'gamepad',
+    returnTo: 'none' | 'pause' | 'settings' = 'none',
+  ): void {
+    this.controlsReturnTo = returnTo;
+    this.controlsCtrl.setData(this.input.getBindings(), this.settings, this.haptics.getDualSenseStatus());
+    this.controlsCtrl.open(tab);
+    if (!this.controlsDialog.open) {
+      this.controlsDialog.showModal();
+    }
   }
 
   private async handleConnectDualSense(): Promise<void> {
@@ -1647,6 +1825,10 @@ class BlueSkyCircuitApp {
             this.settings.triggerResistanceIntensity,
             this.settings.hapticsIntensity,
           ),
+        onOpenControls: () => {
+          if (this.settingsDialog.open) this.settingsDialog.close('open-controls');
+          this.openControls('accessibility', 'settings');
+        },
       },
     );
   }
@@ -2194,6 +2376,9 @@ class BlueSkyCircuitApp {
     const dt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) * 0.001));
     this.lastFrameMs = nowMs;
 
+    // Always poll full-controller UI spatial navigation & Pause/Unpause (Options / Touchpad / Circle)
+    this.gamepadNav.poll(nowMs);
+
     if (this.mode === 'menu') {
       this.renderer.renderMenu(nowMs, this.settings);
       return;
@@ -2346,6 +2531,7 @@ class BlueSkyCircuitApp {
       this.paused,
       this.sim.config.track.surface,
       this.sim.phase,
+      this.sim.lastCountdownBeat,
     );
     this.renderer.renderRace(this.sim, this.paused ? 0 : dt, nowMs, this.settings, {
       playerCameraModes: this.playerCameraModes,
