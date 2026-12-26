@@ -1,7 +1,7 @@
 import { computeSplitViewports } from '../render/splitScreen';
 import { RaceSimulation } from '../sim/raceState';
-import { RACE_CC_META } from '../sim/surface';
-import type { CameraMode, GameSettings, ParMedal } from '../sim/types';
+import { getActiveSurfaceAtS, RACE_CC_META } from '../sim/surface';
+import type { ActiveSurfaceKind, CameraMode, GameSettings, ParMedal } from '../sim/types';
 import type { ChampionshipSession } from '../storage/saveData';
 
 function escapeHtml(s: string): string {
@@ -123,6 +123,7 @@ export class RaceHud {
   private unitEl!: HTMLElement;
   private gearEl!: HTMLElement;
   private tachBarEl!: HTMLElement;
+  private tachSegEls: HTMLElement[] = [];
   private driftBarEl!: HTMLElement;
   private camBtnEl!: HTMLButtonElement;
   private ghostBtnEl!: HTMLButtonElement;
@@ -143,6 +144,8 @@ export class RaceHud {
   private proofCamSpeedBtn!: HTMLButtonElement;
   private minimapCanvas!: HTMLCanvasElement;
   private minimapCtx!: CanvasRenderingContext2D;
+  private minimapStaticCanvas!: HTMLCanvasElement;
+  private minimapStaticCtx!: CanvasRenderingContext2D;
   private minimapBounds = { minX: 0, maxX: 1, minZ: 0, maxZ: 1, scale: 1, ox: 0, oz: 0 };
 
   private splitPanes: SplitPaneRefs[] = [];
@@ -152,6 +155,8 @@ export class RaceHud {
   private lastChipsHtml = '';
   private lastToastKey = '';
   private lastMinimapDrawMs = 0;
+  private lastLitTachSegs = -1;
+  private lastRedlineShift = false;
   private finishRendered = false;
 
   constructor(root: HTMLElement, actions: HudActions) {
@@ -233,7 +238,12 @@ export class RaceHud {
 
         <div class="hud-bottom-right">
           <div class="hud-tach-wrap">
-            <div class="hud-tach-fill" data-tach></div>
+            <div class="hud-tach-leds" data-tach>
+              ${Array.from({ length: 16 }, (_, idx) => {
+                const band = idx >= 13 ? 'red' : idx >= 10 ? 'gold' : idx >= 5 ? 'cyan' : 'green';
+                return `<i class="hud-tach-seg" data-band="${band}"></i>`;
+              }).join('')}
+            </div>
           </div>
           <div class="hud-speed-row">
             <div class="hud-gear-badge" data-gear>1</div>
@@ -272,6 +282,7 @@ export class RaceHud {
     this.unitEl = this.root.querySelector('[data-unit]')!;
     this.gearEl = this.root.querySelector('[data-gear]')!;
     this.tachBarEl = this.root.querySelector('[data-tach]')!;
+    this.tachSegEls = Array.from(this.tachBarEl.querySelectorAll<HTMLElement>('.hud-tach-seg'));
     this.driftBarEl = this.root.querySelector('[data-drift]')!;
     this.camBtnEl = this.root.querySelector('[data-cam-btn]')!;
     this.ghostBtnEl = this.root.querySelector('[data-ghost-btn]')!;
@@ -292,6 +303,10 @@ export class RaceHud {
     this.proofCamSpeedBtn = this.root.querySelector('[data-pc-speed]')!;
     this.minimapCanvas = this.root.querySelector('.hud-minimap')!;
     this.minimapCtx = this.minimapCanvas.getContext('2d')!;
+    this.minimapStaticCanvas = document.createElement('canvas');
+    this.minimapStaticCanvas.width = this.minimapCanvas.width;
+    this.minimapStaticCanvas.height = this.minimapCanvas.height;
+    this.minimapStaticCtx = this.minimapStaticCanvas.getContext('2d')!;
 
     this.camBtnEl.addEventListener('click', () => this.actions.onCycleCamera(0));
     this.ghostBtnEl.addEventListener('click', () => this.actions.onOpenGhostDialog());
@@ -315,6 +330,10 @@ export class RaceHud {
     this.lastChipsHtml = '';
     this.lastToastKey = '';
     this.lastMinimapDrawMs = 0;
+    this.lastLitTachSegs = -1;
+    this.lastRedlineShift = false;
+    this.tachBarEl.dataset.redline = '0';
+    this.gearEl.dataset.shift = '0';
     this.statusChipsEl.innerHTML = '';
     this.lapToastEl.classList.add('hidden');
     this.lapToastEl.textContent = '';
@@ -336,6 +355,7 @@ export class RaceHud {
       this.splitLayerEl.innerHTML = '';
       this.splitPanes = [];
       const ccMeta = RACE_CC_META[sim.raceCc];
+      this.modeBadgeEl.dataset.cc = String(sim.raceCc);
       if (sim.config.timeAttack) {
         this.modeBadgeEl.textContent = `${ccMeta.shortLabel} · TIME ATTACK · HOT LAP`;
         this.modeBadgeEl.classList.remove('hidden');
@@ -367,6 +387,107 @@ export class RaceHud {
     const ox = pad + (avail - spanX * scale) * 0.5;
     const oz = pad + (avail - spanZ * scale) * 0.5;
     this.minimapBounds = { minX, maxX, minZ, maxZ, scale, ox, oz };
+    this.renderStaticMinimapTrack(sim);
+  }
+
+  /**
+   * Pre-render the surface-coded track ribbon & checkered start/finish bar onto an offscreen canvas
+   * once per race so live minimap updates stay ultra-crisp and zero-overhead.
+   */
+  private renderStaticMinimapTrack(sim: RaceSimulation): void {
+    const ctx = this.minimapStaticCtx;
+    const w = this.minimapStaticCanvas.width;
+    const h = this.minimapStaticCanvas.height;
+    const { minX, minZ, scale, ox, oz } = this.minimapBounds;
+    ctx.clearRect(0, 0, w, h);
+
+    const samples = sim.spline.samples;
+    if (samples.length < 3) return;
+    const step = Math.max(1, Math.floor(samples.length / 180));
+    const pts: Array<{ x: number; y: number; surface: ActiveSurfaceKind }> = [];
+    for (let i = 0; i < samples.length; i += step) {
+      const s = samples[i];
+      pts.push({
+        x: ox + (s.pos.x - minX) * scale,
+        y: oz + (s.pos.z - minZ) * scale,
+        surface: getActiveSurfaceAtS(sim.config.track, s.s, sim.spline.totalLength),
+      });
+    }
+
+    const traceLoop = () => {
+      ctx.beginPath();
+      for (let i = 0; i < pts.length; i++) {
+        if (i === 0) ctx.moveTo(pts[i].x, pts[i].y);
+        else ctx.lineTo(pts[i].x, pts[i].y);
+      }
+      ctx.closePath();
+    };
+
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+
+    // Sleek dark-navy arcade road casing + subtle cyan rim
+    traceLoop();
+    ctx.lineWidth = 8.4;
+    ctx.strokeStyle = 'rgba(4, 10, 24, 0.88)';
+    ctx.stroke();
+
+    traceLoop();
+    ctx.lineWidth = 6.0;
+    ctx.strokeStyle = 'rgba(125, 211, 252, 0.34)';
+    ctx.stroke();
+
+    // Surface color-coded road segments (Asphalt crisp white-gray / Gravel terracotta / Snow-Ice cyan)
+    const surfaceColors: Record<ActiveSurfaceKind, string> = {
+      asphalt: '#e2edf7',
+      gravel: '#e68440',
+      ice: '#67e8f9',
+    };
+    ctx.lineWidth = 3.5;
+    let segStart = 0;
+    while (segStart < pts.length) {
+      const kind = pts[segStart].surface;
+      let segEnd = segStart + 1;
+      while (segEnd < pts.length && pts[segEnd].surface === kind) {
+        segEnd++;
+      }
+      ctx.beginPath();
+      ctx.moveTo(pts[segStart].x, pts[segStart].y);
+      for (let k = segStart + 1; k < segEnd; k++) {
+        ctx.lineTo(pts[k].x, pts[k].y);
+      }
+      // Bridge cleanly to the next point (wrapping around to pts[0] at loop end) so transitions have zero gaps
+      const nextPt = pts[segEnd % pts.length];
+      ctx.lineTo(nextPt.x, nextPt.y);
+      ctx.strokeStyle = surfaceColors[kind];
+      ctx.stroke();
+      segStart = segEnd;
+    }
+
+    // Crisp perpendicular checkered Start/Finish tick at samples[0]
+    const p0 = pts[0];
+    const p1 = pts[Math.min(2, pts.length - 1)];
+    const tx = p1.x - p0.x;
+    const ty = p1.y - p0.y;
+    const ang = Math.atan2(ty, tx);
+
+    ctx.save();
+    ctx.translate(p0.x, p0.y);
+    ctx.rotate(ang);
+    ctx.fillStyle = 'rgba(4, 10, 24, 0.94)';
+    ctx.fillRect(-3.5, -6.5, 7.0, 13.0);
+    const cellW = 2.5;
+    const cellH = 2.75;
+    for (let col = 0; col < 2; col++) {
+      for (let row = 0; row < 4; row++) {
+        ctx.fillStyle = (col + row) % 2 === 0 ? '#ffffff' : '#0f172a';
+        ctx.fillRect(-2.5 + col * cellW, -5.5 + row * cellH, cellW, cellH);
+      }
+    }
+    ctx.strokeStyle = 'rgba(255, 212, 59, 0.85)';
+    ctx.lineWidth = 0.85;
+    ctx.strokeRect(-2.8, -5.8, 5.6, 11.6);
+    ctx.restore();
   }
 
   private buildSplitPanes(sim: RaceSimulation, settings: GameSettings): void {
@@ -527,7 +648,19 @@ export class RaceHud {
     this.gearEl.textContent = String(p.gear);
 
     const rpmRatio = Math.max(0, Math.min(1, p.rpm / p.spec.maxRpm));
-    this.tachBarEl.style.width = `${(rpmRatio * 100).toFixed(1)}%`;
+    const litSegs = Math.max(0, Math.min(16, Math.round(rpmRatio * 16)));
+    if (litSegs !== this.lastLitTachSegs) {
+      this.lastLitTachSegs = litSegs;
+      for (let i = 0; i < this.tachSegEls.length; i++) {
+        this.tachSegEls[i].classList.toggle('is-lit', i < litSegs);
+      }
+    }
+    const redlineShift = rpmRatio > 0.92;
+    if (redlineShift !== this.lastRedlineShift) {
+      this.lastRedlineShift = redlineShift;
+      this.tachBarEl.dataset.redline = redlineShift ? '1' : '0';
+      this.gearEl.dataset.shift = redlineShift ? '1' : '0';
+    }
     this.tachBarEl.dataset.zone = rpmRatio > 0.88 ? 'red' : rpmRatio > 0.72 ? 'gold' : 'cyan';
 
     const driftPct = p.boostTimer > 0 ? 100 : p.isDrifting ? Math.min(100, (p.driftTime / 0.85) * 100) : 0;
@@ -609,28 +742,7 @@ export class RaceHud {
     const ctx = this.minimapCtx;
     const { minX, minZ, scale, ox, oz } = this.minimapBounds;
     ctx.clearRect(0, 0, this.minimapCanvas.width, this.minimapCanvas.height);
-
-    ctx.beginPath();
-    const samples = sim.spline.samples;
-    for (let i = 0; i < samples.length; i += 3) {
-      const x = ox + (samples[i].pos.x - minX) * scale;
-      const y = oz + (samples[i].pos.z - minZ) * scale;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.closePath();
-    ctx.lineWidth = 6;
-    ctx.strokeStyle = 'rgba(10, 18, 36, 0.78)';
-    ctx.stroke();
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = '#9cd9ff';
-    ctx.stroke();
-
-    const s0 = samples[0];
-    const sx = ox + (s0.pos.x - minX) * scale;
-    const sy = oz + (s0.pos.z - minZ) * scale;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(sx - 3, sy - 3, 6, 6);
+    ctx.drawImage(this.minimapStaticCanvas, 0, 0);
 
     for (const car of sim.cars) {
       if (car.isPlayer) continue;
@@ -645,9 +757,9 @@ export class RaceHud {
         ctx.strokeStyle = '#04122b';
         ctx.stroke();
       } else {
-        ctx.fillStyle = 'rgba(255, 100, 120, 0.85)';
+        ctx.fillStyle = 'rgba(255, 92, 118, 0.9)';
         ctx.beginPath();
-        ctx.arc(cx, cy, 2.3, 0, Math.PI * 2);
+        ctx.arc(cx, cy, 2.35, 0, Math.PI * 2);
         ctx.fill();
       }
     }
@@ -655,13 +767,22 @@ export class RaceHud {
     const p = sim.playerCar;
     const px = ox + (p.worldPos.x - minX) * scale;
     const py = oz + (p.worldPos.z - minZ) * scale;
-    ctx.fillStyle = '#ffd43b';
+    const heading = Math.atan2(p.worldForward.z, p.worldForward.x);
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(heading);
     ctx.beginPath();
-    ctx.arc(px, py, 4.4, 0, Math.PI * 2);
+    ctx.moveTo(5.8, 0);
+    ctx.lineTo(-4.0, -3.8);
+    ctx.lineTo(-2.2, 0);
+    ctx.lineTo(-4.0, 3.8);
+    ctx.closePath();
+    ctx.fillStyle = '#ffd43b';
     ctx.fill();
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = 1.5;
     ctx.strokeStyle = '#071126';
     ctx.stroke();
+    ctx.restore();
   }
 
   private renderFinishCard(sim: RaceSimulation, ctx: HudUpdateContext): void {
