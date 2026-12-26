@@ -762,6 +762,14 @@ export class RaceHud {
 
     const chips: string[] = [];
     if (p.wrongWay) chips.push('<span class="chip chip-danger">WRONG WAY!</span>');
+    if (p.stuntCallout && p.stuntCalloutTimer > 0) {
+      chips.push(`<span class="chip chip-stunt">⚡ ${p.stuntCallout}</span>`);
+    } else if (p.padBoostTimer > 0) {
+      chips.push('<span class="chip chip-stunt">⚡ HYPER BOOST!</span>');
+    } else if (p.onLoop) {
+      chips.push('<span class="chip chip-stunt">🌀 360° LOOP!</span>');
+    }
+    if (Math.abs(p.crosswindForce) > 5.0) chips.push('<span class="chip chip-ice">💨 CROSSWIND</span>');
     if (p.activeSurface === 'gravel') chips.push('<span class="chip chip-gravel">GRAVEL · DIRT</span>');
     else if (p.activeSurface === 'ice') chips.push('<span class="chip chip-ice">SNOW · ICE</span>');
     if (p.boostTimer > 0) chips.push('<span class="chip chip-boost">DRIFT BOOST!</span>');

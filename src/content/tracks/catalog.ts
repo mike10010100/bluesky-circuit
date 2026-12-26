@@ -1,4 +1,5 @@
 import type { TrackControlPoint, TrackDefinition, TrackSurfaceKind, TrackSurfaceZone, TrackThemeId } from '../../sim/types';
+import { STUNT_TRACKS } from './stuntCatalog';
 import { TRACK_CUPS } from './themes';
 
 /**
@@ -1026,34 +1027,37 @@ const TRACK_BLUEPRINTS: TrackBlueprint[] = [
 
 const CUP_NAME_MAP = new Map(TRACK_CUPS.map((c) => [c.id, c.name]));
 
-export const ALL_TRACKS: TrackDefinition[] = TRACK_BLUEPRINTS.map((bp) => {
-  const goldMs = Math.round(bp.parGoldSec * 1000);
-  const surface: TrackSurfaceKind =
-    bp.surface ??
-    (bp.theme === 'outback' ? 'gravel' : bp.theme === 'frost' ? 'ice' : 'asphalt');
-  return {
-    id: bp.id,
-    name: bp.name,
-    cupId: bp.cupId,
-    cup: CUP_NAME_MAP.get(bp.cupId) ?? 'BLUE SKY CUP',
-    location: bp.location,
-    tagline: bp.tagline,
-    theme: bp.theme,
-    surface,
-    ...(bp.surfaceZones ? { surfaceZones: bp.surfaceZones } : {}),
-    laps: bp.laps ?? 3,
-    defaultWidth: 20 + (bp.widthBonus ?? 0),
-    vergeWidth: bp.theme === 'neotokyo' ? 2.2 : 4.6,
-    wallOffset: bp.wallOffset ?? 5.2,
-    parTimesMs: {
-      gold: goldMs,
-      silver: Math.round(goldMs * 1.1),
-      bronze: Math.round(goldMs * 1.23),
-    },
-    seed: bp.seed,
-    controlPoints: buildPoints(bp),
-  };
-});
+export const ALL_TRACKS: TrackDefinition[] = [
+  ...TRACK_BLUEPRINTS.map((bp) => {
+    const goldMs = Math.round(bp.parGoldSec * 1000);
+    const surface: TrackSurfaceKind =
+      bp.surface ??
+      (bp.theme === 'outback' ? 'gravel' : bp.theme === 'frost' ? 'ice' : 'asphalt');
+    return {
+      id: bp.id,
+      name: bp.name,
+      cupId: bp.cupId,
+      cup: CUP_NAME_MAP.get(bp.cupId) ?? 'BLUE SKY CUP',
+      location: bp.location,
+      tagline: bp.tagline,
+      theme: bp.theme,
+      surface,
+      ...(bp.surfaceZones ? { surfaceZones: bp.surfaceZones } : {}),
+      laps: bp.laps ?? 3,
+      defaultWidth: 20 + (bp.widthBonus ?? 0),
+      vergeWidth: bp.theme === 'neotokyo' ? 2.2 : 4.6,
+      wallOffset: bp.wallOffset ?? 5.2,
+      parTimesMs: {
+        gold: goldMs,
+        silver: Math.round(goldMs * 1.1),
+        bronze: Math.round(goldMs * 1.23),
+      },
+      seed: bp.seed,
+      controlPoints: buildPoints(bp),
+    };
+  }),
+  ...STUNT_TRACKS,
+];
 
 /** Backwards-compatible reference to the original 3 Milestone 1 showcase circuits */
 export const MILESTONE_1_TRACKS: TrackDefinition[] = [

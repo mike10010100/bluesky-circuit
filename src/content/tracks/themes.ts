@@ -57,6 +57,14 @@ export const TRACK_CUPS: TrackCupDefinition[] = [
     region: 'SKYWAY & CYBER HORIZON',
     description: 'Elevated cloud-piercing skyways, neon energy rings, volcanic rims & orbital speed loops',
   },
+  {
+    id: 'stunt-cup',
+    name: 'HYPER STUNT CUP',
+    theme: 'fantasy',
+    region: 'LOOPS · JUMPS · DRAWBRIDGES · SPLITS',
+    description: 'Unhinged stunt circuits — 360° loops, 76° wall-rides, glass tubes, drawbridges, chasm leaps & smashable shortcuts!',
+    isStunt: true,
+  },
 ];
 
 export const TRACK_THEMES: Record<TrackThemeId, TrackThemePalette> = {

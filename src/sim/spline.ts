@@ -1,18 +1,21 @@
 import { detCos, detHypot3, detSin } from './detMath';
+import { trackHasStuntFeatures } from './stuntFeatures';
 import type { TrackControlPoint, TrackDefinition, Vec3 } from './types';
 
 export interface SplineSample {
   s: number;           // cumulative arc length [0, totalLength)
   pos: Vec3;           // centerline position on road surface
   tangent: Vec3;       // unit forward direction along track
-  right: Vec3;         // unit rightward vector (banked)
-  up: Vec3;            // unit upward surface normal (banked)
-  flatRight: Vec3;     // unbanked horizontal right vector
+  right: Vec3;         // unit rightward vector (banked / parallel-transported)
+  up: Vec3;            // unit upward surface normal (rotates 360° in vertical loops!)
+  flatRight: Vec3;     // unbanked horizontal right vector (or loop-axis right inside loops)
   width: number;       // full road width (m)
   halfWidth: number;   // width / 2
   bank: number;        // radians (+ tilts right edge up)
   curvature: number;   // signed horizontal curvature (+ = left turn, - = right turn)
   slope: number;       // dy/ds
+  isLoop?: boolean;    // true on 360° vertical loop segments
+  loopRadius?: number; // radius (m) when isLoop is true
 }
 
 export interface TrackProjection {
@@ -84,48 +87,112 @@ export class TrackSpline {
   readonly sampleCount: number;
   readonly aiTargetSpeed: Float32Array;
   readonly aiIdealOffset: Float32Array;
+  readonly hasStuntFeatures: boolean;
+  readonly hasLoops: boolean;
 
   constructor(def: TrackDefinition, targetStepMeters = 1.5) {
     this.def = def;
+    this.hasStuntFeatures = trackHasStuntFeatures(def);
     const pts = def.controlPoints;
     const n = pts.length;
     if (n < 4) {
       throw new Error(`Track ${def.id} must have at least 4 control points`);
     }
+    this.hasLoops = pts.some((p) => (p.loopRadius ?? 0) > 0);
 
-    // Step 1: dense oversampling along Catmull-Rom to measure true arc length
+    // Step 1: dense oversampling along Catmull-Rom (plus exact C2 helical 360° vertical loops when present)
     const subPerSeg = 32;
-    const rawCount = n * subPerSeg;
-    const rawPos: Vec3[] = new Array(rawCount);
-    const rawWidth: number[] = new Array(rawCount);
-    const rawBank: number[] = new Array(rawCount);
-    const rawArc: number[] = new Array(rawCount + 1);
-    rawArc[0] = 0;
+    const loopSubPerSeg = 96;
+    const rawPos: Vec3[] = [];
+    const rawWidth: number[] = [];
+    const rawBank: number[] = [];
+    const rawIsLoop: boolean[] = [];
+    const rawLoopRadius: number[] = [];
+    const rawLoopUp: Array<Vec3 | null> = [];
+    const worldUp: Vec3 = { x: 0, y: 1, z: 0 };
 
     const getPt = (idx: number): TrackControlPoint => pts[((idx % n) + n) % n];
 
     for (let i = 0; i < n; i++) {
-      const p0 = getPt(i - 1);
+      const p0Raw = getPt(i - 1);
       const p1 = getPt(i);
       const p2 = getPt(i + 1);
-      const p3 = getPt(i + 2);
-      const w0 = p0.width ?? def.defaultWidth;
+      const p3Raw = getPt(i + 2);
+      const w0 = p0Raw.width ?? def.defaultWidth;
       const w1 = p1.width ?? def.defaultWidth;
       const w2 = p2.width ?? def.defaultWidth;
-      const w3 = p3.width ?? def.defaultWidth;
-      const b0 = ((p0.bank ?? 0) * Math.PI) / 180;
+      const w3 = p3Raw.width ?? def.defaultWidth;
+      const b0 = ((p0Raw.bank ?? 0) * Math.PI) / 180;
       const b1 = ((p1.bank ?? 0) * Math.PI) / 180;
       const b2 = ((p2.bank ?? 0) * Math.PI) / 180;
-      const b3 = ((p3.bank ?? 0) * Math.PI) / 180;
+      const b3 = ((p3Raw.bank ?? 0) * Math.PI) / 180;
+
+      if (p1.loopRadius && p1.loopRadius > 0) {
+        // Exact analytical C2 helical 360° vertical loop from p1 -> p2:
+        // Forward tangent T0 matches incoming straight (p1 - p0Raw) horizontally so entry & exit have ZERO kink!
+        const R = p1.loopRadius;
+        const rawDir = sub(p1, p0Raw);
+        const flatDir = { x: rawDir.x, y: 0, z: rawDir.z };
+        const T0 = len(flatDir) > 1e-4 ? normalize(flatDir) : { x: 0, y: 0, z: -1 };
+        const R0 = normalize(cross(T0, worldUp));
+        const deltaExit = sub(p2, p1);
+        const sLat = dot(deltaExit, R0);
+        const residual = sub(deltaExit, scale(R0, sLat));
+
+        for (let j = 0; j < loopSubPerSeg; j++) {
+          const u = j / loopSubPerSeg;
+          const theta = u * Math.PI * 2;
+          const sTh = detSin(theta);
+          const cTh = detCos(theta);
+          // C2 smooth helical lateral shift (zero velocity & zero acceleration at theta=0 and 2*PI!)
+          const helixFrac = (theta - sTh) / (Math.PI * 2);
+          const smoothU = u * u * (3 - 2 * u);
+
+          const pos: Vec3 = {
+            x: p1.x + T0.x * (R * sTh) + R0.x * (sLat * helixFrac) + residual.x * smoothU,
+            y: p1.y + R * (1 - cTh) + residual.y * smoothU,
+            z: p1.z + T0.z * (R * sTh) + R0.z * (sLat * helixFrac) + residual.z * smoothU,
+          };
+          // Exact inward-pointing loop normal orthogonal to dp/dtheta for all theta in [0, 2*PI]!
+          const loopUp = normalize({
+            x: -sTh * T0.x,
+            y: cTh,
+            z: -sTh * T0.z,
+          });
+          rawPos.push(pos);
+          rawWidth.push(w1 + (w2 - w1) * u);
+          rawBank.push(0);
+          rawIsLoop.push(true);
+          rawLoopRadius.push(R);
+          rawLoopUp.push(loopUp);
+        }
+        continue;
+      }
+
+      // Clamp phantom Catmull-Rom neighbors adjacent to a loop so entry/exit tangents stay 100% straight!
+      const p0: Vec3 =
+        this.hasLoops && (p0Raw.loopRadius ?? 0) > 0
+          ? { x: 2 * p1.x - p2.x, y: 2 * p1.y - p2.y, z: 2 * p1.z - p2.z }
+          : p0Raw;
+      const p3: Vec3 =
+        this.hasLoops && (p2.loopRadius ?? 0) > 0
+          ? { x: 2 * p2.x - p1.x, y: 2 * p2.y - p1.y, z: 2 * p2.z - p1.z }
+          : p3Raw;
 
       for (let j = 0; j < subPerSeg; j++) {
-        const idx = i * subPerSeg + j;
         const t = j / subPerSeg;
-        rawPos[idx] = catmullRomVec(p0, p1, p2, p3, t);
-        rawWidth[idx] = Math.max(10, catmullRom(w0, w1, w2, w3, t));
-        rawBank[idx] = catmullRom(b0, b1, b2, b3, t);
+        rawPos.push(catmullRomVec(p0, p1, p2, p3, t));
+        rawWidth.push(Math.max(10, catmullRom(w0, w1, w2, w3, t)));
+        rawBank.push(catmullRom(b0, b1, b2, b3, t));
+        rawIsLoop.push(false);
+        rawLoopRadius.push(0);
+        rawLoopUp.push(null);
       }
     }
+
+    const rawCount = rawPos.length;
+    const rawArc: number[] = new Array(rawCount + 1);
+    rawArc[0] = 0;
 
     for (let i = 0; i < rawCount; i++) {
       const a = rawPos[i];
@@ -141,6 +208,9 @@ export class TrackSpline {
     const uniformPos: Vec3[] = new Array(this.sampleCount);
     const uniformWidth: number[] = new Array(this.sampleCount);
     const uniformBank: number[] = new Array(this.sampleCount);
+    const uniformIsLoop: boolean[] = new Array(this.sampleCount);
+    const uniformLoopRadius: number[] = new Array(this.sampleCount);
+    const uniformLoopUp: Array<Vec3 | null> = new Array(this.sampleCount);
 
     let cursor = 0;
     for (let i = 0; i < this.sampleCount; i++) {
@@ -161,10 +231,23 @@ export class TrackSpline {
       };
       uniformWidth[i] = rawWidth[cursor] + (rawWidth[nextIdx] - rawWidth[cursor]) * alpha;
       uniformBank[i] = rawBank[cursor] + (rawBank[nextIdx] - rawBank[cursor]) * alpha;
+      const isLoop = rawIsLoop[cursor] || rawIsLoop[nextIdx];
+      uniformIsLoop[i] = isLoop;
+      uniformLoopRadius[i] = isLoop ? Math.max(rawLoopRadius[cursor], rawLoopRadius[nextIdx]) : 0;
+      if (isLoop) {
+        const upA = rawLoopUp[cursor] ?? worldUp;
+        const upB = rawLoopUp[nextIdx] ?? worldUp;
+        uniformLoopUp[i] = normalize({
+          x: upA.x + (upB.x - upA.x) * alpha,
+          y: upA.y + (upB.y - upA.y) * alpha,
+          z: upA.z + (upB.z - upA.z) * alpha,
+        });
+      } else {
+        uniformLoopUp[i] = null;
+      }
     }
 
-    // Step 3: compute smooth frames (tangent, right, banked normal, curvature, slope)
-    const worldUp: Vec3 = { x: 0, y: 1, z: 0 };
+    // Step 3: compute smooth frames (tangent, right, banked/loop normal, curvature, slope)
     const samples: SplineSample[] = new Array(this.sampleCount);
 
     for (let i = 0; i < this.sampleCount; i++) {
@@ -172,14 +255,27 @@ export class TrackSpline {
       const curr = uniformPos[i];
       const next = uniformPos[(i + 1) % this.sampleCount];
       const tangent = normalize(sub(next, prev));
-      const flatRight = normalize(cross(tangent, worldUp));
-      const flatUp = normalize(cross(flatRight, tangent));
       const bank = uniformBank[i];
-      const cb = detCos(bank);
-      const sb = detSin(bank);
-      const right = normalize(add(scale(flatRight, cb), scale(flatUp, sb)));
-      const up = normalize(sub(scale(flatUp, cb), scale(flatRight, sb)));
       const width = uniformWidth[i];
+      const isLoop = uniformIsLoop[i];
+      const loopUpHint = uniformLoopUp[i];
+
+      let flatRight: Vec3;
+      let right: Vec3;
+      let up: Vec3;
+      if (isLoop && loopUpHint) {
+        // Parallel-transported 360° loop frame: zero gimbal flip at vertical tangents!
+        right = normalize(cross(tangent, loopUpHint));
+        up = normalize(cross(right, tangent));
+        flatRight = right;
+      } else {
+        flatRight = normalize(cross(tangent, worldUp));
+        const flatUp = normalize(cross(flatRight, tangent));
+        const cb = detCos(bank);
+        const sb = detSin(bank);
+        right = normalize(add(scale(flatRight, cb), scale(flatUp, sb)));
+        up = normalize(sub(scale(flatUp, cb), scale(flatRight, sb)));
+      }
 
       samples[i] = {
         s: i * this.sampleStep,
@@ -193,6 +289,7 @@ export class TrackSpline {
         bank,
         curvature: 0,
         slope: tangent.y,
+        ...(isLoop ? { isLoop: true, loopRadius: uniformLoopRadius[i] } : {}),
       };
     }
 
@@ -271,7 +368,15 @@ export class TrackSpline {
    */
   sampleScalarAtS(
     sRaw: number,
-    out: { halfWidth: number; bank: number; curvature: number; slope: number },
+    out: {
+      halfWidth: number;
+      bank: number;
+      curvature: number;
+      slope: number;
+      isLoop?: boolean;
+      loopRadius?: number;
+      upY?: number;
+    },
   ): void {
     const s = this.wrapS(sRaw);
     const fIdx = s / this.sampleStep;
@@ -284,6 +389,15 @@ export class TrackSpline {
     out.bank = s0.bank + (s1.bank - s0.bank) * a;
     out.curvature = s0.curvature + (s1.curvature - s0.curvature) * a;
     out.slope = s0.slope + (s1.slope - s0.slope) * a;
+    if (this.hasLoops) {
+      out.isLoop = Boolean(s0.isLoop || s1.isLoop);
+      out.loopRadius = s0.loopRadius ?? s1.loopRadius ?? 0;
+      out.upY = s0.up.y + (s1.up.y - s0.up.y) * a;
+    } else {
+      out.isLoop = false;
+      out.loopRadius = 0;
+      out.upY = 1;
+    }
   }
 
   sampleAtS(sRaw: number): SplineSample {
@@ -331,6 +445,9 @@ export class TrackSpline {
       bank: s0.bank + (s1.bank - s0.bank) * a,
       curvature: s0.curvature + (s1.curvature - s0.curvature) * a,
       slope: s0.slope + (s1.slope - s0.slope) * a,
+      ...(s0.isLoop || s1.isLoop
+        ? { isLoop: true, loopRadius: s0.loopRadius ?? s1.loopRadius ?? 26 }
+        : {}),
     };
   }
 
@@ -420,7 +537,9 @@ export class TrackSpline {
         issues.push(`Non-finite spline sample at index ${i}`);
       }
       maxCurvature = Math.max(maxCurvature, Math.abs(s.curvature));
-      maxSlope = Math.max(maxSlope, Math.abs(s.slope));
+      if (!s.isLoop) {
+        maxSlope = Math.max(maxSlope, Math.abs(s.slope));
+      }
     }
 
     if (maxCurvature > 0.056) {
@@ -439,7 +558,8 @@ export class TrackSpline {
         if (circularGap < skipSamples) continue;
         const b = this.samples[j];
         const horizDist = Math.hypot(a.pos.x - b.pos.x, a.pos.z - b.pos.z);
-        const minClear = a.halfWidth + b.halfWidth + 4.0;
+        // Inside a 360° helical loop, entry/exit lanes run parallel tightly by design; verify true 3D clearance!
+        const minClear = a.isLoop || b.isLoop ? a.halfWidth + b.halfWidth + 2.0 : a.halfWidth + b.halfWidth + 4.0;
         if (horizDist < minClear) {
           const vertDist = Math.abs(a.pos.y - b.pos.y);
           if (vertDist < minBridgeClearance) {

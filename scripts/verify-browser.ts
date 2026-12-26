@@ -304,7 +304,7 @@ async function run(): Promise<void> {
     const menuState = await page.evaluate(() => window.__BSC_DEBUG__?.());
     assert(menuState?.mode === 'menu', `Expected menu mode, got ${menuState?.mode}`);
     assert(
-      menuState?.trackCount === 48 && menuState?.carCount === 12 && menuState?.progressCarCount === 12,
+      menuState?.trackCount === 54 && menuState?.carCount === 12 && menuState?.progressCarCount === 12,
       `Unexpected catalog counts: tracks=${menuState?.trackCount}, cars=${menuState?.carCount}, progress=${menuState?.progressCarCount}`,
     );
     console.log('[PASS] Main Menu rendered + direct browser Jetstream connected (8 Cups / 48 Wild Circuits / 12 Flagship Machines)');

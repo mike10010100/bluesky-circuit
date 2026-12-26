@@ -57,8 +57,9 @@ export function getMinTheoreticalLapMs(
 
   const car = applyRaceCcToSpec(baseCar, safeCc);
   const spline = getCachedSpline(track);
-  // Solo peak speed (full drift-exit boost + slight downhill margin)
-  const peakSoloSpeed = car.topSpeed + 7.4 + 4.0;
+  // Solo peak speed (full drift-exit boost + stunt boost-pad burst when applicable)
+  const stuntSpeedExtra = spline.hasStuntFeatures ? 16.5 : 0;
+  const peakSoloSpeed = car.topSpeed + 7.4 + stuntSpeedExtra + 4.0;
   // Minimum possible path distance hugging inside curbs all lap
   const minPathMeters = Math.max(spline.totalLength * 0.84, spline.totalLength - 2 * Math.PI * (track.defaultWidth * 0.5 + track.wallOffset));
   const absoluteMinMs = Math.round((minPathMeters / peakSoloSpeed) * 1000 * 0.86);
@@ -203,7 +204,9 @@ export async function verifyAtprotoLapRecord(
     ) {
       return { ok: false, reason: 'INVALID_SAMPLE_VALUE' };
     }
-    if (smp.yOffset < -0.05 || smp.yOffset > 2.8) {
+    const maxAltitude = spline.hasStuntFeatures ? 28.0 : 2.8;
+    const minAltitude = spline.hasStuntFeatures ? -3.5 : -0.05;
+    if (smp.yOffset < minAltitude || smp.yOffset > maxAltitude) {
       return { ok: false, reason: 'INVALID_ALTITUDE' };
     }
 
@@ -260,8 +263,9 @@ export async function verifyAtprotoLapRecord(
   const stepVx = new Float64Array(n - 1);
   const stepVz = new Float64Array(n - 1);
   const lastStepDt = Math.max(0.012, lapSec - (n - 2) * dt);
-  const maxSingleStepSpeed = spec.topSpeed * 1.28 + 8.0; // generous for 0.1m quantization (+2m/s) + downhill boost
-  const maxSustainedSoloSpeed = (spec.topSpeed + 7.4) * 1.055 + 1.5; // solo topSpeed + drift boost (+7.4 m/s) + slope tolerance
+  const stuntSpeedMargin = spline.hasStuntFeatures ? 18.0 : 0;
+  const maxSingleStepSpeed = spec.topSpeed * 1.28 + 8.0 + stuntSpeedMargin; // generous for 0.1m quantization + downhill/pad boost
+  const maxSustainedSoloSpeed = (spec.topSpeed + 7.4 + stuntSpeedMargin) * 1.055 + 1.5; // solo topSpeed + drift/pad boost + slope tolerance
 
   let headingChecks = 0;
   let headingMatches = 0;
@@ -284,14 +288,20 @@ export async function verifyAtprotoLapRecord(
 
     // Heading coherence check when driving forward at highway speed
     if (segDt >= 0.04 && spd > 22) {
-      headingChecks++;
       const sWrapped = spline.wrapS(samples[i].s);
       const pose = spline.toWorldPose(sWrapped, samples[i].d, samples[i].yOffset, samples[i].psi);
-      const hSpd = Math.hypot(vx, vz);
-      if (hSpd > 1) {
-        const dot = (pose.forward.x * vx + pose.forward.z * vz) / hSpd;
-        // Allow up to ~65 deg drift/spin slip, just verify car isn't driving backwards or sideways constantly
-        if (dot > 0.35) headingMatches++;
+      if (pose.sample.isLoop) {
+        headingChecks++;
+        const dot3 = (pose.forward.x * vx + pose.forward.y * vy + pose.forward.z * vz) / Math.max(1, spd);
+        if (dot3 > 0.35) headingMatches++;
+      } else {
+        headingChecks++;
+        const hSpd = Math.hypot(vx, vz);
+        if (hSpd > 1) {
+          const dot = (pose.forward.x * vx + pose.forward.z * vz) / hSpd;
+          // Allow up to ~65 deg drift/spin slip, just verify car isn't driving backwards or sideways constantly
+          if (dot > 0.35) headingMatches++;
+        }
       }
     }
 
@@ -336,26 +346,35 @@ export async function verifyAtprotoLapRecord(
       const dvDt = (curV / 5 - prevV / 5) / 0.25;
       const ts = spline.sampleAtS(spline.wrapS(samples[i].s));
       const slopeAssist = Math.max(0, -ts.slope * 9.81);
-      const maxAccel = spec.accel * 1.32 + spec.driftBoostPower + slopeAssist + 9.0;
+      const maxAccel =
+        spec.accel * 1.32 +
+        spec.driftBoostPower +
+        (spline.hasStuntFeatures ? 40.0 : 0) +
+        slopeAssist +
+        9.0;
       if (dvDt > maxAccel) {
         return { ok: false, reason: 'IMPOSSIBLE_ACCEL' };
       }
     }
 
-    // 0.30s (6-sample) cornering lateral-G envelope (exempt samples touching outer barriers)
+    // 0.30s (6-sample) cornering lateral-G envelope (exempt barriers & vertical 360° loops where horizontal atan2 flips 180°)
     if (i + 6 < usableSegs && avgV > 28 && !wallTouchFlags[i] && !wallTouchFlags[i + 3] && !wallTouchFlags[i + 6]) {
-      const h0 = Math.atan2(stepVz[i], stepVx[i]);
-      const h1 = Math.atan2(stepVz[i + 6], stepVx[i + 6]);
-      const omega = Math.abs(wrapAngle(h1 - h0)) / 0.30;
-      const aLat = avgV * omega;
+      const ts0 = spline.sampleAtS(spline.wrapS(samples[i].s));
       const ts = spline.sampleAtS(spline.wrapS(samples[i + 3].s));
-      const bankFactor = 1 + Math.abs(Math.sin(ts.bank)) * 0.24;
-      const aeroFactor = 1 + spec.downforce * Math.pow(avgV / 80, 2) * 0.54;
-      const maxLat = 56.0 * spec.grip * (1.35 * bankFactor * aeroFactor) * 1.30 + 8.0;
-      if (aLat > maxLat) {
-        overLatCount++;
-        if (overLatCount > 4) {
-          return { ok: false, reason: 'IMPOSSIBLE_LATERAL_G' };
+      const ts1 = spline.sampleAtS(spline.wrapS(samples[i + 6].s));
+      if (!ts0.isLoop && !ts.isLoop && !ts1.isLoop) {
+        const h0 = Math.atan2(stepVz[i], stepVx[i]);
+        const h1 = Math.atan2(stepVz[i + 6], stepVx[i + 6]);
+        const omega = Math.abs(wrapAngle(h1 - h0)) / 0.30;
+        const aLat = avgV * omega;
+        const bankFactor = 1 + Math.abs(Math.sin(ts.bank)) * (Math.abs(ts.bank) > 0.7 ? 0.95 : 0.24);
+        const aeroFactor = 1 + spec.downforce * Math.pow(avgV / 80, 2) * 0.54;
+        const maxLat = 56.0 * spec.grip * (1.35 * bankFactor * aeroFactor) * 1.30 + 8.0;
+        if (aLat > maxLat) {
+          overLatCount++;
+          if (overLatCount > 4) {
+            return { ok: false, reason: 'IMPOSSIBLE_LATERAL_G' };
+          }
         }
       }
     }

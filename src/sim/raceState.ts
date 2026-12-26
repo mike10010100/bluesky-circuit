@@ -280,6 +280,21 @@ export class RaceSimulation {
         collisionImpulse: 0,
         spinFactor: 0,
 
+        padBoostTimer: 0,
+        airTime: 0,
+        inTunnel: 0,
+        onLoop: false,
+        inPuddle: false,
+        crosswindForce: 0,
+        smashedGateMask: 0,
+        smashImpulse: 0,
+        padImpulse: 0,
+        rampImpulse: 0,
+        puddleImpulse: 0,
+        recoveryTimer: 0,
+        stuntCallout: '',
+        stuntCalloutTimer: 0,
+
         lap: 0,
         checkpointMask: 0,
         totalProgress: -10.0 - row * 7.4 - col * 2.0,
@@ -565,6 +580,7 @@ export class RaceSimulation {
           this.spline,
           this.config.difficulty,
           FIXED_DT,
+          this.raceTimeSec,
         );
       }
       if (this.config.timeAttack && car.isPlayer) {

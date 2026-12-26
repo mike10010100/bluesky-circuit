@@ -31,6 +31,7 @@ export class ArcadeSoundEngine {
   private screechFilter: BiquadFilterNode | null = null;
   private windGain: GainNode | null = null;
   private scrapeGain: GainNode | null = null;
+  private tunnelWetGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
 
   private running = false;
@@ -43,6 +44,10 @@ export class ArcadeSoundEngine {
   private lastBoostActive = false;
   private lastCurbTick = 0;
   private lastCollisionTick = 0;
+  private lastPadTick = 0;
+  private lastRampTick = 0;
+  private lastSmashTick = 0;
+  private lastPuddleTick = 0;
 
   unlock(): void {
     if (!this.ctx) {
@@ -142,6 +147,26 @@ export class ArcadeSoundEngine {
     shaper.connect(this.exhaustSnarlFilter).connect(snarlGain).connect(this.engineGain);
     this.engineGain.connect(this.sfxGain);
 
+    // Live WebAudio Tunnel Acoustic Reverb Bus (twin metallic slapback comb delays + tunnel cavern resonance!)
+    const tunnelDelayA = this.ctx.createDelay(0.25);
+    tunnelDelayA.delayTime.value = 0.039;
+    const tunnelDelayB = this.ctx.createDelay(0.25);
+    tunnelDelayB.delayTime.value = 0.071;
+    const tunnelFeedback = this.ctx.createGain();
+    tunnelFeedback.gain.value = 0.42;
+    const tunnelFilter = this.ctx.createBiquadFilter();
+    tunnelFilter.type = 'bandpass';
+    tunnelFilter.frequency.value = 620;
+    tunnelFilter.Q.value = 1.15;
+    this.tunnelWetGain = this.ctx.createGain();
+    this.tunnelWetGain.gain.value = 0;
+    this.engineGain.connect(tunnelDelayA);
+    this.engineGain.connect(tunnelDelayB);
+    tunnelDelayA.connect(tunnelFilter);
+    tunnelDelayB.connect(tunnelFilter);
+    tunnelFilter.connect(tunnelFeedback).connect(tunnelDelayA);
+    tunnelFilter.connect(this.tunnelWetGain).connect(this.sfxGain);
+
     // Turbo spool whine
     this.turboOsc = this.ctx.createOscillator();
     this.turboOsc.type = 'sine';
@@ -228,6 +253,7 @@ export class ArcadeSoundEngine {
 
     if (isPaused) {
       this.engineGain?.gain.setTargetAtTime(0, now, 0.04);
+      this.tunnelWetGain?.gain.setTargetAtTime(0, now, 0.04);
       this.turboGain?.gain.setTargetAtTime(0, now, 0.04);
       this.intakeGain?.gain.setTargetAtTime(0, now, 0.04);
       this.screechGain?.gain.setTargetAtTime(0, now, 0.04);
@@ -297,6 +323,9 @@ export class ArcadeSoundEngine {
     const engineVol = (0.11 + rpmNorm * 0.08 + load * 0.075) * shiftDuck * revLimiterCut;
     this.engineGain?.gain.setTargetAtTime(engineVol, now, 0.018);
 
+    // Live tunnel acoustic reverb swells dramatically inside Underwater Glass, Neon & Rock tunnels!
+    this.tunnelWetGain?.gain.setTargetAtTime((car.inTunnel ?? 0) * 0.68, now, 0.05);
+
     // Throttle-coupled intake/exhaust air roar (gives physical breath & weight to the engine)
     this.intakeFilter?.frequency.setTargetAtTime(360 + rpmNorm * 1200, now, 0.03);
     this.intakeGain?.gain.setTargetAtTime((0.02 + rpmNorm * 0.065) * (0.3 + 0.7 * load), now, 0.03);
@@ -339,6 +368,24 @@ export class ArcadeSoundEngine {
     if (car.collisionImpulse > 0.32 && now - this.lastCollisionTick > 0.16) {
       this.lastCollisionTick = now;
       this.playCollisionThud(car.collisionImpulse);
+    }
+
+    // Stunt & Chaos Track SFX (Boost Pads, Kicker/Drawbridge Launch, Smash Gates, Hydroplane Splash!)
+    if (car.padImpulse > 0.72 && now - this.lastPadTick > 0.25) {
+      this.lastPadTick = now;
+      this.playBoostPadChime();
+    }
+    if (car.rampImpulse > 0.72 && now - this.lastRampTick > 0.35) {
+      this.lastRampTick = now;
+      this.playRampLaunchWhoosh();
+    }
+    if (car.smashImpulse > 0.72 && now - this.lastSmashTick > 0.18) {
+      this.lastSmashTick = now;
+      this.playSmashGateCrash();
+    }
+    if (car.puddleImpulse > 0.72 && now - this.lastPuddleTick > 0.25) {
+      this.lastPuddleTick = now;
+      this.playHydroplaneSplash();
     }
   }
 
@@ -487,6 +534,97 @@ export class ArcadeSoundEngine {
       src.start(now);
       src.stop(now + 0.11);
     }
+  }
+
+  private playBoostPadChime(): void {
+    if (!this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    // Soaring F-Zero hyper-chevron synth sweep!
+    const osc1 = this.ctx.createOscillator();
+    const osc2 = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc1.type = 'sawtooth';
+    osc2.type = 'triangle';
+    osc1.frequency.setValueAtTime(340, now);
+    osc1.frequency.exponentialRampToValueAtTime(1180, now + 0.28);
+    osc2.frequency.setValueAtTime(510, now);
+    osc2.frequency.exponentialRampToValueAtTime(1760, now + 0.28);
+    const filt = this.ctx.createBiquadFilter();
+    filt.type = 'lowpass';
+    filt.frequency.setValueAtTime(2800, now);
+    g.gain.setValueAtTime(0.18, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+    osc1.connect(filt);
+    osc2.connect(filt);
+    filt.connect(g).connect(this.sfxGain);
+    osc1.start(now);
+    osc2.start(now);
+    osc1.stop(now + 0.36);
+    osc2.stop(now + 0.36);
+  }
+
+  private playRampLaunchWhoosh(): void {
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filt = this.ctx.createBiquadFilter();
+    filt.type = 'bandpass';
+    filt.frequency.setValueAtTime(420, now);
+    filt.frequency.exponentialRampToValueAtTime(2200, now + 0.26);
+    filt.Q.value = 2.4;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.16, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+    src.connect(filt).connect(g).connect(this.sfxGain);
+    src.start(now);
+    src.stop(now + 0.34);
+  }
+
+  private playSmashGateCrash(): void {
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    // Punchy low impact + bright shatter scatter!
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(220, now);
+    osc.frequency.exponentialRampToValueAtTime(52, now + 0.14);
+    og.gain.setValueAtTime(0.17, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    osc.connect(og).connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.17);
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filt = this.ctx.createBiquadFilter();
+    filt.type = 'highpass';
+    filt.frequency.setValueAtTime(1600, now);
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.22, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    src.connect(filt).connect(ng).connect(this.sfxGain);
+    src.start(now);
+    src.stop(now + 0.25);
+  }
+
+  private playHydroplaneSplash(): void {
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filt = this.ctx.createBiquadFilter();
+    filt.type = 'bandpass';
+    filt.frequency.setValueAtTime(750, now);
+    filt.frequency.exponentialRampToValueAtTime(1850, now + 0.16);
+    filt.Q.value = 1.2;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.20, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    src.connect(filt).connect(g).connect(this.sfxGain);
+    src.start(now);
+    src.stop(now + 0.24);
   }
 
   private playDrumSnare(now: number): void {

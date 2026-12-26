@@ -524,6 +524,13 @@ body,
   color: #101624;
 }
 
+.chip-stunt {
+  background: linear-gradient(90deg, #00f5ff, #ff2a85, #ffea00);
+  color: #070d1f;
+  font-weight: 900;
+  box-shadow: 0 0 18px rgba(0, 245, 255, 0.55);
+}
+
 .chip-drift {
   background: rgba(0, 217, 255, 0.9);
   color: #061328;
@@ -1804,6 +1811,43 @@ dialog.ghost-dialog {
 .cup-outback { border-top: 2px solid #fb923c; }
 .cup-frost { border-top: 2px solid #22d3ee; }
 .cup-fantasy { border-top: 2px solid #c084fc; }
+.cup-stunt {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 12px;
+  border-top: 2px solid #ff2a85;
+  background: linear-gradient(90deg, rgba(255, 42, 133, 0.28), rgba(0, 245, 255, 0.16), rgba(255, 190, 11, 0.2));
+  border-color: rgba(255, 42, 133, 0.72);
+}
+.cup-stunt.selected {
+  box-shadow: 0 0 16px rgba(255, 42, 133, 0.55), inset 0 0 10px rgba(0, 245, 255, 0.28);
+}
+
+.stunt-pill {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 0.66rem;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  background: linear-gradient(90deg, #ff2a85, #ff9f1c);
+  color: #fff;
+  box-shadow: 0 2px 10px rgba(255, 42, 133, 0.55);
+  z-index: 2;
+}
+
+.track-card.is-stunt-track {
+  border-color: rgba(255, 42, 133, 0.42);
+}
+.track-card.is-stunt-track.selected {
+  border-color: #00f5ff;
+  box-shadow: 0 0 18px rgba(0, 245, 255, 0.35);
+}
 
 /* ==================== MILESTONE 4: ATPROTO / BLUESKY & SKYBASE GLOBAL UI ==================== */
 .btn-bsky {

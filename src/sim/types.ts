@@ -72,6 +72,105 @@ export interface TrackControlPoint {
   z: number;
   width?: number; // total road width in meters (default 18)
   bank?: number;  // banking angle in degrees (+ tilts right side up, aiding left turns)
+  /** When set (> 0), splices an exact C2-smooth 360° vertical helical loop from this point to the next control point */
+  loopRadius?: number;
+}
+
+export interface BoostPadFeature {
+  startFrac: number;    // 0..1 normalized arc-length start
+  endFrac: number;      // 0..1 normalized arc-length end
+  dCenter: number;      // lateral center offset in meters (+ = right, - = left)
+  halfWidth: number;    // half-width of pad in meters
+  boostSpeed?: number;  // extra top speed m/s while active (default 15.5)
+  duration?: number;    // seconds of super-boost granted on hit (default 1.35)
+}
+
+export interface KickerRampFeature {
+  startFrac: number;    // 0..1 normalized arc-length start
+  endFrac: number;      // 0..1 normalized arc-length end
+  dCenter: number;      // lateral center offset (0 for full-width, +/- for half-width shortcut kicker)
+  halfWidth: number;    // half-width of ramp in meters
+  height: number;       // ramp crest height above road in meters (e.g. 2.2..4.5)
+  launchVy: number;     // upward launch velocity (m/s) at canonical reference speed (75 m/s)
+  isShortcut?: boolean; // visual styling hint (orange-gold shortcut kicker)
+}
+
+export interface ChasmGapFeature {
+  startFrac: number;       // 0..1 where road deck opens into abyss
+  endFrac: number;         // 0..1 where landing deck resumes
+  bypassSide?: 'left' | 'right'; // optional narrow slow side catwalk for safe fallback
+  bypassWidth?: number;    // width of side bypass catwalk (m, default 5.2)
+  dropDepth?: number;      // depth car falls before recovery drone catches it (m, default 2.6)
+}
+
+export interface SplitDividerFeature {
+  startFrac: number;
+  endFrac: number;
+  dCenter: number;
+  halfWidth: number;       // physical half-width of divider island (m)
+  style: 'concrete' | 'neon-island' | 'canyon-rock' | 'ice-ridge';
+}
+
+export interface TunnelFeature {
+  startFrac: number;
+  endFrac: number;
+  style: 'neon-cyber' | 'underwater-glass' | 'alpine-bore' | 'crystal-cavern';
+  height?: number;         // arch ceiling height above road (m, default 11.5)
+}
+
+export interface DrawbridgeFeature {
+  startFrac: number;       // 0..1 hinge line where deck lifts
+  endFrac: number;         // 0..1 far lip where deck lands
+  cycleSec: number;        // full cycle period in seconds (e.g. 12s)
+  phaseSec: number;        // deterministic phase offset at t=0
+  maxAngleDeg: number;     // peak angle in degrees (e.g. 34°)
+  bypassSide?: 'left' | 'right';
+  bypassWidth?: number;    // narrow side lane that stays flat (m, default 5.5)
+}
+
+export interface SmashGateFeature {
+  sFrac: number;           // 0..1 arc-length position
+  dCenter: number;         // lateral center offset
+  halfWidth: number;       // gate half-width (m)
+  style: 'foam-chevron' | 'neon-glass' | 'rally-crates';
+  boostBonus?: number;     // optional tiny thrill burst or 0 (default 0)
+}
+
+export type TrackHazardFeature =
+  | {
+      kind: 'puddle';
+      startFrac: number;
+      endFrac: number;
+      dCenter: number;
+      halfWidth: number;
+    }
+  | {
+      kind: 'crosswind';
+      startFrac: number;
+      endFrac: number;
+      strength: number;    // peak lateral acceleration m/s^2 (e.g. 8..13)
+      cycleSec: number;    // gust oscillation period
+      phaseSec: number;
+    }
+  | {
+      kind: 'sweeper';
+      sFrac: number;
+      sweepHalfSpan: number; // max +/- d sweep travel (m)
+      barHalfWidth: number;  // hazard obstacle half-width (m)
+      cycleSec: number;
+      phaseSec: number;
+      style: 'laser' | 'crane' | 'drone';
+    };
+
+export interface TrackStuntFeatures {
+  boostPads?: BoostPadFeature[];
+  ramps?: KickerRampFeature[];
+  gaps?: ChasmGapFeature[];
+  splitDividers?: SplitDividerFeature[];
+  tunnels?: TunnelFeature[];
+  drawbridges?: DrawbridgeFeature[];
+  smashGates?: SmashGateFeature[];
+  hazards?: TrackHazardFeature[];
 }
 
 export interface TrackThemePalette {
@@ -108,6 +207,7 @@ export interface TrackCupDefinition {
   theme: TrackThemeId;
   region: string;
   description: string;
+  isStunt?: boolean;
 }
 
 export interface TrackDefinition {
@@ -120,6 +220,8 @@ export interface TrackDefinition {
   theme: TrackThemeId;
   surface: TrackSurfaceKind;
   surfaceZones?: TrackSurfaceZone[];
+  isStunt?: boolean;
+  stuntFeatures?: TrackStuntFeatures;
   laps: number;
   defaultWidth: number;
   vergeWidth: number;
@@ -257,6 +359,22 @@ export interface CarState {
   wallScraping: number;  // 0..1 intensity for sparks & audio
   collisionImpulse: number; // transient hit impulse for audio/shake
   spinFactor: number;       // 0..1 real physical traction loss during high-angle spinouts (>38 deg slip)
+
+  // Stunt & Chaos track runtime state (zero-overhead / inactive on classic tracks)
+  padBoostTimer: number;     // seconds of super boost-pad burst remaining
+  airTime: number;           // continuous airborne seconds (for clean landing mini-boost & MEGA AIR)
+  inTunnel: number;          // 0..1 smoothed tunnel enclosure factor (WebAudio reverb + bright headlights)
+  onLoop: boolean;           // true while riding inside a 360° vertical loop
+  inPuddle: boolean;         // true while hydroplaning through a water puddle trap
+  crosswindForce: number;    // signed lateral wind gust acceleration (m/s^2)
+  smashedGateMask: number;   // bitmask of smashable shortcut gates destroyed on current lap
+  smashImpulse: number;      // 0..1 transient shatter impulse for audio/haptics/debris burst
+  padImpulse: number;        // 0..1 transient boost-pad trigger pulse
+  rampImpulse: number;       // 0..1 transient ramp/drawbridge launch pulse
+  puddleImpulse: number;     // 0..1 transient hydroplane splash pulse
+  recoveryTimer: number;     // >0 while recovery drone resets car after falling into chasm gap
+  stuntCallout: string;      // active arcade HUD stunt banner text
+  stuntCalloutTimer: number; // remaining seconds to display stuntCallout
 
   // Race timing & progress
   lap: number;                // 1-indexed current lap (0 before start line)

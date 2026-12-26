@@ -1,5 +1,6 @@
 import { TRACK_THEMES } from '../content/tracks/themes';
 import { TrackSpline } from '../sim/spline';
+import { isFracInRange } from '../sim/stuntFeatures';
 import { getActiveSurfaceAtS } from '../sim/surface';
 import type { ActiveSurfaceKind, TrackDefinition, TrackThemePalette } from '../sim/types';
 
@@ -518,6 +519,67 @@ export function renderTrackThumbnail(track: TrackDefinition): string {
       ctx.strokeStyle = a.surface === 'asphalt' ? `${colors.stripe}cc` : `${colors.stripe}88`;
       ctx.lineWidth = 1.7;
       ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Pass 3b: Hyper Stunt Cup visual markers (360° loops, cyan boost pads, orange ramps/gaps, tunnels & splits!)
+  if (spline.hasStuntFeatures) {
+    const sf = track.stuntFeatures;
+    ctx.save();
+    for (let i = 0; i < N; i++) {
+      const frac = i / N;
+      const a = projected[i];
+      const b = projected[(i + 1) % N];
+      const smp = spline.sampleAtS(frac * spline.totalLength);
+      if (smp.isLoop) {
+        ctx.strokeStyle = '#ff2a85';
+        ctx.lineWidth = 4.2;
+        ctx.beginPath();
+        ctx.moveTo(a.sx, a.sy);
+        ctx.lineTo(b.sx, b.sy);
+        ctx.stroke();
+      }
+      if (sf?.tunnels?.some((t) => isFracInRange(frac, t.startFrac, t.endFrac))) {
+        ctx.strokeStyle = 'rgba(0, 245, 255, 0.55)';
+        ctx.lineWidth = 14;
+        ctx.beginPath();
+        ctx.moveTo(a.sx, a.sy);
+        ctx.lineTo(b.sx, b.sy);
+        ctx.stroke();
+      }
+      if (sf?.boostPads?.some((p) => isFracInRange(frac, p.startFrac, p.endFrac))) {
+        ctx.strokeStyle = '#00f5ff';
+        ctx.lineWidth = 5.5;
+        ctx.beginPath();
+        ctx.moveTo(a.sx, a.sy);
+        ctx.lineTo(b.sx, b.sy);
+        ctx.stroke();
+      }
+      if (sf?.ramps?.some((r) => isFracInRange(frac, r.startFrac, r.endFrac))) {
+        ctx.strokeStyle = '#ff9f1c';
+        ctx.lineWidth = 6.0;
+        ctx.beginPath();
+        ctx.moveTo(a.sx, a.sy);
+        ctx.lineTo(b.sx, b.sy);
+        ctx.stroke();
+      }
+      if (sf?.drawbridges?.some((db) => isFracInRange(frac, db.startFrac, db.endFrac))) {
+        ctx.strokeStyle = '#ffea00';
+        ctx.lineWidth = 6.5;
+        ctx.beginPath();
+        ctx.moveTo(a.sx, a.sy);
+        ctx.lineTo(b.sx, b.sy);
+        ctx.stroke();
+      }
+      if (sf?.splitDividers?.some((d) => isFracInRange(frac, d.startFrac, d.endFrac))) {
+        ctx.strokeStyle = '#f97316';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(a.sx, a.sy);
+        ctx.lineTo(b.sx, b.sy);
+        ctx.stroke();
+      }
     }
     ctx.restore();
   }

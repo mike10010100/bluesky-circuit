@@ -107,6 +107,7 @@ const CUP_SHORT_NAMES: Record<string, string> = {
   'outback-cup': 'OUTBACK',
   'frost-cup': 'FROST',
   'fantasy-cup': 'FANTASY',
+  'stunt-cup': '⚡ HYPER STUNT CUP · 360° LOOPS · JUMPS · DRAWBRIDGES · SPLITS',
 };
 
 function renderSurfaceSynergy(track: TrackDefinition, car: CarSpec): string {
@@ -645,7 +646,7 @@ export function renderTrackPickerDialog(
     .map((cup) => {
       const cTracks = tracks.filter((t) => t.cupId === cup.id);
       const unlockedInCup = cTracks.filter((t) => saveData.unlockedTrackIds.includes(t.id)).length;
-      const cupUnlocked = !isChamp || unlockedInCup > 0;
+      const cupUnlocked = !isChamp || unlockedInCup > 0 || Boolean(cup.isStunt);
       const cupRes = saveData.cupResults[cup.id];
       const selected = surfaceFilter === 'ALL' && cup.id === activeCup.id ? 'selected' : '';
       const shortName = CUP_SHORT_NAMES[cup.id] ?? cup.name;
@@ -653,9 +654,9 @@ export function renderTrackPickerDialog(
         cupRes && cupRes.medal !== 'none'
           ? `<span class="cup-medal-dot medal-${cupRes.medal}" title="${cupRes.medal.toUpperCase()} CUP"></span>`
           : '';
-      const countText = isChamp ? `${unlockedInCup}/${cTracks.length}` : `${cTracks.length} TRK`;
+      const countText = isChamp && !cup.isStunt ? `${unlockedInCup}/${cTracks.length}` : `${cTracks.length} TRK`;
       return `
-        <button type="button" class="cup-pill cup-${cup.theme} ${selected} ${!cupUnlocked ? 'is-locked' : ''}" data-cup-id="${cup.id}" ${!cupUnlocked ? 'disabled' : ''}>
+        <button type="button" class="cup-pill cup-${cup.isStunt ? 'stunt' : cup.theme} ${selected} ${!cupUnlocked ? 'is-locked' : ''}" data-cup-id="${cup.id}" ${!cupUnlocked ? 'disabled' : ''}>
           <span class="cup-pill-name">${shortName}${medalDot}</span>
           <span class="cup-pill-meta">${cupUnlocked ? countText : 'LOCKED'}</span>
         </button>
@@ -680,9 +681,10 @@ export function renderTrackPickerDialog(
     .map((t) => {
       const pb = bestRecords[t.id];
       const medal = saveData.trackMedals[t.id] ?? 'none';
-      const unlocked = !isChamp || saveData.unlockedTrackIds.includes(t.id);
+      const unlocked = !isChamp || saveData.unlockedTrackIds.includes(t.id) || Boolean(t.isStunt);
       const selected = t.id === selectedTrackId ? 'selected' : '';
       const surf = SURFACE_META[t.surface];
+      const stuntPill = t.isStunt ? '<span class="stunt-pill">⚡ STUNT</span>' : '';
       const medalTag =
         medal !== 'none'
           ? `<span class="medal-badge medal-${medal}">${medal.toUpperCase()}</span>`
@@ -692,10 +694,11 @@ export function renderTrackPickerDialog(
       const stats = getTrackPreviewStats(t);
       const statsLabel = `${(stats.lengthMeters / 1000).toFixed(2)} KM${stats.elevationGainMeters >= 4 ? ` · ▲${stats.elevationGainMeters}M` : ''}`;
       return `
-        <button type="button" class="pick-card track-card ${selected} ${!unlocked ? 'is-locked' : ''}" data-track-id="${t.id}" ${!unlocked ? 'disabled' : ''}>
+        <button type="button" class="pick-card track-card ${t.isStunt ? 'is-stunt-track' : ''} ${selected} ${!unlocked ? 'is-locked' : ''}" data-track-id="${t.id}" ${!unlocked ? 'disabled' : ''}>
           <div class="track-thumb-frame">
             <img class="track-thumb${cachedThumb ? ' is-ready' : ''}" data-track-thumb="${t.id}" width="280" height="158" alt="" decoding="async"${cachedThumb ? ` src="${cachedThumb}"` : ''} />
             <span class="surface-pill track-thumb-surface surface-${t.surface}">${surf.label}</span>
+            ${stuntPill}
             <span class="track-thumb-meta">${medalTag} ${lockTag || `${t.laps} LAPS`}</span>
             <span class="track-thumb-stats">${statsLabel}</span>
           </div>

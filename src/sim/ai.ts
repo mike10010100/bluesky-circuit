@@ -1,4 +1,12 @@
 import { TrackSpline } from './spline';
+import {
+  deltaFrac,
+  evalDrawbridgeOpenFactor,
+  evalSplitDividerHalfWidth,
+  evalSweeperCenterD,
+  fracRangeProgress,
+  isFracInRange,
+} from './stuntFeatures';
 import { computeOffroadAffinity, getActiveSurfaceAtS } from './surface';
 import type { AiPersonality, CarState, Difficulty, DriverInput } from './types';
 
@@ -114,6 +122,7 @@ export function computeAiInput(
   spline: TrackSpline,
   difficulty: Difficulty,
   dt: number,
+  raceTimeSec = 0,
 ): DriverInput {
   const diffCfg = DIFFICULTY_PACE[difficulty];
   const prof = PERSONALITY_PROFILES[car.aiPersonality];
@@ -285,6 +294,126 @@ export function computeAiInput(
     safeTargetLane = clamp(car.aiTargetLane, leftCorridor, rightCorridor);
   }
 
+  // ---- STUNT TRACK AI NAVIGATION (split divider islands, boost pads, drawbridges, chasm ramps, sweepers) ----
+  let stuntForceFullThrottle = false;
+  if (spline.hasStuntFeatures) {
+    const L = spline.totalLength;
+    const sFrac = car.s / L;
+    const stuntF = spline.def.stuntFeatures;
+
+    // Floor it entering & riding 360° vertical loops!
+    const aheadLoopSmp = spline.sampleAtS(car.s + 38);
+    if (sample.isLoop || aheadLoopSmp.isLoop) {
+      stuntForceFullThrottle = true;
+      safeTargetLane = clamp(safeTargetLane, -sample.halfWidth * 0.55, sample.halfWidth * 0.55);
+    }
+
+    if (stuntF) {
+      // 1. Split Divider Islands: pick a clean left/right branch early & clamp corridor cleanly outside the island!
+      if (stuntF.splitDividers) {
+        const sLookFrac = spline.wrapS(car.s + clamp(car.speed * 0.72, 24, 62)) / L;
+        for (let i = 0; i < stuntF.splitDividers.length; i++) {
+          const div = stuntF.splitDividers[i];
+          const uNow = fracRangeProgress(sFrac, div.startFrac, div.endFrac);
+          const uLook = fracRangeProgress(sLookFrac, div.startFrac, div.endFrac);
+          if (uNow >= 0 || uLook >= 0) {
+            const effHw = evalSplitDividerHalfWidth(div, Math.max(0.25, uNow >= 0 ? uNow : uLook)) + 2.35;
+            // Deterministic split choice per car index/personality so pack fans out thrillingly across BOTH branches!
+            const preferRight =
+              uNow >= 0
+                ? car.d >= div.dCenter
+                : (car.index + i) % 2 === 0 || car.aiPersonality === 'wildcard' || car.aiPersonality === 'drifter';
+            if (preferRight) {
+              const minD = div.dCenter + effHw;
+              const maxD = Math.max(minD + 0.5, maxSafeOffset);
+              safeTargetLane = clamp(safeTargetLane, minD, maxD);
+            } else {
+              const maxD = div.dCenter - effHw;
+              const minD = Math.min(maxD - 0.5, -maxSafeOffset);
+              safeTargetLane = clamp(safeTargetLane, minD, maxD);
+            }
+          }
+        }
+      }
+
+      // 2. Boost Pads & Kicker Ramps ahead: hunt boost pads and hold full throttle over jump ramps & chasm gaps!
+      if (stuntF.boostPads) {
+        for (let i = 0; i < stuntF.boostPads.length; i++) {
+          const pad = stuntF.boostPads[i];
+          const distAhead = deltaFrac(sFrac, pad.startFrac) * L;
+          if ((distAhead > 0 && distAhead < 44) || isFracInRange(sFrac, pad.startFrac, pad.endFrac)) {
+            if (Math.abs(safeTargetLane - pad.dCenter) < pad.halfWidth + 4.0) {
+              safeTargetLane = clamp(pad.dCenter, leftCorridor, rightCorridor);
+            }
+            stuntForceFullThrottle = true;
+          }
+        }
+      }
+      if (stuntF.ramps) {
+        for (let i = 0; i < stuntF.ramps.length; i++) {
+          const r = stuntF.ramps[i];
+          const distAhead = deltaFrac(sFrac, r.startFrac) * L;
+          if ((distAhead > -6 && distAhead < 50) || isFracInRange(sFrac, r.startFrac, r.endFrac)) {
+            // Aim straight onto full-width jump ramps so AI clears chasm gaps cleanly!
+            if (r.halfWidth >= sample.halfWidth * 0.55) {
+              safeTargetLane = clamp(r.dCenter, -sample.halfWidth * 0.55, sample.halfWidth * 0.55);
+              stuntForceFullThrottle = true;
+            }
+          }
+        }
+      }
+      if (stuntF.gaps) {
+        for (let i = 0; i < stuntF.gaps.length; i++) {
+          const gap = stuntF.gaps[i];
+          const distAhead = deltaFrac(sFrac, gap.startFrac) * L;
+          if ((distAhead > -12 && distAhead < 65) || isFracInRange(sFrac, gap.startFrac, gap.endFrac)) {
+            stuntForceFullThrottle = true;
+          }
+        }
+      }
+
+      // 3. Timed Drawbridges: launch on flat/rising leaf, or duck onto side bypass when bridge is near peak!
+      if (stuntF.drawbridges) {
+        for (let i = 0; i < stuntF.drawbridges.length; i++) {
+          const db = stuntF.drawbridges[i];
+          const distAhead = deltaFrac(sFrac, db.startFrac) * L;
+          if ((distAhead > 0 && distAhead < 68) || isFracInRange(sFrac, db.startFrac, db.endFrac)) {
+            const etaSec = Math.max(0, distAhead) / Math.max(25, car.vLong);
+            const predOpen = evalDrawbridgeOpenFactor(db, raceTimeSec + etaSec);
+            if (predOpen > 0.72 && db.bypassSide) {
+              const bw = db.bypassWidth ?? 5.5;
+              safeTargetLane = db.bypassSide === 'left' ? -sample.halfWidth + bw * 0.48 : sample.halfWidth - bw * 0.48;
+            } else {
+              stuntForceFullThrottle = true;
+            }
+          }
+        }
+      }
+
+      // 4. Moving Sweeper Hazards: dodge around predicted sweeper bar position!
+      if (stuntF.hazards) {
+        for (let i = 0; i < stuntF.hazards.length; i++) {
+          const hz = stuntF.hazards[i];
+          if (hz.kind !== 'sweeper') continue;
+          const distAhead = deltaFrac(sFrac, hz.sFrac) * L;
+          if (distAhead > 2 && distAhead < 52) {
+            const etaSec = distAhead / Math.max(25, car.vLong);
+            const predSwD = evalSweeperCenterD(hz, raceTimeSec + etaSec);
+            const clearNeeded = hz.barHalfWidth + 2.6;
+            if (Math.abs(safeTargetLane - predSwD) < clearNeeded) {
+              const goRight = predSwD <= 0;
+              safeTargetLane = clamp(
+                goRight ? predSwD + clearNeeded : predSwD - clearNeeded,
+                -maxSafeOffset,
+                maxSafeOffset,
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+
   // Smoothly slew the tracked lane position so lane changes sweep gracefully without jerking.
   // Never let aiSmoothLane run >2.5m ahead of actual car.d (prevents stale lag when yielding to a rival!).
   const yieldUrgent = car.d < leftCorridor - 0.15 || car.d > rightCorridor + 0.15;
@@ -397,11 +526,13 @@ export function computeAiInput(
 
   let throttle = 1.0;
   let brake = 0.0;
-  if (car.vLong > desiredSpeed + 4.5) {
-    throttle = 0.0;
-    brake = clamp((car.vLong - desiredSpeed) / 15.0, 0.22, 0.95);
-  } else if (car.vLong > desiredSpeed + 0.8) {
-    throttle = 0.42;
+  if (!stuntForceFullThrottle) {
+    if (car.vLong > desiredSpeed + 4.5) {
+      throttle = 0.0;
+      brake = clamp((car.vLong - desiredSpeed) / 15.0, 0.22, 0.95);
+    } else if (car.vLong > desiredSpeed + 0.8) {
+      throttle = 0.42;
+    }
   }
 
   // Personality-driven drifting on sharp corners (drifters & wildcards throw stylish slides!)

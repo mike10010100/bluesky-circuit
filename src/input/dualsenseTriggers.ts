@@ -454,12 +454,29 @@ export function computeDualSenseTelemetryLeds(
     const flash = Math.floor(nowMs / 150) % 2 === 0;
     return { rgb: flash ? [255, 35, 0] : [255, 175, 0], playerMask: flash ? 0x1f : 0x00 };
   }
+  if (car.padBoostTimer > 0) {
+    const pulse = Math.sin(nowMs * 0.045) * 0.5 + 0.5;
+    return {
+      rgb: [Math.round(255 * pulse), Math.round(230 + 25 * (1 - pulse)), Math.round(255 * (1 - pulse))],
+      playerMask: 0x1f,
+    };
+  }
+  if (car.onLoop) {
+    const pulse = Math.sin(nowMs * 0.025) * 0.5 + 0.5;
+    return {
+      rgb: [255, Math.round(24 + 80 * pulse), 225],
+      playerMask: 0x1f,
+    };
+  }
   if (car.boostTimer > 0) {
     const pulse = Math.sin(nowMs * 0.03) * 0.5 + 0.5;
     return {
       rgb: [Math.round(255 * (1 - pulse)), Math.round(45 + 210 * pulse), 255],
       playerMask: 0x1f,
     };
+  }
+  if (car.inPuddle) {
+    return { rgb: [30, 225, 255], playerMask };
   }
   if (rpmRatio > 0.92) {
     return { rgb: [255, 24, 34], playerMask };
@@ -520,7 +537,7 @@ export function computeDualSenseTriggerEffects(
   const isGravel = activeSurface === 'gravel';
 
   // Compute real-time tire grip factor (0.20..1.0): drops unmistakably when traction breaks!
-  const surfaceGrip = car.offTrack ? 0.54 : isIce ? 0.50 : isGravel ? 0.72 : 1.0;
+  const surfaceGrip = (car.offTrack ? 0.54 : isIce ? 0.50 : isGravel ? 0.72 : 1.0) * (car.inPuddle ? 0.58 : 1.0);
   const slipLoss = clamp01((car.tireSlip - 0.22) / 0.72);
   const driftLoss = car.isDrifting ? clamp01(Math.abs(car.slipAngle) / 0.48) * 0.58 : 0;
   const spinLoss = clamp01(car.spinFactor) * 0.76;
@@ -532,7 +549,7 @@ export function computeDualSenseTriggerEffects(
   const rpmNorm = clamp01((car.rpm - 1800) / Math.max(1000, car.spec.maxRpm - 1800));
   const massBias = clamp01((car.spec.massKg - 700) / 800) * 0.75;
   const aeroBias = clamp01(car.spec.downforce * speedNorm * speedNorm) * 0.45;
-  const boostFirm = car.boostTimer > 0 ? 1.25 : 0;
+  const boostFirm = car.padBoostTimer > 0 ? 1.85 : car.boostTimer > 0 ? 1.25 : 0;
   const shiftCatch = ctx.shiftKickActive && car.speed > 14 ? 1.4 : 0;
   // Subtle full-throttle grip shelf at zones 8..9 when tires are firmly planted (melts away on slip!)
   const gripKickdownShelf = dynamicGrip > 0.78 ? (dynamicGrip - 0.78) * 3.2 : 0;
@@ -577,7 +594,7 @@ export function computeDualSenseTriggerEffects(
     l2,
     r2EndForce: r2Peak,
     l2EndForce: l2Peak,
-    highPriority: Boolean(ctx.shiftKickActive || car.boostTimer > 0),
+    highPriority: Boolean(ctx.shiftKickActive || car.boostTimer > 0 || car.padBoostTimer > 0),
   };
 }
 

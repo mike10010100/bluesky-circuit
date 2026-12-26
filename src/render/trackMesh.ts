@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { TRACK_THEMES } from '../content/tracks';
 import { TrackSpline } from '../sim/spline';
+import { evalTunnelFactorAtFrac, getChasmGapAtFrac, getDrawbridgeAtFrac } from '../sim/stuntFeatures';
 import type { TrackThemeId, TrackThemePalette } from '../sim/types';
 import {
   createArcadeFacetMaterial,
@@ -9,6 +10,7 @@ import {
   createSkyDomeMaterial,
   createWaterShaderMaterial,
 } from './shaders';
+import { buildStuntTrackVisuals, type StuntSceneController } from './stuntMesh';
 
 export interface BuiltTrackScene {
   group: THREE.Group;
@@ -16,6 +18,7 @@ export interface BuiltTrackScene {
   skyMaterial: THREE.ShaderMaterial;
   startLightMats: THREE.ShaderMaterial[];
   animatedProps: Array<{ obj: THREE.Object3D; update: (t: number) => void }>;
+  stuntController?: StuntSceneController;
   dispose: () => void;
 }
 
@@ -310,12 +313,18 @@ export function buildTrackScene(spline: TrackSpline): BuiltTrackScene {
   // 9. Theme-Specific Instanced Architectural & Natural Scenery (All 8 Themes)
   buildThemedScenery(group, spline, theme, terrain, occupiedArchS, disposables, animatedProps);
 
+  // 10. Hyper Stunt Cup 3D Set-Pieces (loops, boost pads, ramps, split islands, tunnels, drawbridges, gates, hazards)
+  const stuntController = spline.hasStuntFeatures
+    ? buildStuntTrackVisuals(group, spline, theme, disposables)
+    : undefined;
+
   return {
     group,
     skyMesh,
     skyMaterial,
     startLightMats,
     animatedProps,
+    stuntController,
     dispose: () => {
       for (const d of disposables) d.dispose();
     },
@@ -353,7 +362,43 @@ function buildRoadRibbonGeometry(spline: TrackSpline): THREE.BufferGeometry {
     }
   }
 
+  const stuntF = spline.hasStuntFeatures ? spline.def.stuntFeatures : undefined;
+
   for (let i = 0; i < N; i++) {
+    const midFrac = ((i + 0.5) / N) % 1;
+    const gap = stuntF ? getChasmGapAtFrac(stuntF, midFrac) : null;
+    const db = stuntF ? getDrawbridgeAtFrac(stuntF, midFrac) : null;
+    if (gap || db) {
+      // Cut open main chasm/drawbridge deck, optionally preserving a narrow side bypass catwalk!
+      const bypassSide = gap?.bypassSide ?? db?.bypassSide;
+      if (bypassSide) {
+        const bw = gap ? (gap.bypassWidth ?? 5.2) : (db?.bypassWidth ?? 5.5);
+        const s0 = spline.samples[i];
+        const s1 = spline.samples[(i + 1) % N];
+        const dL0 = bypassSide === 'left' ? -s0.halfWidth : s0.halfWidth - bw;
+        const dR0 = bypassSide === 'left' ? -s0.halfWidth + bw : s0.halfWidth;
+        const dL1 = bypassSide === 'left' ? -s1.halfWidth : s1.halfWidth - bw;
+        const dR1 = bypassSide === 'left' ? -s1.halfWidth + bw : s1.halfWidth;
+        const baseV = positions.length / 3;
+        const addV = (smp: typeof s0, d: number, u: number, sVal: number) => {
+          positions.push(
+            smp.pos.x + smp.right.x * d + smp.up.x * 0.03,
+            smp.pos.y + smp.right.y * d + smp.up.y * 0.03,
+            smp.pos.z + smp.right.z * d + smp.up.z * 0.03,
+          );
+          normals.push(smp.up.x, smp.up.y, smp.up.z);
+          uvs.push(u, sVal);
+          curvatures.push(smp.curvature);
+        };
+        addV(s0, dL0, -1.0, s0.s);
+        addV(s0, dR0, 1.0, s0.s);
+        addV(s1, dL1, -1.0, i + 1 === N ? spline.totalLength : s1.s);
+        addV(s1, dR1, 1.0, i + 1 === N ? spline.totalLength : s1.s);
+        indices.push(baseV, baseV + 1, baseV + 2, baseV + 1, baseV + 3, baseV + 2);
+      }
+      continue;
+    }
+
     const row0 = i * cols;
     const row1 = (i + 1) * cols;
     for (let c = 0; c < cols - 1; c++) {
@@ -445,39 +490,52 @@ function buildTrackSurroundings(
   const railHiY1 = wallH;
   const railOut = 0.14; // proud sculpted steel guardrail beam
 
+  const stuntF = spline.hasStuntFeatures ? spline.def.stuntFeatures : undefined;
+
   for (let i = 0; i < N; i++) {
     const s0 = spline.samples[i];
     const s1 = spline.samples[(i + 1) % N];
+    const midFrac = ((i + 0.5) / N) % 1;
+    const isLoopSeg = Boolean(s0.isLoop || s1.isLoop);
+    const gap = stuntF ? getChasmGapAtFrac(stuntF, midFrac) : null;
+    const db = stuntF ? getDrawbridgeAtFrac(stuntF, midFrac) : null;
+    if (gap) {
+      // Leave chasm completely open visually so the abyss drop reads unmistakably!
+      continue;
+    }
     const stripe = Math.floor(s0.s / 14) % 2 === 0;
     const vergeColor = stripe ? gA : gB;
     const wallAccent = stripe ? barA : barB;
 
     const curb0 = s0.halfWidth + 1.8;
     const curb1 = s1.halfWidth + 1.8;
-    const wall0 = s0.halfWidth + wallExtra;
-    const wall1 = s1.halfWidth + wallExtra;
+    const wall0 = s0.isLoop ? s0.halfWidth + 2.05 : s0.halfWidth + wallExtra;
+    const wall1 = s1.isLoop ? s1.halfWidth + 2.05 : s1.halfWidth + wallExtra;
 
-    // Left & Right verges
-    addQuad(
-      vPos,
-      vIdx,
-      pt(s0, -wall0, -0.02),
-      pt(s0, -curb0, 0.0),
-      pt(s1, -wall1, -0.02),
-      pt(s1, -curb1, 0.0),
-      vCol,
-      vergeColor,
-    );
-    addQuad(
-      vPos,
-      vIdx,
-      pt(s0, curb0, 0.0),
-      pt(s0, wall0, -0.02),
-      pt(s1, curb1, 0.0),
-      pt(s1, wall1, -0.02),
-      vCol,
-      vergeColor,
-    );
+    // Left & Right verges (use sleek flush metallic coaster shoulder on 360° loops; skip on drawbridges)
+    if (!db) {
+      const shoulderCol = isLoopSeg ? steelLo : vergeColor;
+      addQuad(
+        vPos,
+        vIdx,
+        pt(s0, -wall0, isLoopSeg ? 0.02 : -0.02),
+        pt(s0, -curb0, 0.0),
+        pt(s1, -wall1, isLoopSeg ? 0.02 : -0.02),
+        pt(s1, -curb1, 0.0),
+        vCol,
+        shoulderCol,
+      );
+      addQuad(
+        vPos,
+        vIdx,
+        pt(s0, curb0, 0.0),
+        pt(s0, wall0, isLoopSeg ? 0.02 : -0.02),
+        pt(s1, curb1, 0.0),
+        pt(s1, wall1, isLoopSeg ? 0.02 : -0.02),
+        vCol,
+        shoulderCol,
+      );
+    }
 
     // LEFT BARRIER: concrete base plinth + twin sculpted steel Armco bands + top rail
     addQuad(
@@ -628,32 +686,34 @@ function buildTrackSurroundings(
       );
     }
 
-    // Bridge deck apron / skirt hanging below elevated track sections
-    const apronDrop = -2.2;
-    addQuad(
-      uPos,
-      uIdx,
-      pt(s0, -wall0 - wallT, wallH),
-      pt(s0, -wall0 - wallT, apronDrop),
-      pt(s1, -wall1 - wallT, wallH),
-      pt(s1, -wall1 - wallT, apronDrop),
-    );
-    addQuad(
-      uPos,
-      uIdx,
-      pt(s0, wall0 + wallT, apronDrop),
-      pt(s0, wall0 + wallT, wallH),
-      pt(s1, wall1 + wallT, apronDrop),
-      pt(s1, wall1 + wallT, wallH),
-    );
-    addQuad(
-      uPos,
-      uIdx,
-      pt(s0, wall0 + wallT, apronDrop),
-      pt(s0, -wall0 - wallT, apronDrop),
-      pt(s1, wall1 + wallT, apronDrop),
-      pt(s1, -wall1 - wallT, apronDrop),
-    );
+    // Bridge deck apron / skirt hanging below elevated track sections (sleek -0.95m structural chassis on 360° loops!)
+    if (!db) {
+      const apronDrop = isLoopSeg ? -0.95 : -2.2;
+      addQuad(
+        uPos,
+        uIdx,
+        pt(s0, -wall0 - wallT, wallH),
+        pt(s0, -wall0 - wallT, apronDrop),
+        pt(s1, -wall1 - wallT, wallH),
+        pt(s1, -wall1 - wallT, apronDrop),
+      );
+      addQuad(
+        uPos,
+        uIdx,
+        pt(s0, wall0 + wallT, apronDrop),
+        pt(s0, wall0 + wallT, wallH),
+        pt(s1, wall1 + wallT, apronDrop),
+        pt(s1, wall1 + wallT, wallH),
+      );
+      addQuad(
+        uPos,
+        uIdx,
+        pt(s0, wall0 + wallT, apronDrop),
+        pt(s0, -wall0 - wallT, apronDrop),
+        pt(s1, wall1 + wallT, apronDrop),
+        pt(s1, -wall1 - wallT, apronDrop),
+      );
+    }
   }
 
   const vergeGeo = new THREE.BufferGeometry();
@@ -708,7 +768,8 @@ function buildTrackSurroundings(
   const postStep = Math.max(1, Math.round(14 / spline.sampleStep));
   for (let i = 0; i < N; i += postStep) {
     const smp = spline.samples[i];
-    const wOff = smp.halfWidth + wallExtra + wallT * 0.52;
+    if (stuntF && getChasmGapAtFrac(stuntF, smp.s / spline.totalLength)) continue;
+    const wOff = smp.halfWidth + (smp.isLoop ? 2.05 : wallExtra) + wallT * 0.52;
     basisMat.makeBasis(
       new THREE.Vector3(smp.right.x, smp.right.y, smp.right.z),
       new THREE.Vector3(smp.up.x, smp.up.y, smp.up.z),
@@ -1220,8 +1281,14 @@ function buildGroundAndHorizon(
   const dummy = new THREE.Object3D();
   const pillarStep = Math.max(1, Math.round(42 / spline.sampleStep));
   const N = spline.sampleCount;
+  const stuntF = spline.hasStuntFeatures ? spline.def.stuntFeatures : undefined;
   for (let i = 0; i < N; i += pillarStep) {
     const smp = spline.samples[i];
+    if (smp.isLoop || Math.abs(smp.bank) > 0.78) continue;
+    if (stuntF) {
+      const fFrac = smp.s / spline.totalLength;
+      if (getChasmGapAtFrac(stuntF, fFrac) || getDrawbridgeAtFrac(stuntF, fFrac)) continue;
+    }
     const prevSmp = spline.samples[(i - 2 + N) % N];
     const nextSmp = spline.samples[(i + 2) % N];
     for (const side of [-1, 1]) {
@@ -2254,6 +2321,17 @@ function buildSponsorArches(
     if (conflict) continue;
 
     const smp = spline.sampleAtS(sCand);
+    if (smp.isLoop || Math.abs(smp.bank) > 0.72) continue;
+    if (spline.hasStuntFeatures && spline.def.stuntFeatures) {
+      const tf = targetFracs[idx];
+      if (
+        evalTunnelFactorAtFrac(spline.def.stuntFeatures, tf) > 0.02 ||
+        getChasmGapAtFrac(spline.def.stuntFeatures, tf) ||
+        getDrawbridgeAtFrac(spline.def.stuntFeatures, tf)
+      ) {
+        continue;
+      }
+    }
     // Center legs cleanly on the outer concrete barrier cap (wallOffset + 0.94, width 0.78 -> inner face +0.55)
     const halfSpan = smp.halfWidth + spline.def.wallOffset + 0.94;
     const lx = smp.pos.x - smp.right.x * halfSpan;

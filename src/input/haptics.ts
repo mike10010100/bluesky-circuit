@@ -230,7 +230,7 @@ export function computeCarHaptics(
     strong = Math.max(strong, 0.18 + driftMag * 0.30);
     rightTrigger = Math.max(rightTrigger, 0.14 + driftMag * 0.26);
   }
-  const boosting = car.boostTimer > 0;
+  const boosting = car.boostTimer > 0 || car.padBoostTimer > 0;
   if (boosting && !mem.lastBoostActive) {
     mem.boostKickStartMs = nowMs;
     mem.boostKickUntilMs = nowMs + 145;
@@ -240,14 +240,41 @@ export function computeCarHaptics(
   if (nowMs < mem.boostKickUntilMs) {
     const bEl = Math.max(0, nowMs - mem.boostKickStartMs);
     const bEnv = bEl < 40 ? 1.0 : 1 - (bEl - 40) / 105;
-    strong = Math.max(strong, 0.82 * bEnv);
-    weak = Math.max(weak, 0.56 * bEnv);
+    strong = Math.max(strong, (car.padBoostTimer > 0 ? 0.94 : 0.82) * bEnv);
+    weak = Math.max(weak, (car.padBoostTimer > 0 ? 0.72 : 0.56) * bEnv);
   }
   if (boosting) {
     const burnPulse = 0.82 + 0.18 * Math.sin(nowMs * 0.085);
-    weak = Math.max(weak, 0.46 * burnPulse);
-    strong = Math.max(strong, 0.32 * burnPulse);
+    weak = Math.max(weak, (car.padBoostTimer > 0 ? 0.56 : 0.46) * burnPulse);
+    strong = Math.max(strong, (car.padBoostTimer > 0 ? 0.42 : 0.32) * burnPulse);
     rightTrigger = Math.max(rightTrigger, 0.52);
+  }
+
+  // 6b. Stunt & Chaos Track Tactile Textures (Smash Gates, Ramps, 360° Loop G-Load, Hydroplane Splash, Crosswinds!)
+  if (car.smashImpulse > 0.2) {
+    strong = Math.max(strong, car.smashImpulse * 0.88);
+    weak = Math.max(weak, car.smashImpulse * 0.92);
+    highPriority = true;
+  }
+  if (car.rampImpulse > 0.25) {
+    strong = Math.max(strong, car.rampImpulse * 0.68);
+    weak = Math.max(weak, car.rampImpulse * 0.44);
+    highPriority = true;
+  }
+  if (car.inPuddle && !airborne && car.speed > 14) {
+    const splashWave = 0.65 + 0.35 * Math.abs(Math.sin(nowMs * 0.095));
+    weak = Math.max(weak, 0.46 * splashWave);
+    strong = Math.max(strong, 0.28 * splashWave);
+  }
+  if (car.onLoop && car.speed > 20) {
+    // Deep centripetal G-compression hum while riding upside-down around a 360° loop!
+    strong = Math.max(strong, 0.34);
+    weak = Math.max(weak, 0.16);
+  }
+  if (Math.abs(car.crosswindForce) > 3.5 && car.speed > 16) {
+    const gust = clamp01((Math.abs(car.crosswindForce) - 3.5) / 8.0);
+    const buff = 0.7 + 0.3 * Math.sin(nowMs * 0.06);
+    weak = Math.max(weak, gust * 0.28 * buff);
   }
 
   // 7. Off-Track Verge Heavy Rough Chatter

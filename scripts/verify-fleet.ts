@@ -1,5 +1,14 @@
 import { ALL_CARS, PROGRESS_CARS } from '../src/content/cars';
 import { ALL_TRACKS, getTracksForCup, TRACK_CUPS, TRACK_THEMES } from '../src/content/tracks';
+import { verifyAtprotoLapRecord } from '../src/sim/ghostVerifier';
+import {
+  encodeInputProof,
+  InputProofRecorder,
+  verifyInputProofDeterministic,
+  type InputProofData,
+} from '../src/sim/inputProof';
+import { encodeGhostCode, GhostRecorder } from '../src/storage/ghostCodec';
+import type { GhostReplayData } from '../src/sim/types';
 import { computeCarHaptics, createHapticSlotMemory } from '../src/input/haptics';
 import {
   buildDualSenseTriggerReport,
@@ -46,11 +55,11 @@ function assert(cond: boolean, msg: string): void {
 
 async function run(): Promise<void> {
   const t0 = Date.now();
-  console.log('=== BLUE SKY CIRCUIT · MILESTONE 3 FULL FLEET VERIFICATION (48 TRACKS × 20 CHASSIS × HAPTICS) ===\n');
+  console.log('=== BLUE SKY CIRCUIT · FULL FLEET VERIFICATION (54 TRACKS × 12 FLAGSHIPS × STUNT ENGINE × HAPTICS) ===\n');
 
   // 1. Catalog integrity invariants
-  assert(TRACK_CUPS.length === 8, `Expected 8 cups, got ${TRACK_CUPS.length}`);
-  assert(ALL_TRACKS.length === 48, `Expected 48 tracks, got ${ALL_TRACKS.length}`);
+  assert(TRACK_CUPS.length === 9, `Expected 9 cups (8 regional + Hyper Stunt), got ${TRACK_CUPS.length}`);
+  assert(ALL_TRACKS.length === 54, `Expected 54 tracks (48 classic + 6 Hyper Stunt), got ${ALL_TRACKS.length}`);
   assert(PROGRESS_CARS.length === 12, `Expected 12 curated flagship machines, got ${PROGRESS_CARS.length}`);
   assert(ALL_CARS.length === 12, `Expected 12 total curated cars, got ${ALL_CARS.length}`);
 
@@ -118,7 +127,7 @@ async function run(): Promise<void> {
     throw new Error(`Geometry validation failed on ${geomFailures.length} tracks:\n  - ${geomFailures.join('\n  - ')}`);
   }
   console.log(
-    `[GEOM]    ALL 48/48 tracks valid! length=[${minLen.toFixed(0)}m..${maxLen.toFixed(0)}m], ` +
+    `[GEOM]    ALL ${ALL_TRACKS.length}/${ALL_TRACKS.length} tracks valid! length=[${minLen.toFixed(0)}m..${maxLen.toFixed(0)}m], ` +
       `maxCurv=${peakCurv.toFixed(4)}, maxSlope=${(peakSlope * 100).toFixed(1)}%\n`,
   );
 
@@ -222,7 +231,7 @@ async function run(): Promise<void> {
     if ((tIdx + 1) % 6 === 0) {
       const cupName = TRACK_CUPS[Math.floor(tIdx / 6)].name;
       console.log(
-        `[CUP ${(tIdx + 1) / 6}/8] ${cupName}: 6/6 tracks completed | last=${track.name} (${finished}/24, best=${(bestMs / 1000).toFixed(2)}s, gold=${(track.parTimesMs.gold / 1000).toFixed(2)}s, wobble=${flipsPerSec.toFixed(2)})`,
+        `[CUP ${(tIdx + 1) / 6}/${TRACK_CUPS.length}] ${cupName}: 6/6 tracks completed | last=${track.name} (${finished}/24, best=${(bestMs / 1000).toFixed(2)}s, gold=${(track.parTimesMs.gold / 1000).toFixed(2)}s, wobble=${flipsPerSec.toFixed(2)})`,
       );
     }
   }
@@ -235,7 +244,7 @@ async function run(): Promise<void> {
     throw new Error(`48-track fleet race verification had ${raceFailures.length} failures:\n  - ${raceFailures.join('\n  - ')}`);
   }
   console.log(
-    `\n[FLEET]   ALL 48/48 TRACKS PASSED! ${totalCarsFinished}/${totalCarsRaced} AI cars finished | worstWobble=${worstWobble.toFixed(2)} flips/s\n`,
+    `\n[FLEET]   ALL ${ALL_TRACKS.length}/${ALL_TRACKS.length} TRACKS PASSED! ${totalCarsFinished}/${totalCarsRaced} AI cars finished | worstWobble=${worstWobble.toFixed(2)} flips/s\n`,
   );
 
   // 4. Verify ALL 12 Flagship Chassis physics contracts, balanced parity (no car gets smoked!), Race CC 100..300 scaling, & crest jump airtime
@@ -588,10 +597,94 @@ async function run(): Promise<void> {
       fin.next.unlockedCarIds.length === 10,
       `Expected 4 starter + 6 unlocked = 10 chassis after Cup 1, got ${fin.next.unlockedCarIds.length}`,
     );
-    console.log(`[CHAMP48] 8-Cup × 6-Round progression OK: Cup 1 GOLD (60 pts) unlocked Cup 2 + 10/12 flagship chassis`);
+    console.log(`[CHAMP54] 9-Cup × 6-Round progression OK: Cup 1 GOLD (60 pts) unlocked Cup 2 + 10/12 flagship chassis`);
   }
 
-  console.log(`\nALL MILESTONE 3 FLEET CHECKS PASSED in ${((Date.now() - t0) / 1000).toFixed(1)}s!`);
+  // 7. Hyper Stunt Cup 120 Hz BSC2 Cryptographic Replay Proof + Kinematic Verifier Check
+  {
+    const stuntTrack = ALL_TRACKS.find((t) => t.id === 'stunt-mega-gauntlet')!;
+    const spec = PROGRESS_CARS[0];
+    const sim = new RaceSimulation({
+      track: stuntTrack,
+      playerSpec: spec,
+      allSpecs: PROGRESS_CARS,
+      aiCount: 0,
+      difficulty: 'ace',
+      laps: 99,
+      manualTransmission: false,
+      timeAttack: true,
+      rngSeed: 906,
+    });
+    const proofRec = new InputProofRecorder(stuntTrack.id, spec.id, 'stunt-test.bsky.social', false);
+    const ghostRec = new GhostRecorder(stuntTrack.id, spec.id, 'stunt-test.bsky.social');
+    let completedGhost: GhostReplayData | null = null;
+    let completedProof: InputProofData | null = null;
+    let maxAir = 0;
+    let sawLoop = false;
+    let sawPad = false;
+    let sawTunnel = false;
+
+    for (let step = 0; step < 120 * 75 && (!completedGhost || !completedProof); step++) {
+      sim.step(
+        FIXED_DT,
+        { throttle: 0, brake: 0, steer: 0, drift: false },
+        {
+          autopilotPlayer: true,
+          onFixedStep: () => {
+            if (sim.phase !== 'racing') return;
+            const p = sim.playerCar;
+            if (sim.lastTimeAttackTick) {
+              const maybeProof = proofRec.recordTick(sim.lastTimeAttackTick, p);
+              if (maybeProof && !completedProof) completedProof = maybeProof;
+            }
+            const maybeGhost = ghostRec.recordStep(p, FIXED_DT);
+            if (maybeGhost && !completedGhost) completedGhost = maybeGhost;
+            if (p.yOffset > maxAir) maxAir = p.yOffset;
+            if (p.onLoop) sawLoop = true;
+            if (p.padBoostTimer > 0) sawPad = true;
+            if (p.inTunnel > 0.5) sawTunnel = true;
+          },
+        },
+      );
+    }
+    if (!completedGhost || !completedProof) {
+      throw new Error('Stunt track solo lap did not emit ghost & BSC2 proof');
+    }
+    const ghostData = completedGhost as GhostReplayData;
+    const proofData = completedProof as InputProofData;
+    assert(ghostData.lapMs > 15_000, `Unexpected stunt lapMs=${ghostData.lapMs}`);
+    assert(sawLoop && sawPad && sawTunnel && maxAir > 6.0, `Expected loop+pad+tunnel+air on stunt-mega-gauntlet (loop=${sawLoop}, pad=${sawPad}, tun=${sawTunnel}, air=${maxAir.toFixed(1)}m)`);
+
+    const ghostCode = await encodeGhostCode(ghostData);
+    const kinRes = await verifyAtprotoLapRecord({
+      trackId: stuntTrack.id,
+      carId: spec.id,
+      lapMs: ghostData.lapMs,
+      sectorMs: ghostData.sectorMs,
+      simVersion: ghostData.simVersion,
+      ghostCode,
+    });
+    assert(kinRes.ok, `Stunt track kinematic verifier rejected valid run: ${kinRes.reason}`);
+
+    const bsc2Code = await encodeInputProof(proofData);
+    const replayRes = await verifyInputProofDeterministic(bsc2Code, {
+      trackId: stuntTrack.id,
+      carId: spec.id,
+      lapMs: proofData.lapMs,
+      simVersion: proofData.simVersion,
+      proofHash: proofData.proofHash,
+    });
+    assert(
+      Boolean(replayRes.ok && replayRes.exactStateMatch),
+      `Stunt track 120 Hz BSC2 proof failed: ok=${replayRes.ok} exact=${replayRes.exactStateMatch} reason=${replayRes.reason}`,
+    );
+    console.log(
+      `[STUNT]   Hyper Stunt Cup 120 Hz BSC2 Proof + Kinematic OK on ${stuntTrack.id}: ` +
+        `lap=${(ghostData.lapMs / 1000).toFixed(2)}s maxAir=${maxAir.toFixed(1)}m exactStateMatch=true`,
+    );
+  }
+
+  console.log(`\nALL FLEET & HYPER STUNT CHECKS PASSED in ${((Date.now() - t0) / 1000).toFixed(1)}s!`);
 }
 
 run().catch((err) => {

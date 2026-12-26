@@ -2422,6 +2422,9 @@ export class ArcadeRenderer {
       for (const prop of this.currentTrackScene.animatedProps) {
         prop.update(t);
       }
+      if (this.currentTrackScene.stuntController) {
+        this.currentTrackScene.stuntController.update(sim.raceTimeSec, t, sim.playerCar);
+      }
     }
 
     // 2. Sync all 3D car rigs, persistent tire skidmarks, glowing ribbons, smoke & bloom sparks
@@ -2678,6 +2681,53 @@ export class ArcadeRenderer {
           }
         }
 
+        // Stunt VFX: Smashable Shortcut Gate explosion debris + Hydroplane water spray + Boost Pad cyan sparks!
+        if (car.smashImpulse > 0.78) {
+          const count = car.isPlayer ? 14 : 6;
+          for (let k = 0; k < count; k++) {
+            const hex = k % 3 === 0 ? '#00f5ff' : k % 3 === 1 ? '#ffea00' : '#ff5400';
+            this.spawnSparkParticle(
+              pose.pos.x + pose.forward.x * 1.4 + (Math.random() - 0.5) * 2.4,
+              pose.pos.y + 0.9 + Math.random() * 1.2,
+              pose.pos.z + pose.forward.z * 1.4 + (Math.random() - 0.5) * 2.4,
+              pose.forward.x * (8 + Math.random() * 14) + (Math.random() - 0.5) * 14,
+              4.5 + Math.random() * 8.5,
+              pose.forward.z * (8 + Math.random() * 14) + (Math.random() - 0.5) * 14,
+              0.42 + Math.random() * 0.28,
+              0.46 + Math.random() * 0.28,
+              hex,
+            );
+          }
+        }
+        if (car.inPuddle && speedMag > 16 && Math.random() < (car.isPlayer ? 0.92 : 0.4)) {
+          const side = Math.random() < 0.5 ? -0.95 : 0.95;
+          this.spawnSmokeParticle(
+            pose.pos.x + pose.right.x * side,
+            pose.pos.y + 0.3,
+            pose.pos.z + pose.right.z * side,
+            -pose.forward.x * 4.5 + pose.right.x * side * (4.5 + Math.random() * 3.5),
+            3.8 + Math.random() * 3.6,
+            -pose.forward.z * 4.5 + pose.right.z * side * (4.5 + Math.random() * 3.5),
+            0.44,
+            0.68,
+            'snow',
+            '#7ce8ff',
+          );
+        }
+        if (car.padBoostTimer > 0 && Math.random() < (car.isPlayer ? 0.82 : 0.25)) {
+          this.spawnSparkParticle(
+            pose.pos.x - pose.forward.x * 1.9 + (Math.random() - 0.5) * 0.9,
+            pose.pos.y + 0.35 + Math.random() * 0.25,
+            pose.pos.z - pose.forward.z * 1.9 + (Math.random() - 0.5) * 0.9,
+            -pose.forward.x * (16 + Math.random() * 10) + (Math.random() - 0.5) * 3.0,
+            1.4 + Math.random() * 2.2,
+            -pose.forward.z * (16 + Math.random() * 10) + (Math.random() - 0.5) * 3.0,
+            0.22,
+            0.36,
+            Math.random() < 0.65 ? '#00f5ff' : '#ffea00',
+          );
+        }
+
         // Door-to-door collision spark burst!
         if (car.collisionImpulse > 0.16) {
           const burst = car.isPlayer ? 5 : 2;
@@ -2854,7 +2904,8 @@ export class ArcadeRenderer {
       humanCount > 1 ? 0 : Math.max(0, Math.min(1, (player.speed - 52) / 36));
     this.postMaterial.uniforms.uTime.value = t;
     this.postMaterial.uniforms.uSpeedFactor.value = speedNorm;
-    this.postMaterial.uniforms.uBoostFactor.value = humanCount === 1 && player.boostTimer > 0 ? 1.0 : 0.0;
+    this.postMaterial.uniforms.uBoostFactor.value =
+      humanCount === 1 && (player.boostTimer > 0 || player.padBoostTimer > 0) ? 1.0 : 0.0;
     this.postMaterial.uniforms.uRetro.value = settings.retroFilter ? 1.0 : 0.0;
     this.postMaterial.uniforms.uReducedMotion.value = this.reducedMotion ? 1.0 : 0.0;
     this.postMaterial.uniforms.tDiffuse.value = this.renderTarget.texture;
@@ -2963,8 +3014,11 @@ export class ArcadeRenderer {
     // True Hor+ vertical FOV: keeps vertical view stable across 16:9 / 21:9 / 32:9, widens slightly for 4:3 / narrow 2P vertical
     const baseVfov = mode === 'cockpit' ? 68 : mode === 'hood' ? 66 : 60;
     const aspectAdjust = cam.aspect < 1.5 ? (1.5 - cam.aspect) * 14 : 0;
-    const speedFov = Math.max(0, (car.speed - 35) * 0.22) + (car.boostTimer > 0 ? 5.5 : 0);
-    const targetFov = Math.min(92, baseVfov + aspectAdjust + speedFov);
+    const speedFov =
+      Math.max(0, (car.speed - 35) * 0.22) +
+      (car.boostTimer > 0 ? 5.5 : 0) +
+      (car.padBoostTimer > 0 ? 7.0 : 0);
+    const targetFov = Math.min(96, baseVfov + aspectAdjust + speedFov);
     cam.fov += (targetFov - cam.fov) * Math.min(1, dt * 8);
     cam.updateProjectionMatrix();
 
@@ -3036,24 +3090,47 @@ export class ArcadeRenderer {
         ? Math.min(1.38, (car.yOffset - 0.1) * 0.44)
         : 0;
 
+    // Smoothly track steep 76° wall-rides AND upside-down 360° vertical loops with zero gimbal collapse!
+    // (All 48 classic tracks keep up.y >= 0.82 -> exact unchanged 0.46 blend!)
+    const extremeBankBlend =
+      car.onLoop
+        ? 1.0
+        : up.y < 0.78
+          ? THREE.MathUtils.clamp(0.46 + (0.78 - up.y) * 0.95, 0.46, 1.0)
+          : 0.46;
+
     if (!slot.camInitialized) {
       slot.camSmoothFwd.copy(travelFwd);
-      slot.camSmoothUp.set(0, 1, 0).lerp(up, 0.46).normalize();
+      if (extremeBankBlend >= 0.99) {
+        slot.camSmoothUp.copy(up);
+      } else {
+        slot.camSmoothUp.set(0, 1, 0).lerp(up, extremeBankBlend).normalize();
+      }
       slot.camSmoothBackDist = targetBack;
       slot.camSmoothLatShift = 0;
       extra.smoothRoll = 0;
       extra.smoothAirLag = 0;
       slot.camInitialized = true;
     } else if (dt > 0) {
-      const orientAlpha = 1 - Math.exp(-dt * 9.5);
+      const orientRate = car.onLoop || up.y < 0.55 ? 14.5 : 9.5;
+      const orientAlpha = 1 - Math.exp(-dt * orientRate);
       const distAlpha = 1 - Math.exp(-dt * 6.0);
       const latAlpha = 1 - Math.exp(-dt * 6.5);
       const rollAlpha = 1 - Math.exp(-dt * 7.2);
       const airAlpha = 1 - Math.exp(-dt * (targetAirLag > extra.smoothAirLag ? 4.8 : 8.6));
 
       slot.camSmoothFwd.lerp(travelFwd, orientAlpha).normalize();
-      this.tmpTargetUp.set(0, 1, 0).lerp(up, 0.46).normalize();
-      slot.camSmoothUp.lerp(this.tmpTargetUp, orientAlpha).normalize();
+      if (extremeBankBlend >= 0.99) {
+        this.tmpTargetUp.copy(up);
+      } else {
+        this.tmpTargetUp.set(0, 1, 0).lerp(up, extremeBankBlend).normalize();
+      }
+      slot.camSmoothUp.lerp(this.tmpTargetUp, orientAlpha);
+      if (slot.camSmoothUp.lengthSq() < 1e-4) {
+        slot.camSmoothUp.copy(up);
+      } else {
+        slot.camSmoothUp.normalize();
+      }
       slot.camSmoothBackDist += (targetBack - slot.camSmoothBackDist) * distAlpha;
       slot.camSmoothLatShift += (targetLatShift - slot.camSmoothLatShift) * latAlpha;
       extra.smoothRoll += (targetRoll - extra.smoothRoll) * rollAlpha;
