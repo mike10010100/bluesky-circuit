@@ -54,6 +54,49 @@ function getFocusableCandidates(scope: HTMLElement): HTMLElement[] {
   });
 }
 
+function measureDirectionalCandidate(
+  cur: DOMRect,
+  curCx: number,
+  curCy: number,
+  r: DOMRect,
+  dir: NavDir,
+  tol: number,
+): { gap: number; overlaps: boolean; perp: number } | null {
+  const cx = (r.left + r.right) * 0.5;
+  const cy = (r.top + r.bottom) * 0.5;
+
+  if (dir === 'right') {
+    if (r.left < cur.right - tol) return null;
+    return {
+      gap: Math.max(0, r.left - cur.right),
+      overlaps: r.bottom > cur.top + 2 && r.top < cur.bottom - 2,
+      perp: Math.abs(cy - curCy),
+    };
+  }
+  if (dir === 'left') {
+    if (r.right > cur.left + tol) return null;
+    return {
+      gap: Math.max(0, cur.left - r.right),
+      overlaps: r.bottom > cur.top + 2 && r.top < cur.bottom - 2,
+      perp: Math.abs(cy - curCy),
+    };
+  }
+  if (dir === 'down') {
+    if (r.top < cur.bottom - tol) return null;
+    return {
+      gap: Math.max(0, r.top - cur.bottom),
+      overlaps: r.right > cur.left + 2 && r.left < cur.right - 2,
+      perp: Math.abs(cx - curCx),
+    };
+  }
+  if (r.bottom > cur.top + tol) return null;
+  return {
+    gap: Math.max(0, cur.top - r.bottom),
+    overlaps: r.right > cur.left + 2 && r.left < cur.right - 2,
+    perp: Math.abs(cx - curCx),
+  };
+}
+
 /**
  * Pure 2D spatial candidate selection following modern-web-guidance `spatial-navigation`:
  * - Edge-based directional filter (`near edge >= current far edge - tol`)
@@ -76,46 +119,26 @@ export function findSpatialCandidate(
   for (let i = 0; i < candidates.length; i++) {
     const el = candidates[i];
     if (el === current) continue;
-    const r = el.getBoundingClientRect();
-    const cx = (r.left + r.right) * 0.5;
-    const cy = (r.top + r.bottom) * 0.5;
+    const metric = measureDirectionalCandidate(
+      cur,
+      curCx,
+      curCy,
+      el.getBoundingClientRect(),
+      dir,
+      tol,
+    );
+    if (!metric) continue;
 
-    let gap = 0;
-    let overlaps = false;
-    let perp = 0;
-
-    if (dir === 'right') {
-      if (r.left < cur.right - tol) continue;
-      gap = Math.max(0, r.left - cur.right);
-      overlaps = r.bottom > cur.top + 2 && r.top < cur.bottom - 2;
-      perp = Math.abs(cy - curCy);
-    } else if (dir === 'left') {
-      if (r.right > cur.left + tol) continue;
-      gap = Math.max(0, cur.left - r.right);
-      overlaps = r.bottom > cur.top + 2 && r.top < cur.bottom - 2;
-      perp = Math.abs(cy - curCy);
-    } else if (dir === 'down') {
-      if (r.top < cur.bottom - tol) continue;
-      gap = Math.max(0, r.top - cur.bottom);
-      overlaps = r.right > cur.left + 2 && r.left < cur.right - 2;
-      perp = Math.abs(cx - curCx);
-    } else {
-      if (r.bottom > cur.top + tol) continue;
-      gap = Math.max(0, cur.top - r.bottom);
-      overlaps = r.right > cur.left + 2 && r.left < cur.right - 2;
-      perp = Math.abs(cx - curCx);
-    }
-
-    if (overlaps) {
+    if (metric.overlaps) {
       if (
         !bestAligned ||
-        gap < bestAligned.gap - 4 ||
-        (Math.abs(gap - bestAligned.gap) <= 4 && perp < bestAligned.perp)
+        metric.gap < bestAligned.gap - 4 ||
+        (Math.abs(metric.gap - bestAligned.gap) <= 4 && metric.perp < bestAligned.perp)
       ) {
-        bestAligned = { el, gap, perp };
+        bestAligned = { el, gap: metric.gap, perp: metric.perp };
       }
     } else {
-      const score = gap + 2.4 * perp;
+      const score = metric.gap + 2.4 * metric.perp;
       if (!bestFallback || score < bestFallback.score) {
         bestFallback = { el, score };
       }

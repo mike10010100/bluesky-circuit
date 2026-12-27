@@ -1409,7 +1409,13 @@ export class P2PRaceSession {
     });
   }
 
-  private async handleSignalingJetstreamFrame(rawText: string): Promise<void> {
+  private parseSignalingJetstreamFrame(rawText: string): {
+    did: string;
+    kind: string;
+    sdp: string;
+    senderHandle: string;
+    carId: string;
+  } | null {
     let frame: {
       did?: string;
       kind?: string;
@@ -1423,126 +1429,154 @@ export class P2PRaceSession {
     try {
       frame = JSON.parse(rawText);
     } catch {
-      return;
+      return null;
     }
 
-    if (frame.kind !== 'commit' || !frame.did || !frame.commit) return;
+    if (frame.kind !== 'commit' || !frame.did || !frame.commit) return null;
     const { collection, rkey, operation, record } = frame.commit;
-    if (collection !== ATPROTO_SIGNAL_NSID || operation !== 'create' || !rkey || !record) return;
+    if (collection !== ATPROTO_SIGNAL_NSID || operation !== 'create' || !rkey || !record) {
+      return null;
+    }
 
     const signalUri = `at://${frame.did}/${collection}/${rkey}`;
-    if (this.processedSignalUris.has(signalUri)) return;
+    if (this.processedSignalUris.has(signalUri)) return null;
 
     const recLobbyUri = typeof record.lobbyUri === 'string' ? record.lobbyUri : '';
     const targetDid = typeof record.targetDid === 'string' ? record.targetDid : '';
     const kind = typeof record.kind === 'string' ? record.kind : '';
     const sdp = typeof record.sdp === 'string' ? record.sdp : '';
-    const senderHandle = typeof record.senderHandle === 'string' ? record.senderHandle : frame.did;
-    const carId = typeof record.carId === 'string' ? record.carId : 'corsa-stratos';
+    if (!this.lobbyUri || recLobbyUri !== this.lobbyUri || !sdp.includes('v=0')) return null;
+    if (!this.localDid || targetDid !== this.localDid) return null;
 
-    if (!this.lobbyUri || recLobbyUri !== this.lobbyUri || !sdp.includes('v=0')) return;
-    if (!this.localDid || targetDid !== this.localDid) return;
     this.processedSignalUris.add(signalUri);
+    return {
+      did: frame.did,
+      kind,
+      sdp,
+      senderHandle: typeof record.senderHandle === 'string' ? record.senderHandle : frame.did,
+      carId: typeof record.carId === 'string' ? record.carId : 'corsa-stratos',
+    };
+  }
 
-    // Host receives Guest's join_offer -> cap pending slots + add 15s zombie eviction timeout!
-    if (this.role === 'host' && kind === 'join_offer') {
-      if (this.links.size + 1 >= this.config.maxPlayers) return;
-      const pendingCount = Array.from(this.links.values()).filter((l) => !l.connected).length;
-      if (pendingCount >= 3) return; // Prevent Jetstream slot-exhaustion DoS!
-
-      const guestDid = frame.did;
-      const peerId = `guest-${guestDid}`;
-      if (this.links.has(peerId)) return;
-
-      const slot = this.nextSlotCounter++;
-      const pc = this.createPeerConnection(peerId);
-      const link: PeerLink = {
-        peerId,
-        slot,
-        did: guestDid,
-        handle: sanitizeHandleText(senderHandle).slice(0, 48),
-        carId: getCanonicalCar(carId) ? carId : 'corsa-stratos',
-        ready: true,
-        isHost: false,
-        pc,
-        controlDc: null,
-        telemetryDc: null,
-        connected: false,
-        rttMs: 0,
-      };
-      // Automatically reclaim slot if peer fails to complete WebRTC ICE within 15s
-      link.pendingTimeout = setTimeout(() => {
-        if (!link.connected && this.links.get(peerId) === link) {
-          this.links.delete(peerId);
-          try {
-            link.pc.close();
-          } catch {
-            // ignore
-          }
-          if (link.pendingSignalRkey) {
-            void this.auth.deleteCustomRecord(ATPROTO_SIGNAL_NSID, link.pendingSignalRkey);
-          }
-          this.emitState();
-        }
-      }, 15_000);
-
-      pc.addEventListener('datachannel', (ev) => {
-        const ch = ev.channel;
-        if (ch.label === 'control') {
-          link.controlDc = ch;
-          this.bindControlChannel(link, ch);
-        } else if (ch.label === 'telemetry') {
-          link.telemetryDc = ch;
-          this.bindTelemetryChannel(link, ch);
-        }
-      });
-      this.links.set(peerId, link);
-      this.signalingState = `Received ATProto join offer from @${link.handle} — establishing WebRTC...`;
-      this.emitState();
-
-      try {
-        await pc.setRemoteDescription({ type: 'offer', sdp });
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        await waitForIceGathering(pc);
-
-        const ansSdp = pc.localDescription?.sdp ?? answer.sdp ?? '';
-        const ansRec = await this.auth.createCustomRecord(ATPROTO_SIGNAL_NSID, {
-          lobbyUri: this.lobbyUri,
-          targetDid: guestDid,
-          kind: 'host_answer',
-          senderHandle: this.localHandle,
-          carId: this.localCarId,
-          sdp: ansSdp,
-          createdAt: new Date().toISOString(),
-        });
-        this.trackOrDeleteSignalRkey(link, ansRec.rkey);
-      } catch (err) {
-        console.warn('[BlueSkyCircuit P2P] Failed answering guest offer:', err);
-        if (link.pendingTimeout !== undefined) clearTimeout(link.pendingTimeout);
-        this.links.delete(peerId);
+  private schedulePendingLinkTimeout(link: PeerLink): void {
+    // Automatically reclaim slot if peer fails to complete WebRTC ICE within 15s
+    link.pendingTimeout = setTimeout(() => {
+      if (!link.connected && this.links.get(link.peerId) === link) {
+        this.links.delete(link.peerId);
         try {
-          pc.close();
+          link.pc.close();
         } catch {
           // ignore
         }
+        if (link.pendingSignalRkey) {
+          void this.auth.deleteCustomRecord(ATPROTO_SIGNAL_NSID, link.pendingSignalRkey);
+        }
+        this.emitState();
       }
+    }, 15_000);
+  }
+
+  private async handleIncomingJoinOffer(
+    guestDid: string,
+    senderHandle: string,
+    carId: string,
+    sdp: string,
+  ): Promise<void> {
+    if (this.links.size + 1 >= this.config.maxPlayers) return;
+    const pendingCount = Array.from(this.links.values()).filter((l) => !l.connected).length;
+    if (pendingCount >= 3) return; // Prevent Jetstream slot-exhaustion DoS!
+
+    const peerId = `guest-${guestDid}`;
+    if (this.links.has(peerId)) return;
+
+    const slot = this.nextSlotCounter++;
+    const pc = this.createPeerConnection(peerId);
+    const link: PeerLink = {
+      peerId,
+      slot,
+      did: guestDid,
+      handle: sanitizeHandleText(senderHandle).slice(0, 48),
+      carId: getCanonicalCar(carId) ? carId : 'corsa-stratos',
+      ready: true,
+      isHost: false,
+      pc,
+      controlDc: null,
+      telemetryDc: null,
+      connected: false,
+      rttMs: 0,
+    };
+    this.schedulePendingLinkTimeout(link);
+
+    pc.addEventListener('datachannel', (ev) => {
+      const ch = ev.channel;
+      if (ch.label === 'control') {
+        link.controlDc = ch;
+        this.bindControlChannel(link, ch);
+      } else if (ch.label === 'telemetry') {
+        link.telemetryDc = ch;
+        this.bindTelemetryChannel(link, ch);
+      }
+    });
+    this.links.set(peerId, link);
+    this.signalingState = `Received ATProto join offer from @${link.handle} — establishing WebRTC...`;
+    this.emitState();
+
+    try {
+      await pc.setRemoteDescription({ type: 'offer', sdp });
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      await waitForIceGathering(pc);
+
+      const ansSdp = pc.localDescription?.sdp ?? answer.sdp ?? '';
+      const ansRec = await this.auth.createCustomRecord(ATPROTO_SIGNAL_NSID, {
+        lobbyUri: this.lobbyUri,
+        targetDid: guestDid,
+        kind: 'host_answer',
+        senderHandle: this.localHandle,
+        carId: this.localCarId,
+        sdp: ansSdp,
+        createdAt: new Date().toISOString(),
+      });
+      this.trackOrDeleteSignalRkey(link, ansRec.rkey);
+    } catch (err) {
+      console.warn('[BlueSkyCircuit P2P] Failed answering guest offer:', err);
+      if (link.pendingTimeout !== undefined) clearTimeout(link.pendingTimeout);
+      this.links.delete(peerId);
+      try {
+        pc.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private async handleIncomingHostAnswer(senderDid: string, sdp: string): Promise<void> {
+    const hostLink = Array.from(this.links.values()).find((l) => l.isHost);
+    if (!hostLink || hostLink.pc.signalingState !== 'have-local-offer') return;
+    if (!hostLink.did || senderDid !== hostLink.did) return;
+    this.signalingState = `Received @${hostLink.handle} WebRTC answer — completing P2P handshake...`;
+    this.emitState();
+    try {
+      await hostLink.pc.setRemoteDescription({ type: 'answer', sdp });
+    } catch (err) {
+      console.warn('[BlueSkyCircuit P2P] Failed setting remote answer:', err);
+    }
+  }
+
+  private async handleSignalingJetstreamFrame(rawText: string): Promise<void> {
+    const parsed = this.parseSignalingJetstreamFrame(rawText);
+    if (!parsed) return;
+
+    // Host receives Guest's join_offer -> cap pending slots + add 15s zombie eviction timeout!
+    if (this.role === 'host' && parsed.kind === 'join_offer') {
+      await this.handleIncomingJoinOffer(parsed.did, parsed.senderHandle, parsed.carId, parsed.sdp);
       return;
     }
 
-    // Guest receives Host's host_answer -> CRITICAL: authenticate `frame.did === hostLink.did`
+    // Guest receives Host's host_answer -> CRITICAL: authenticate `parsed.did === hostLink.did`
     // so third-party Jetstream observers CANNOT hijack the WebRTC handshake!
-    if (this.role === 'guest' && kind === 'host_answer') {
-      const hostLink = Array.from(this.links.values()).find((l) => l.isHost);
-      if (!hostLink || hostLink.pc.signalingState !== 'have-local-offer') return;
-      if (!hostLink.did || frame.did !== hostLink.did) return;
-      this.signalingState = `Received @${hostLink.handle} WebRTC answer — completing P2P handshake...`;
-      this.emitState();
-      try {
-        await hostLink.pc.setRemoteDescription({ type: 'answer', sdp });
-      } catch (err) {
-        console.warn('[BlueSkyCircuit P2P] Failed setting remote answer:', err);
-      }
+    if (this.role === 'guest' && parsed.kind === 'host_answer') {
+      await this.handleIncomingHostAnswer(parsed.did, parsed.sdp);
     }
   }
 }

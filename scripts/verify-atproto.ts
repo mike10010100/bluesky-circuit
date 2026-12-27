@@ -551,7 +551,10 @@ async function run(): Promise<void> {
       },
     });
     for (const s of wsSockets) s.write(encodeWsTextFrame(wrCommit));
-    await new Promise((r) => setTimeout(r, 250));
+    const wrDeadline = Date.now() + 2500;
+    while (Date.now() < wrDeadline && !events.some((e) => e.includes('3lwr001'))) {
+      await new Promise((r) => setTimeout(r, 30));
+    }
 
     const boardAfterWr = await provider.fetchCachedTrackLeaderboard(track.id, { limit: 10 });
     assert(

@@ -9,6 +9,7 @@
  * and rate-limited + deduplicated to max 6 unique beacons per browser session.
  */
 
+import { stripTrailingSlashes } from '../sim/codecUtils';
 import { SIM_VERSION } from '../sim/types';
 import { isValidRefereeUrl } from './refereeClient';
 
@@ -73,6 +74,36 @@ function scrubSensitiveText(input: string, maxLen: number): string {
   );
 }
 
+/**
+ * Detect benign iOS/WebKit background-tab IndexedDB closure rejections
+ * (e.g. `@atproto/oauth-client-browser` periodic cleanup firing while Safari suspends a tab).
+ */
+export function isBenignBackgroundIdbError(reason: unknown): boolean {
+  let msg = '';
+  if (reason instanceof Error) {
+    msg = reason.message;
+  } else if (typeof reason === 'string') {
+    msg = reason;
+  } else if (reason && typeof reason === 'object' && 'message' in reason) {
+    const rawMsg = (reason as { message?: unknown }).message;
+    if (typeof rawMsg === 'string') msg = rawMsg;
+  }
+  if (!/database (?:closed|connection is closing)/i.test(msg)) {
+    return false;
+  }
+  let name = '';
+  if (reason && typeof reason === 'object' && 'name' in reason) {
+    const rawName = (reason as { name?: unknown }).name;
+    if (typeof rawName === 'string') name = rawName;
+  }
+  const stack = reason instanceof Error ? (reason.stack ?? '') : '';
+  return (
+    name === 'InvalidStateError' ||
+    !stack ||
+    /cleanup|transaction|atproto|indexeddb|idb/i.test(stack)
+  );
+}
+
 export class ClientErrorTelemetry {
   private endpointBase = '';
   private contextFn: () => TelemetryContextSnapshot;
@@ -86,7 +117,7 @@ export class ClientErrorTelemetry {
   }
 
   setEndpoint(base: string): void {
-    const clean = (base || '').trim().replace(/\/+$/, '');
+    const clean = stripTrailingSlashes((base || '').trim());
     this.endpointBase = isValidRefereeUrl(clean) ? clean : '';
   }
 
@@ -110,6 +141,10 @@ export class ClientErrorTelemetry {
     });
 
     window.addEventListener('unhandledrejection', (ev) => {
+      if (isBenignBackgroundIdbError(ev.reason)) {
+        ev.preventDefault();
+        return;
+      }
       const reason = ev.reason;
       const msg =
         reason instanceof Error
@@ -118,11 +153,6 @@ export class ClientErrorTelemetry {
             ? reason
             : 'Unhandled promise rejection';
       const stack = reason instanceof Error ? reason.stack : undefined;
-      // Ignore benign iOS WebKit background-tab IndexedDB handle closure inside @atproto/oauth-client-browser cleanup
-      if (msg === 'Database closed' && stack && stack.includes('cleanup')) {
-        ev.preventDefault();
-        return;
-      }
       this.report('unhandledrejection', msg, stack);
     });
 

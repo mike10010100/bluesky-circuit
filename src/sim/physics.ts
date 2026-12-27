@@ -454,35 +454,22 @@ function stepCarLateralGrip(
   _latOut.normSlip = normSlip;
 }
 
-function computeLongitudinalForces(
+function computeDriveAndBrakeForce(
   car: CarState,
   input: DriverInput,
   sample: ScalarSample,
   activeSurface: ActiveSurfaceKind,
   offroadAff: number,
-  draftSpeedBonus: number,
-  boostSpeedBonus: number,
+  effectiveTopSpeed: number,
   boostAccelBonus: number,
-  slipAngle: number,
+  roadSurfaceBrakeScale: number,
   spinF: number,
   gripControl: number,
   groundSpeedPrev: number,
   airborne: boolean,
   hasStunt: boolean,
-): void {
+): number {
   const spec = car.spec;
-  const { roadSurfaceSpeedCap, roadSurfaceBrakeScale, roadSurfaceDrag, surfaceLatGrip } =
-    _surfParams;
-  const { aLatTire, normSlip } = _latOut;
-  const { puddleDrag } = _stuntPre;
-
-  const surfaceCap = car.offTrack
-    ? Math.min(roadSurfaceSpeedCap, spec.offroadGrip)
-    : roadSurfaceSpeedCap;
-  const loopGravityScale = hasStunt && sample.isLoop && sample.slope > 0 ? 0.52 : 0.88;
-  const slopeGravity = -sample.slope * 9.81 * loopGravityScale * detCos(car.psi);
-  const effectiveTopSpeed = (spec.topSpeed + draftSpeedBonus + boostSpeedBonus) * surfaceCap;
-
   const speedRatio = clamp(Math.max(0, car.vLong) / Math.max(1, effectiveTopSpeed), 0, 1.2);
   const torqueCurve = Math.max(0.32, 1.18 - 0.72 * speedRatio * speedRatio);
   const draftAccelBonus = car.draftAmount * 5.2;
@@ -519,12 +506,27 @@ function computeLongitudinalForces(
     }
   }
 
+  return accelForce;
+}
+
+function subtractLongitudinalDrags(
+  baseForce: number,
+  car: CarState,
+  input: DriverInput,
+  roadSurfaceDrag: number,
+  puddleDrag: number,
+  aLatTire: number,
+  normSlip: number,
+  slipAngle: number,
+  spinF: number,
+  groundSpeedPrev: number,
+): number {
   const aeroDrag = 0.00125 * car.vLong * Math.abs(car.vLong);
   const rollingDrag = car.vLong > 0.1 ? 1.4 : car.vLong < -0.1 ? -1.4 : 0;
   const coastDrag = input.throttle < 0.05 && car.vLong > 1.0 && spinF < 0.3 ? 5.0 : 0;
   const offroadDrag =
     car.offTrack && groundSpeedPrev > 14
-      ? (1.0 - spec.offroadGrip) * 24.0 * Math.sign(car.vLong || 1)
+      ? (1.0 - car.spec.offroadGrip) * 24.0 * Math.sign(car.vLong || 1)
       : roadSurfaceDrag > 0 && groundSpeedPrev > 18
         ? roadSurfaceDrag * Math.sign(car.vLong || 1)
         : 0;
@@ -537,6 +539,54 @@ function computeLongitudinalForces(
     (Math.abs(aLatTire) * detSin(slipMag) * (car.isDrifting ? 0.11 : 0.17) + overcookScrub) *
     (car.vLong >= 0 ? 1 : -1);
 
+  return baseForce - aeroDrag - rollingDrag - coastDrag - offroadDrag - puddleDrag - tireScrubDrag;
+}
+
+function computeLongitudinalForces(
+  car: CarState,
+  input: DriverInput,
+  sample: ScalarSample,
+  activeSurface: ActiveSurfaceKind,
+  offroadAff: number,
+  draftSpeedBonus: number,
+  boostSpeedBonus: number,
+  boostAccelBonus: number,
+  slipAngle: number,
+  spinF: number,
+  gripControl: number,
+  groundSpeedPrev: number,
+  airborne: boolean,
+  hasStunt: boolean,
+): void {
+  const spec = car.spec;
+  const { roadSurfaceSpeedCap, roadSurfaceBrakeScale, roadSurfaceDrag, surfaceLatGrip } =
+    _surfParams;
+  const { aLatTire, normSlip } = _latOut;
+  const { puddleDrag } = _stuntPre;
+
+  const surfaceCap = car.offTrack
+    ? Math.min(roadSurfaceSpeedCap, spec.offroadGrip)
+    : roadSurfaceSpeedCap;
+  const loopGravityScale = hasStunt && sample.isLoop && sample.slope > 0 ? 0.52 : 0.88;
+  const slopeGravity = -sample.slope * 9.81 * loopGravityScale * detCos(car.psi);
+  const effectiveTopSpeed = (spec.topSpeed + draftSpeedBonus + boostSpeedBonus) * surfaceCap;
+
+  const accelForce = computeDriveAndBrakeForce(
+    car,
+    input,
+    sample,
+    activeSurface,
+    offroadAff,
+    effectiveTopSpeed,
+    boostAccelBonus,
+    roadSurfaceBrakeScale,
+    spinF,
+    gripControl,
+    groundSpeedPrev,
+    airborne,
+    hasStunt,
+  );
+
   // Isotropic 4-wheel sliding friction when spinning out (opposes total 2D velocity cleanly in all 360°!)
   let isoSlideLong = 0;
   let isoSlideLat = 0;
@@ -547,15 +597,18 @@ function computeLongitudinalForces(
   }
 
   _longOut.rawLongAccel =
-    accelForce +
-    slopeGravity -
-    aeroDrag -
-    rollingDrag -
-    coastDrag -
-    offroadDrag -
-    puddleDrag -
-    tireScrubDrag +
-    isoSlideLong;
+    subtractLongitudinalDrags(
+      accelForce + slopeGravity,
+      car,
+      input,
+      roadSurfaceDrag,
+      puddleDrag,
+      aLatTire,
+      normSlip,
+      slipAngle,
+      spinF,
+      groundSpeedPrev,
+    ) + isoSlideLong;
   _longOut.effectiveTopSpeed = effectiveTopSpeed;
   _longOut.isoSlideLat = isoSlideLat;
 }
@@ -817,6 +870,123 @@ function resolveStuntObstacles(
   }
 }
 
+const DEFAULT_STUNT_DECK = {
+  floorY: 0,
+  launchVy: 0,
+  isRamp: false,
+  isDrawbridge: false,
+  drawbridgeOpen: 0,
+  overGap: false,
+  gapEndFrac: 0,
+  gapDropDepth: 2.6,
+};
+
+type StuntDeckPostSample = ReturnType<typeof sampleStuntDeckAt>;
+
+function applyStuntRampOrCrestLaunch(
+  car: CarState,
+  spline: TrackSpline,
+  sample: ScalarSample,
+  deckPost: StuntDeckPostSample,
+  stuntDeckLaunchVy: number,
+  stuntDeckIsDrawbridge: boolean,
+  floorY: number,
+  vAlongTrack: number,
+  dt: number,
+): void {
+  // 9a. Riding up a kicker ramp or rising drawbridge leaf
+  if (!deckPost.overGap && deckPost.floorY > 0.01 && car.yOffset <= deckPost.floorY + 0.35) {
+    car.yOffset = Math.max(car.yOffset, deckPost.floorY);
+    car.bodyPitch = approach(car.bodyPitch, -0.11, 14.0, dt);
+    const launchTarget = Math.max(stuntDeckLaunchVy, deckPost.launchVy);
+    if (launchTarget > 0 && vAlongTrack > 20) {
+      const scaledVy = launchTarget * clamp(vAlongTrack / 70.0, 0.48, 1.42);
+      if (scaledVy > car.vy) {
+        car.vy = scaledVy;
+        car.rampImpulse = 1.0;
+        setStuntCallout(
+          car,
+          stuntDeckIsDrawbridge || deckPost.isDrawbridge ? 'DRAWBRIDGE LAUNCH!' : 'MEGA AIR!',
+          1.3,
+        );
+      }
+    }
+    return;
+  }
+
+  if (!sample.isLoop && !deckPost.overGap) {
+    // Passive crest jumps (never inside 360° vertical loops where centripetal force glues you to the track!)
+    spline.sampleScalarAtS(car.s + 12.5, _smpNext);
+    if (!_smpNext.isLoop) {
+      const crestDrop = (sample.slope - _smpNext.slope) * Math.max(0, vAlongTrack);
+      if (car.yOffset <= floorY + 0.005 && crestDrop > 4.2 && vAlongTrack > 46) {
+        car.vy = Math.min(9.5, (crestDrop - 3.6) * 0.92);
+      }
+    }
+  }
+}
+
+function recoverCarFromChasmGap(
+  car: CarState,
+  spline: TrackSpline,
+  sample: ScalarSample,
+  gapEndFrac: number,
+): void {
+  car.s = spline.wrapS(gapEndFrac * spline.totalLength + 6.0);
+  car.d = clamp(car.d, -sample.halfWidth * 0.65, sample.halfWidth * 0.65);
+  car.yOffset = 0.75;
+  car.vy = 0;
+  car.airTime = 0;
+  car.vLong = clamp(car.vLong * 0.55, 22, 40);
+  car.vLat = 0;
+  car.psi = 0;
+  car.yawVel = 0;
+  car.speed = car.vLong;
+  car.recoveryTimer = 1.1;
+  car.collisionImpulse = Math.max(car.collisionImpulse, 0.55);
+  setStuntCallout(car, 'RECOVERY DRONE!', 1.25);
+}
+
+function stepStuntAirborneFlight(
+  car: CarState,
+  spline: TrackSpline,
+  sample: ScalarSample,
+  deckPost: StuntDeckPostSample,
+  floorY: number,
+  dt: number,
+): void {
+  // 9b. Airborne ballistic flight & chasm recovery drone
+  if (car.yOffset <= floorY + 0.005 && car.vy <= 0 && !deckPost.overGap) {
+    car.airTime = 0;
+    return;
+  }
+
+  car.vy -= 21.5 * dt;
+  car.yOffset += car.vy * dt;
+  if (car.yOffset > floorY + 0.12) {
+    car.airTime += dt;
+  }
+
+  if (deckPost.overGap) {
+    // Fell short into a chasm or open drawbridge gap -> instant deterministic Recovery Drone!
+    if (car.yOffset <= -deckPost.gapDropDepth) {
+      recoverCarFromChasmGap(car, spline, sample, deckPost.gapEndFrac);
+    }
+  } else if (car.yOffset <= floorY) {
+    // Touchdown! Award Clean Landing Mini-Boost on big straight jumps!
+    const landImpact = clamp(-car.vy * 0.075, 0, 0.42);
+    if (car.airTime >= 0.42 && Math.abs(car.slipAngle) < 0.44 && car.vLong > 28) {
+      car.boostTimer = Math.max(car.boostTimer, 0.9);
+      setStuntCallout(car, 'CLEAN LANDING +BOOST!', 1.25);
+    }
+    car.bodyPitchVel += landImpact * 2.5;
+    car.normalLoad = Math.min(1.85, 1.0 + landImpact * 2.1);
+    car.yOffset = floorY;
+    car.vy = 0;
+    car.airTime = 0;
+  }
+}
+
 function handleStuntGroundAirborne(
   car: CarState,
   spline: TrackSpline,
@@ -838,87 +1008,21 @@ function handleStuntGroundAirborne(
         spline.totalLength,
         raceTimeSec,
       )
-    : {
-        floorY: 0,
-        launchVy: 0,
-        isRamp: false,
-        isDrawbridge: false,
-        drawbridgeOpen: 0,
-        overGap: false,
-        gapEndFrac: 0,
-        gapDropDepth: 2.6,
-      };
+    : DEFAULT_STUNT_DECK;
   const floorY = deckPost.overGap ? -999 : deckPost.floorY;
 
-  // 9a. Riding up a kicker ramp or rising drawbridge leaf
-  if (!deckPost.overGap && deckPost.floorY > 0.01 && car.yOffset <= deckPost.floorY + 0.35) {
-    car.yOffset = Math.max(car.yOffset, deckPost.floorY);
-    car.bodyPitch = approach(car.bodyPitch, -0.11, 14.0, dt);
-    const launchTarget = Math.max(stuntDeckLaunchVy, deckPost.launchVy);
-    if (launchTarget > 0 && vAlongTrack > 20) {
-      const scaledVy = launchTarget * clamp(vAlongTrack / 70.0, 0.48, 1.42);
-      if (scaledVy > car.vy) {
-        car.vy = scaledVy;
-        car.rampImpulse = 1.0;
-        setStuntCallout(
-          car,
-          stuntDeckIsDrawbridge || deckPost.isDrawbridge ? 'DRAWBRIDGE LAUNCH!' : 'MEGA AIR!',
-          1.3,
-        );
-      }
-    }
-  } else if (!sample.isLoop && !deckPost.overGap) {
-    // Passive crest jumps (never inside 360° vertical loops where centripetal force glues you to the track!)
-    spline.sampleScalarAtS(car.s + 12.5, _smpNext);
-    if (!_smpNext.isLoop) {
-      const crestDrop = (sample.slope - _smpNext.slope) * Math.max(0, vAlongTrack);
-      if (car.yOffset <= floorY + 0.005 && crestDrop > 4.2 && vAlongTrack > 46) {
-        car.vy = Math.min(9.5, (crestDrop - 3.6) * 0.92);
-      }
-    }
-  }
-
-  // 9b. Airborne ballistic flight & chasm recovery drone
-  if (car.yOffset > floorY + 0.005 || car.vy > 0 || deckPost.overGap) {
-    car.vy -= 21.5 * dt;
-    car.yOffset += car.vy * dt;
-    if (car.yOffset > floorY + 0.12) {
-      car.airTime += dt;
-    }
-
-    if (deckPost.overGap) {
-      // Fell short into a chasm or open drawbridge gap -> instant deterministic Recovery Drone!
-      if (car.yOffset <= -deckPost.gapDropDepth) {
-        car.s = spline.wrapS(deckPost.gapEndFrac * spline.totalLength + 6.0);
-        car.d = clamp(car.d, -sample.halfWidth * 0.65, sample.halfWidth * 0.65);
-        car.yOffset = 0.75;
-        car.vy = 0;
-        car.airTime = 0;
-        car.vLong = clamp(car.vLong * 0.55, 22, 40);
-        car.vLat = 0;
-        car.psi = 0;
-        car.yawVel = 0;
-        car.speed = car.vLong;
-        car.recoveryTimer = 1.1;
-        car.collisionImpulse = Math.max(car.collisionImpulse, 0.55);
-        setStuntCallout(car, 'RECOVERY DRONE!', 1.25);
-      }
-    } else if (car.yOffset <= floorY) {
-      // Touchdown! Award Clean Landing Mini-Boost on big straight jumps!
-      const landImpact = clamp(-car.vy * 0.075, 0, 0.42);
-      if (car.airTime >= 0.42 && Math.abs(car.slipAngle) < 0.44 && car.vLong > 28) {
-        car.boostTimer = Math.max(car.boostTimer, 0.9);
-        setStuntCallout(car, 'CLEAN LANDING +BOOST!', 1.25);
-      }
-      car.bodyPitchVel += landImpact * 2.5;
-      car.normalLoad = Math.min(1.85, 1.0 + landImpact * 2.1);
-      car.yOffset = floorY;
-      car.vy = 0;
-      car.airTime = 0;
-    }
-  } else {
-    car.airTime = 0;
-  }
+  applyStuntRampOrCrestLaunch(
+    car,
+    spline,
+    sample,
+    deckPost,
+    stuntDeckLaunchVy,
+    stuntDeckIsDrawbridge,
+    floorY,
+    vAlongTrack,
+    dt,
+  );
+  stepStuntAirborneFlight(car, spline, sample, deckPost, floorY, dt);
 }
 
 function handleClassicCrestJump(
@@ -1227,21 +1331,12 @@ function updatePowertrain(
   car.rpm = approach(car.rpm, clamp(targetRpm, idleRpm, maxRpm * 1.03), 32000, dt);
 }
 
-function updateLapProgress(
+function updateCarCheckpoints(
   car: CarState,
-  prevS: number,
-  trackLength: number,
+  normPrev: number,
+  normCurr: number,
   raceTimeSec: number,
-  totalLaps: number,
 ): void {
-  const normPrev = prevS / trackLength;
-  const normCurr = car.s / trackLength;
-
-  // Only flag wrong-way when actually driving backwards (not mid-360° spinout!)
-  car.wrongWay =
-    (Math.abs(car.psi) > 1.45 && car.spinFactor < 0.25 && Math.abs(car.yawVel) < 1.2) ||
-    (car.vLong < -3.0 && car.spinFactor < 0.25);
-
   const cp1 = 0.25;
   const cp2 = 0.5;
   const cp3 = 0.75;
@@ -1270,37 +1365,66 @@ function updateLapProgress(
     car.checkpointMask |= 4;
     car.sectorTimesMs[2] = Math.round((raceTimeSec - car.lapStartTime) * 1000);
   }
+}
 
+function handleStartFinishCrossing(
+  car: CarState,
+  normPrev: number,
+  normCurr: number,
+  raceTimeSec: number,
+  totalLaps: number,
+): void {
   const crossedForward = normPrev > 0.85 && normCurr < 0.15;
   const crossedBackward = normPrev < 0.15 && normCurr > 0.85;
   if (crossedBackward && car.lap >= 1 && car.checkpointMask === 0) {
     // Reversing back behind the start line on Lap 1 reverts cleanly to pre-start without jumping +1 full lap!
     car.lap = Math.max(0, car.lap - 1);
-  } else if (crossedForward) {
-    if (car.lap === 0) {
-      car.lap = 1;
-      car.lapStartTime = raceTimeSec;
-      car.checkpointMask = 0;
-      car.smashedGateMask = 0; // respawn smashable shortcut gates fresh every lap!
-      car.sectorTimesMs = [];
-    } else if (car.checkpointMask === 7) {
-      const lapMs = Math.round((raceTimeSec - car.lapStartTime) * 1000);
-      car.lastLapMs = lapMs;
-      if (car.bestLapMs === null || lapMs < car.bestLapMs) {
-        car.bestLapMs = lapMs;
-      }
-      car.lapStartTime = raceTimeSec;
-      car.checkpointMask = 0;
-      car.smashedGateMask = 0; // respawn smashable shortcut gates fresh every lap!
+    return;
+  }
+  if (!crossedForward) return;
 
-      if (!car.finished && car.lap >= totalLaps) {
-        car.finished = true;
-        car.finishTimeMs = Math.round(raceTimeSec * 1000);
-      } else {
-        car.lap++;
-      }
+  if (car.lap === 0) {
+    car.lap = 1;
+    car.lapStartTime = raceTimeSec;
+    car.checkpointMask = 0;
+    car.smashedGateMask = 0; // respawn smashable shortcut gates fresh every lap!
+    car.sectorTimesMs = [];
+  } else if (car.checkpointMask === 7) {
+    const lapMs = Math.round((raceTimeSec - car.lapStartTime) * 1000);
+    car.lastLapMs = lapMs;
+    if (car.bestLapMs === null || lapMs < car.bestLapMs) {
+      car.bestLapMs = lapMs;
+    }
+    car.lapStartTime = raceTimeSec;
+    car.checkpointMask = 0;
+    car.smashedGateMask = 0; // respawn smashable shortcut gates fresh every lap!
+
+    if (!car.finished && car.lap >= totalLaps) {
+      car.finished = true;
+      car.finishTimeMs = Math.round(raceTimeSec * 1000);
+    } else {
+      car.lap++;
     }
   }
+}
+
+function updateLapProgress(
+  car: CarState,
+  prevS: number,
+  trackLength: number,
+  raceTimeSec: number,
+  totalLaps: number,
+): void {
+  const normPrev = prevS / trackLength;
+  const normCurr = car.s / trackLength;
+
+  // Only flag wrong-way when actually driving backwards (not mid-360° spinout!)
+  car.wrongWay =
+    (Math.abs(car.psi) > 1.45 && car.spinFactor < 0.25 && Math.abs(car.yawVel) < 1.2) ||
+    (car.vLong < -3.0 && car.spinFactor < 0.25);
+
+  updateCarCheckpoints(car, normPrev, normCurr, raceTimeSec);
+  handleStartFinishCrossing(car, normPrev, normCurr, raceTimeSec, totalLaps);
 
   car.currentLapMs =
     car.lap >= 1 ? Math.max(0, Math.round((raceTimeSec - car.lapStartTime) * 1000)) : 0;

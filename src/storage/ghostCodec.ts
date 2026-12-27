@@ -3,9 +3,10 @@ import {
   deflateRaw,
   fromBase64Url,
   inflateRawBounded,
+  sanitizeSectorMs,
   toBase64Url,
 } from '../sim/codecUtils';
-import { TrackSpline } from '../sim/spline';
+import { catmullRom, TrackSpline } from '../sim/spline';
 import {
   SIM_VERSION,
   type CarState,
@@ -232,14 +233,7 @@ export async function decodeGhostCode(rawInput: string): Promise<GhostReplayData
     throw new Error('Ghost code metadata failed validation');
   }
 
-  const sectorMs = Array.isArray(header.sec)
-    ? header.sec
-        .slice(0, 10)
-        .filter(
-          (v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 600_000,
-        )
-        .map((v) => Math.round(v))
-    : [];
+  const sectorMs = sanitizeSectorMs(header.sec);
 
   const payloadSlice = full.subarray(2 + headerLen, bodyLen);
   const rawSamples = header.z === 1 ? await inflateRaw(payloadSlice) : payloadSlice;
@@ -434,18 +428,6 @@ export class GhostRecorder {
 
     return completed;
   }
-}
-
-function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
-  const t2 = t * t;
-  const t3 = t2 * t;
-  return (
-    0.5 *
-    (2 * p1 +
-      (-p0 + p2) * t +
-      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
-      (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
-  );
 }
 
 /**

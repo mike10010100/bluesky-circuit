@@ -14,6 +14,26 @@ const DB_NAME = 'bluesky_circuit_lb_v1';
 const DB_VERSION = 1;
 const STORE_NAME = 'runs';
 
+export function readIdbRecordsByTrack(
+  db: IDBDatabase,
+  storeName: string,
+  trackId: string,
+): Promise<LapRecord[]> {
+  return new Promise<LapRecord[]>((resolve) => {
+    try {
+      const tx = db.transaction(storeName, 'readonly');
+      const idx = tx.objectStore(storeName).index('by_track');
+      const req = idx.getAll(IDBKeyRange.only(trackId));
+      req.addEventListener('success', () => resolve((req.result as LapRecord[]) ?? []), {
+        once: true,
+      });
+      req.addEventListener('error', () => resolve([]), { once: true });
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
 /**
  * Local IndexedDB LeaderboardProvider using the exact ATProto-ready LapRecord schema.
  * Automatically falls back to an in-memory store when IndexedDB is unavailable (Node tests / private mode).
@@ -55,25 +75,9 @@ export class LocalLeaderboardProvider implements LeaderboardProvider {
 
   async fetchTopRuns(trackId: string, limit = 20): Promise<LapRecord[]> {
     const db = await this.openDb();
-    let rows: LapRecord[];
-
-    if (!db) {
-      rows = this.memoryFallback.filter((r) => r.trackId === trackId);
-    } else {
-      rows = await new Promise<LapRecord[]>((resolve) => {
-        try {
-          const tx = db.transaction(STORE_NAME, 'readonly');
-          const idx = tx.objectStore(STORE_NAME).index('by_track');
-          const req = idx.getAll(IDBKeyRange.only(trackId));
-          req.addEventListener('success', () => resolve((req.result as LapRecord[]) ?? []), {
-            once: true,
-          });
-          req.addEventListener('error', () => resolve([]), { once: true });
-        } catch {
-          resolve([]);
-        }
-      });
-    }
+    const rows = !db
+      ? this.memoryFallback.filter((r) => r.trackId === trackId)
+      : await readIdbRecordsByTrack(db, STORE_NAME, trackId);
 
     return rows
       .sort((a, b) => a.lapMs - b.lapMs || a.createdAt.localeCompare(b.createdAt))

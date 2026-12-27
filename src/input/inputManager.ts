@@ -15,6 +15,27 @@ export interface InputCallbacks {
   onRestart: () => void;
 }
 
+const SPLIT_SLOT_KEYS: Record<
+  number,
+  { throttle: string; brake: string; left: string; right: string; drift: readonly string[] }
+> = {
+  1: {
+    throttle: 'ArrowUp',
+    brake: 'ArrowDown',
+    left: 'ArrowLeft',
+    right: 'ArrowRight',
+    drift: ['ShiftRight', 'Enter'],
+  },
+  2: { throttle: 'KeyI', brake: 'KeyK', left: 'KeyJ', right: 'KeyL', drift: ['KeyN'] },
+  3: {
+    throttle: 'Numpad8',
+    brake: 'Numpad5',
+    left: 'Numpad4',
+    right: 'Numpad6',
+    drift: ['Numpad0'],
+  },
+};
+
 /**
  * Unified 1P–4P Keyboard + Multi-Gamepad API input manager with persistent custom remapping,
  * PS5 DualSense Touchpad pause/unpause, and accessibility tuning (deadzone, sensitivity, auto-accelerate).
@@ -210,41 +231,24 @@ export class InputManager {
   ): { throttle: number; brake: number; left: number; right: number; drift: boolean } {
     if (slot === 0) {
       return {
-        throttle: this.isAnyKeyDown('throttle', isSplit) ? 1 : 0,
-        brake: this.isAnyKeyDown('brake', isSplit) ? 1 : 0,
-        left: this.isAnyKeyDown('steerLeft', isSplit) ? 1 : 0,
-        right: this.isAnyKeyDown('steerRight', isSplit) ? 1 : 0,
+        throttle: Number(this.isAnyKeyDown('throttle', isSplit)),
+        brake: Number(this.isAnyKeyDown('brake', isSplit)),
+        left: Number(this.isAnyKeyDown('steerLeft', isSplit)),
+        right: Number(this.isAnyKeyDown('steerRight', isSplit)),
         drift: this.isAnyKeyDown('drift', isSplit),
       };
     }
-    if (slot === 1) {
-      return {
-        throttle: this.keys.has('ArrowUp') ? 1 : 0,
-        brake: this.keys.has('ArrowDown') ? 1 : 0,
-        left: this.keys.has('ArrowLeft') ? 1 : 0,
-        right: this.keys.has('ArrowRight') ? 1 : 0,
-        drift: this.keys.has('ShiftRight') || this.keys.has('Enter'),
-      };
+    const slotMap = SPLIT_SLOT_KEYS[slot];
+    if (!slotMap) {
+      return { throttle: 0, brake: 0, left: 0, right: 0, drift: false };
     }
-    if (slot === 2) {
-      return {
-        throttle: this.keys.has('KeyI') ? 1 : 0,
-        brake: this.keys.has('KeyK') ? 1 : 0,
-        left: this.keys.has('KeyJ') ? 1 : 0,
-        right: this.keys.has('KeyL') ? 1 : 0,
-        drift: this.keys.has('KeyN'),
-      };
-    }
-    if (slot === 3) {
-      return {
-        throttle: this.keys.has('Numpad8') ? 1 : 0,
-        brake: this.keys.has('Numpad5') ? 1 : 0,
-        left: this.keys.has('Numpad4') ? 1 : 0,
-        right: this.keys.has('Numpad6') ? 1 : 0,
-        drift: this.keys.has('Numpad0'),
-      };
-    }
-    return { throttle: 0, brake: 0, left: 0, right: 0, drift: false };
+    return {
+      throttle: Number(this.keys.has(slotMap.throttle)),
+      brake: Number(this.keys.has(slotMap.brake)),
+      left: Number(this.keys.has(slotMap.left)),
+      right: Number(this.keys.has(slotMap.right)),
+      drift: slotMap.drift.some((code) => this.keys.has(code)),
+    };
   }
 
   private applyGamepadToSlot(

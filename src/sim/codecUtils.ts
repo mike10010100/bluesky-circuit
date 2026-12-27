@@ -210,6 +210,28 @@ export function sanitizeHttpsUrl(raw: unknown): string | null {
 }
 
 /**
+ * Validate and round an untrusted sector-time array (max 10 sectors, each 0..600_000 ms).
+ */
+export function sanitizeSectorMs(raw: unknown): number[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .slice(0, 10)
+    .filter(
+      (v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 600_000,
+    )
+    .map((v) => Math.round(v));
+}
+
+/**
+ * Strip trailing forward slashes in linear O(n) time without polynomial regex backtracking.
+ */
+export function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end--;
+  return end === value.length ? value : value.slice(0, end);
+}
+
+/**
  * Strictly allow only Bluesky CDN HTTPS avatar URLs (`https://cdn.bsky.app/...`),
  * blocking tracking pixels or arbitrary host URLs from untrusted P2P/PDS peers.
  */

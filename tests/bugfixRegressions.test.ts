@@ -5,6 +5,7 @@ import { STUNT_TRACKS } from '../src/content/tracks/stuntCatalog';
 import { detectGamepadFamily } from '../src/input/bindings';
 import { isDualSenseGamepadId } from '../src/input/dualsenseTriggers';
 import { decodeManualSignalCode, encodeManualSignalCode } from '../src/net/protocol';
+import { sanitizeSectorMs, stripTrailingSlashes } from '../src/sim/codecUtils';
 import {
   encodeInputProof,
   InputProofRecorder,
@@ -16,6 +17,7 @@ import { CANONICAL_TIME_ATTACK_CC } from '../src/sim/surface';
 import type { GhostReplayData } from '../src/sim/types';
 import { TRACK_FORGE_TEMPLATES, validateAndBuildCustomTrack } from '../src/storage/customTracks';
 import { encodeGhostCode, GhostRecorder } from '../src/storage/ghostCodec';
+import { isBenignBackgroundIdbError } from '../src/storage/telemetry';
 
 describe('Regression suite for bugs uncovered during quality audit', () => {
   it('accepts legitimate high-altitude Hyper Stunt Cup jumps (>10.2m) in verifyInputProofDeterministic with ghostCode', async () => {
@@ -176,5 +178,54 @@ describe('Regression suite for bugs uncovered during quality audit', () => {
     expect(giantRes.ok).toBe(false);
     expect(giantRes.issues.some((s) => s.includes('too long'))).toBe(true);
     expect(elapsedMs).toBeLessThan(1500);
+  });
+
+  it('stripTrailingSlashes operates in linear O(n) time without ReDoS backtracking', () => {
+    expect(stripTrailingSlashes('https://example.com///')).toBe('https://example.com');
+    expect(stripTrailingSlashes('https://example.com')).toBe('https://example.com');
+    expect(stripTrailingSlashes('////')).toBe('');
+    expect(stripTrailingSlashes('')).toBe('');
+    const hostile = 'https://a.com/' + '/'.repeat(100_000);
+    const t0 = performance.now();
+    expect(stripTrailingSlashes(hostile)).toBe('https://a.com');
+    expect(performance.now() - t0).toBeLessThan(500);
+  });
+
+  it('sanitizeSectorMs bounds length, rounds valid entries, and strips NaN/out-of-range values', () => {
+    expect(sanitizeSectorMs(null)).toEqual([]);
+    expect(sanitizeSectorMs('not-an-array')).toEqual([]);
+    expect(
+      sanitizeSectorMs([
+        10123.6,
+        -5,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        700_000,
+        '200',
+        12000.2,
+      ]),
+    ).toEqual([10124, 12000]);
+    expect(sanitizeSectorMs(Array.from({ length: 15 }, (_, i) => i * 1000))).toHaveLength(10);
+  });
+
+  it('isBenignBackgroundIdbError catches iOS WebKit background IndexedDB closures without hiding real bugs', () => {
+    const iosCleanupErr = new Error('Database closed');
+    iosCleanupErr.stack =
+      'db@https://circuit.mike10010100.com/assets/atproto-C0uc3Yd0.js:1:191308\ntransaction@...\ncleanup@...';
+    expect(isBenignBackgroundIdbError(iosCleanupErr)).toBe(true);
+
+    const domClosing = {
+      name: 'InvalidStateError',
+      message: 'The database connection is closing.',
+    };
+    expect(isBenignBackgroundIdbError(domClosing)).toBe(true);
+    expect(isBenignBackgroundIdbError('Database closed')).toBe(true);
+
+    const realErr = new TypeError('Cannot read properties of undefined');
+    expect(isBenignBackgroundIdbError(realErr)).toBe(false);
+
+    const unrelatedDbErr = new Error('Database closed');
+    unrelatedDbErr.stack = 'at CustomAppModule (https://circuit.mike10010100.com/app.js:10:2)';
+    expect(isBenignBackgroundIdbError(unrelatedDbErr)).toBe(false);
   });
 });

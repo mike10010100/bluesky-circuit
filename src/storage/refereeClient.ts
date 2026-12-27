@@ -8,6 +8,8 @@
  * the player's own sovereign PDS lap record and verified trustlessly by any browser!
  */
 
+import { stripTrailingSlashes } from '../sim/codecUtils';
+
 export const REFEREE_STAMP_PREFIX = 'BSCS1:';
 
 export interface RefereeSessionChallenge {
@@ -116,7 +118,7 @@ async function loadRefereePublicKey(
   expectedKid: string,
 ): Promise<CryptoKey | null> {
   if (typeof crypto === 'undefined' || !crypto.subtle) return null;
-  const cleanOrigin = issOrigin.replace(/\/+$/, '');
+  const cleanOrigin = stripTrailingSlashes(issOrigin);
   const cacheKey = `${cleanOrigin}|${expectedKid}`;
   let pending = pubKeyCache.get(cacheKey);
   if (!pending) {
@@ -204,7 +206,7 @@ export async function startRefereeSession(
   params: { trackId: string; carId: string; did?: string; manualTransmission: boolean },
 ): Promise<RefereeSessionChallenge | null> {
   if (!isValidRefereeUrl(refereeUrl)) return null;
-  const base = refereeUrl.replace(/\/+$/, '');
+  const base = stripTrailingSlashes(refereeUrl);
   try {
     const res = await fetch(`${base}/v1/session/start`, {
       method: 'POST',

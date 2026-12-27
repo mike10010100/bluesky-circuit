@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../sim/codecUtils';
 import { verifyAtprotoLapRecord } from '../sim/ghostVerifier';
 import { verifyInputProofAsync } from '../sim/replayVerifyClient';
 import { SIM_VERSION, type GhostReplayData, type LapRecord } from '../sim/types';
@@ -23,6 +24,7 @@ import {
 import {
   ATPROTO_LAP_NSID,
   LocalLeaderboardProvider,
+  readIdbRecordsByTrack,
   type LeaderboardProvider,
 } from './leaderboard';
 
@@ -167,7 +169,7 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
   }
 
   setRelayUrl(url: string): void {
-    const clean = url.trim().replace(/\/+$/, '') || DEFAULT_RELAY_URL;
+    const clean = stripTrailingSlashes(url.trim()) || DEFAULT_RELAY_URL;
     if (clean === this.endpoints.relayUrl) return;
     this.endpoints.relayUrl = clean;
     this.relayDids = [];
@@ -263,19 +265,7 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
     if (!db) {
       return Array.from(this.memRecords.values()).filter((r) => r.trackId === trackId);
     }
-    return new Promise<LapRecord[]>((resolve) => {
-      try {
-        const tx = db.transaction(STORE_RECORDS, 'readonly');
-        const idx = tx.objectStore(STORE_RECORDS).index('by_track');
-        const req = idx.getAll(IDBKeyRange.only(trackId));
-        req.addEventListener('success', () => resolve((req.result as LapRecord[]) ?? []), {
-          once: true,
-        });
-        req.addEventListener('error', () => resolve([]), { once: true });
-      } catch {
-        resolve([]);
-      }
-    });
+    return readIdbRecordsByTrack(db, STORE_RECORDS, trackId);
   }
 
   /**
@@ -400,6 +390,171 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
     return set;
   }
 
+  private async fetchRelayDidPage(loadMore: boolean): Promise<void> {
+    const shouldFetchRelayPage = this.relayDids.length === 0 || (loadMore && !this.relayExhausted);
+    if (!shouldFetchRelayPage) return;
+
+    try {
+      const page = await listGlobalPlayerDids({
+        relayUrl: this.endpoints.relayUrl,
+        cursor: loadMore ? this.relayCursor : undefined,
+        limit: 200,
+      });
+      const existingSet = new Set(this.relayDids);
+      for (const did of page.dids) {
+        if (!existingSet.has(did)) {
+          existingSet.add(did);
+          this.relayDids.push(did);
+        }
+      }
+      this.relayCursor = page.cursor;
+      if (!page.cursor || page.dids.length === 0) {
+        this.relayExhausted = true;
+      }
+    } catch (err) {
+      this.status.error = err instanceof Error ? err.message : 'Could not reach ATProto Relay';
+    }
+  }
+
+  private async collectStalePriorityDids(
+    sessionDid: string | undefined,
+    follows: Set<string>,
+    now: number,
+    opts?: { force?: boolean; followingOnly?: boolean },
+  ): Promise<{ priorityCount: number; staleDids: string[] }> {
+    const priorityDids: string[] = [];
+    const seen = new Set<string>();
+    const pushUnique = (did: string) => {
+      if (!seen.has(did)) {
+        seen.add(did);
+        priorityDids.push(did);
+      }
+    };
+
+    if (sessionDid) pushUnique(sessionDid);
+
+    const relaySet = new Set(this.relayDids);
+    for (const fDid of follows) {
+      // ONLY query followed accounts who actually hold Blue Sky Circuit records in the Relay!
+      // Never fan out to hundreds of non-playing Bluesky follows when the Relay has 0 players.
+      if (relaySet.has(fDid)) {
+        pushUnique(fDid);
+      }
+    }
+    if (!opts?.followingOnly) {
+      for (const rDid of this.relayDids) {
+        pushUnique(rDid);
+      }
+    }
+
+    const staleDids: string[] = [];
+    for (const did of priorityDids) {
+      const meta = await this.getRepoMeta(did);
+      const isFresh = meta !== null && now - meta.lastSyncedMs < this.repoCacheTtlMs;
+      if (!isFresh || opts?.force) {
+        staleDids.push(did);
+      }
+    }
+
+    return { priorityCount: priorityDids.length, staleDids };
+  }
+
+  private async verifyAndCacheRepoRecords(
+    did: string,
+    records: LapRecord[],
+    initialHandle: string,
+    initialAvatar: string | undefined,
+  ): Promise<{ handle: string; avatar: string | undefined }> {
+    let handle = initialHandle;
+    let avatar = initialAvatar;
+
+    // Verify each record: Tier 1 deterministic Web Worker 120 Hz BSC2 re-simulation + SHA-256 chain
+    // when `inputProof` is present (hard-reject if forged!), falling back to Tier 2 10-gate kinematic check
+    // for legacy BSC1-only records.
+    const verifiedRecords: LapRecord[] = [];
+    for (const rec of records) {
+      const verified = await this.verifyUntrustedRecord(rec);
+      if (!verified.ok) continue;
+      verifiedRecords.push({
+        ...rec,
+        proofHash: verified.proofHash ?? rec.proofHash,
+        anchor: verified.anchor ?? rec.anchor,
+        replayVerified: verified.replayVerified,
+        liveAttested: verified.liveAttested,
+        tasSuspect: verified.tasSuspect,
+        tasFlags: verified.tasFlags,
+        kinematicVerified: true,
+        trajectoryFingerprint: verified.fingerprint,
+      });
+    }
+
+    if (verifiedRecords.length > 0 && !avatar && this.endpoints.publicAppViewUrl) {
+      const prof = await fetchPublicProfile(did, this.endpoints.publicAppViewUrl);
+      if (prof) {
+        handle = prof.handle || handle;
+        avatar = sanitizeBlueskyAvatarUrl(prof.avatar);
+      }
+    }
+
+    for (const rec of verifiedRecords) {
+      const enriched: LapRecord = {
+        ...rec,
+        handle: rec.handle.startsWith('did:') ? sanitizeHandleText(handle) : rec.handle,
+        avatar: sanitizeBlueskyAvatarUrl(avatar ?? rec.avatar),
+      };
+      await this.putCachedRecord(enriched);
+    }
+
+    return { handle, avatar };
+  }
+
+  private async syncSingleRepo(did: string, allowLocalPds: boolean): Promise<boolean> {
+    try {
+      const existingMeta = await this.getRepoMeta(did);
+      let handle = existingMeta?.handle ?? did;
+      let pdsUrl = existingMeta?.pdsUrl ?? '';
+      let avatar = existingMeta?.avatar;
+
+      if (!pdsUrl) {
+        const mini = await resolveMiniDoc(did, this.endpoints);
+        handle = mini.handle;
+        pdsUrl = mini.pdsUrl;
+      }
+
+      let pdsOrigin: string;
+      try {
+        pdsOrigin = new URL(pdsUrl).origin;
+      } catch {
+        return false;
+      }
+      const coolUntil = this.pdsCooldowns.get(pdsOrigin) ?? 0;
+      if (Date.now() < coolUntil) {
+        return true;
+      }
+
+      const { records, rateLimited } = await listRepoLapRecords(did, pdsUrl, handle, 60, {
+        allowLocalPds,
+      });
+      if (rateLimited) {
+        this.pdsCooldowns.set(pdsOrigin, Date.now() + PDS_ORIGIN_COOLDOWN_MS);
+        return true;
+      }
+
+      const enrichedMeta = await this.verifyAndCacheRepoRecords(did, records, handle, avatar);
+      await this.putRepoMeta({
+        did,
+        handle: sanitizeHandleText(enrichedMeta.handle),
+        pdsUrl,
+        avatar: sanitizeBlueskyAvatarUrl(enrichedMeta.avatar),
+        lastSyncedMs: Date.now(),
+      });
+      return false;
+    } catch {
+      // Skip unreachable individual PDS cleanly so one offline host never stalls the leaderboard
+      return false;
+    }
+  }
+
   /**
    * Synchronize a bounded batch of ATProto player repositories directly in the browser:
    * - Calls Bluesky Relay `listReposByCollection` (1 page of up to 200 DIDs)
@@ -424,66 +579,15 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
       const follows = session ? await this.getFollowDidSet(opts?.force) : new Set<string>();
 
       // 1. Discover player DIDs from Bluesky's public Relay (bounded page of 200 at a time)
-      const shouldFetchRelayPage =
-        this.relayDids.length === 0 || (Boolean(opts?.loadMore) && !this.relayExhausted);
-      if (shouldFetchRelayPage) {
-        try {
-          const page = await listGlobalPlayerDids({
-            relayUrl: this.endpoints.relayUrl,
-            cursor: opts?.loadMore ? this.relayCursor : undefined,
-            limit: 200,
-          });
-          const existingSet = new Set(this.relayDids);
-          for (const did of page.dids) {
-            if (!existingSet.has(did)) {
-              existingSet.add(did);
-              this.relayDids.push(did);
-            }
-          }
-          this.relayCursor = page.cursor;
-          if (!page.cursor || page.dids.length === 0) {
-            this.relayExhausted = true;
-          }
-        } catch (err) {
-          this.status.error = err instanceof Error ? err.message : 'Could not reach ATProto Relay';
-        }
-      }
+      await this.fetchRelayDidPage(Boolean(opts?.loadMore));
 
-      // 2. Build priority-ordered candidate DID list (own DID -> friends -> remaining global DIDs)
-      const priorityDids: string[] = [];
-      const seen = new Set<string>();
-      const pushUnique = (did: string) => {
-        if (!seen.has(did)) {
-          seen.add(did);
-          priorityDids.push(did);
-        }
-      };
-
-      if (session) pushUnique(session.did);
-
-      const relaySet = new Set(this.relayDids);
-      for (const fDid of follows) {
-        // ONLY query followed accounts who actually hold Blue Sky Circuit records in the Relay!
-        // Never fan out to hundreds of non-playing Bluesky follows when the Relay has 0 players.
-        if (relaySet.has(fDid)) {
-          pushUnique(fDid);
-        }
-      }
-      if (!opts?.followingOnly) {
-        for (const rDid of this.relayDids) {
-          pushUnique(rDid);
-        }
-      }
-
-      // 3. Filter to stale/uncached DIDs & enforce strict per-sync budget (`maxReposPerSync`)
-      const staleDids: string[] = [];
-      for (const did of priorityDids) {
-        const meta = await this.getRepoMeta(did);
-        const isFresh = meta !== null && now - meta.lastSyncedMs < this.repoCacheTtlMs;
-        if (!isFresh || opts?.force) {
-          staleDids.push(did);
-        }
-      }
+      // 2-3. Build priority-ordered DID list & enforce strict per-sync budget (`maxReposPerSync`)
+      const { priorityCount, staleDids } = await this.collectStalePriorityDids(
+        session?.did,
+        follows,
+        now,
+        opts,
+      );
 
       const batch = staleDids.slice(0, this.maxReposPerSync);
       const remainingUnsynced = staleDids.length - batch.length;
@@ -497,86 +601,8 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
         while (true) {
           const i = cursorIdx++;
           if (i >= batch.length) break;
-          const did = batch[i];
-          try {
-            const existingMeta = await this.getRepoMeta(did);
-            let handle = existingMeta?.handle ?? did;
-            let pdsUrl = existingMeta?.pdsUrl ?? '';
-            let avatar = existingMeta?.avatar;
-
-            if (!pdsUrl) {
-              const mini = await resolveMiniDoc(did, this.endpoints);
-              handle = mini.handle;
-              pdsUrl = mini.pdsUrl;
-            }
-
-            let pdsOrigin = pdsUrl;
-            try {
-              pdsOrigin = new URL(pdsUrl).origin;
-            } catch {
-              continue;
-            }
-            const coolUntil = this.pdsCooldowns.get(pdsOrigin) ?? 0;
-            if (Date.now() < coolUntil) {
-              any429 = true;
-              continue;
-            }
-
-            const { records, rateLimited } = await listRepoLapRecords(did, pdsUrl, handle, 60, {
-              allowLocalPds,
-            });
-            if (rateLimited) {
-              any429 = true;
-              this.pdsCooldowns.set(pdsOrigin, Date.now() + PDS_ORIGIN_COOLDOWN_MS);
-              continue;
-            }
-
-            // Verify each record: Tier 1 deterministic Web Worker 120 Hz BSC2 re-simulation + SHA-256 chain
-            // when `inputProof` is present (hard-reject if forged!), falling back to Tier 2 10-gate kinematic check
-            // for legacy BSC1-only records.
-            const verifiedRecords: LapRecord[] = [];
-            for (const rec of records) {
-              const verified = await this.verifyUntrustedRecord(rec);
-              if (!verified.ok) continue;
-              verifiedRecords.push({
-                ...rec,
-                proofHash: verified.proofHash ?? rec.proofHash,
-                anchor: verified.anchor ?? rec.anchor,
-                replayVerified: verified.replayVerified,
-                liveAttested: verified.liveAttested,
-                tasSuspect: verified.tasSuspect,
-                tasFlags: verified.tasFlags,
-                kinematicVerified: true,
-                trajectoryFingerprint: verified.fingerprint,
-              });
-            }
-
-            if (verifiedRecords.length > 0 && !avatar && this.endpoints.publicAppViewUrl) {
-              const prof = await fetchPublicProfile(did, this.endpoints.publicAppViewUrl);
-              if (prof) {
-                handle = prof.handle || handle;
-                avatar = sanitizeBlueskyAvatarUrl(prof.avatar);
-              }
-            }
-
-            for (const rec of verifiedRecords) {
-              const enriched: LapRecord = {
-                ...rec,
-                handle: rec.handle.startsWith('did:') ? sanitizeHandleText(handle) : rec.handle,
-                avatar: sanitizeBlueskyAvatarUrl(avatar ?? rec.avatar),
-              };
-              await this.putCachedRecord(enriched);
-            }
-
-            await this.putRepoMeta({
-              did,
-              handle: sanitizeHandleText(handle),
-              pdsUrl,
-              avatar: sanitizeBlueskyAvatarUrl(avatar),
-              lastSyncedMs: Date.now(),
-            });
-          } catch {
-            // Skip unreachable individual PDS cleanly so one offline host never stalls the leaderboard
+          if (await this.syncSingleRepo(batch[i], allowLocalPds)) {
+            any429 = true;
           }
         }
       };
@@ -587,7 +613,7 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
       }
 
       this.status.rateLimited = any429;
-      const relevantCount = Math.max(this.relayDids.length, priorityDids.length);
+      const relevantCount = Math.max(this.relayDids.length, priorityCount);
       this.status.discoveredRepos = relevantCount;
       const cachedTotal = await this.countSyncedRepos();
       this.status.syncedRepos = Math.min(
