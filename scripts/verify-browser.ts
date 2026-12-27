@@ -66,6 +66,9 @@ const SCREENSHOT_DIR =
   process.env.BSC_SCREENSHOT_DIR ||
   (fs.existsSync(path.dirname(LOCAL_SHOT_DIR)) ? LOCAL_SHOT_DIR : path.join(os.tmpdir(), 'bsc-browser-shots'));
 
+const RACE_TIMEOUT = process.env.CI ? 60000 : 25000;
+const DRIVE_TIMEOUT = process.env.CI ? 45000 : 20000;
+
 function assert(cond: boolean, msg: string): void {
   if (!cond) throw new Error(`BROWSER CHECK FAILED: ${msg}`);
 }
@@ -409,9 +412,9 @@ async function run(): Promise<void> {
     await page.click('#car-picker-dialog [data-car-id="sarthe-proto-v12"]');
     await page.waitForTimeout(250);
     await page.click('[data-start-race]');
-    await page.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: 25000 });
+    await page.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: RACE_TIMEOUT });
     await page.keyboard.down('ArrowUp');
-    await page.waitForFunction(() => (window.__BSC_DEBUG__?.().speedKmh ?? 0) >= 120, null, { timeout: 20000 });
+    await page.waitForFunction(() => (window.__BSC_DEBUG__?.().speedKmh ?? 0) >= 120, null, { timeout: DRIVE_TIMEOUT });
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '10-race-frost-aurora.png') });
     await page.keyboard.up('ArrowUp');
     console.log('[PASS] Frost & Borealis Cup (Snow/Ice + Aurora) + Track/Garage <dialog> pickers verified');
@@ -435,9 +438,9 @@ async function run(): Promise<void> {
     await page.click('[data-mode="time-attack"]');
     await page.waitForTimeout(200);
     await page.click('[data-start-race]');
-    await page.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: 25000 });
+    await page.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: RACE_TIMEOUT });
     await page.keyboard.down('ArrowUp');
-    await page.waitForFunction(() => (window.__BSC_DEBUG__?.().speedKmh ?? 0) >= 130, null, { timeout: 20000 });
+    await page.waitForFunction(() => (window.__BSC_DEBUG__?.().speedKmh ?? 0) >= 130, null, { timeout: DRIVE_TIMEOUT });
     const taState = await page.evaluate(() => window.__BSC_DEBUG__?.());
     assert(taState?.activeGhostHandle === 'GOLD PAR', `Expected GOLD PAR ghost, got ${taState?.activeGhostHandle}`);
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '07-time-attack-ghost.png') });
@@ -453,16 +456,16 @@ async function run(): Promise<void> {
     await page.selectOption('[data-split-ai]', '0');
     await page.waitForTimeout(200);
     await page.click('[data-start-race]');
-    await page.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: 25000 });
+    await page.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: RACE_TIMEOUT });
     await page.keyboard.down('KeyW');
-    await page.waitForFunction(() => (window.__BSC_DEBUG__?.().humanSpeedsKmh?.[0] ?? 0) >= 90, null, { timeout: 20000 });
+    await page.waitForFunction(() => (window.__BSC_DEBUG__?.().humanSpeedsKmh?.[0] ?? 0) >= 90, null, { timeout: DRIVE_TIMEOUT });
     const p1Only = await page.evaluate(() => window.__BSC_DEBUG__?.());
     assert(
       p1Only?.humanCount === 2 && (p1Only.humanSpeedsKmh[0] ?? 0) >= 90 && (p1Only.humanSpeedsKmh[1] ?? 99) < 5,
       `Split-screen P1 isolation failed: ${JSON.stringify(p1Only?.humanSpeedsKmh)}`,
     );
     await page.keyboard.down('ArrowUp');
-    await page.waitForFunction(() => (window.__BSC_DEBUG__?.().humanSpeedsKmh?.[1] ?? 0) >= 85, null, { timeout: 20000 });
+    await page.waitForFunction(() => (window.__BSC_DEBUG__?.().humanSpeedsKmh?.[1] ?? 0) >= 85, null, { timeout: DRIVE_TIMEOUT });
     const bothSplit = await page.evaluate(() => window.__BSC_DEBUG__?.());
     await page.keyboard.up('KeyW');
     await page.keyboard.up('ArrowUp');
@@ -596,7 +599,7 @@ async function run(): Promise<void> {
     await atUriPage.goto(`${url}#ghost=${atUri}`, { waitUntil: 'networkidle' });
     await atUriPage.waitForFunction(() => window.__BSC_DEBUG__?.().gameMode === 'time-attack', null, { timeout: 25000 });
     await atUriPage.click('[data-start-race]');
-    await atUriPage.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: 25000 });
+    await atUriPage.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: RACE_TIMEOUT });
     const atState = await atUriPage.evaluate(() => window.__BSC_DEBUG__?.());
     assert(atState?.activeGhostHandle === 'mike10010100.com', `Expected AT-URI ghost mike10010100.com, got ${atState?.activeGhostHandle}`);
     await atUriPage.close();
@@ -651,7 +654,7 @@ async function run(): Promise<void> {
     await friendPage.click('#settings-dialog button[value="close"]');
     await friendPage.click('[data-mode="quick-race"]');
     await friendPage.click('[data-start-race]');
-    await friendPage.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: 25000 });
+    await friendPage.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: RACE_TIMEOUT });
     const touchVisible = await friendPage.locator('.touch-controls').isVisible();
     assert(touchVisible, 'Expected on-screen Touch Controls overlay visible when set to Always On');
     await friendPage.screenshot({ path: path.join(SCREENSHOT_DIR, '18-mobile-touch-controls.png') });

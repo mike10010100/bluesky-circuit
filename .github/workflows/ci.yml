@@ -33,6 +33,11 @@ jobs:
 
   e2e:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [browser, mobile, p2p]
+    name: e2e (${{ matrix.suite }})
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -48,6 +53,4 @@ jobs:
       - name: Install Playwright Chromium
         run: npx playwright-core install --with-deps chromium
       - run: npm run build
-      - run: npm run verify:browser
-      - run: npm run verify:mobile
-      - run: npm run verify:p2p
+      - run: npm run verify:${{ matrix.suite }}

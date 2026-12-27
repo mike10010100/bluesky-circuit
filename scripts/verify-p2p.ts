@@ -33,6 +33,8 @@ const SCREENSHOT_DIR =
   process.env.BSC_SCREENSHOT_DIR ||
   (fs.existsSync(path.dirname(LOCAL_SHOT_DIR)) ? LOCAL_SHOT_DIR : path.join(os.tmpdir(), 'bsc-p2p-shots'));
 
+const RACE_TIMEOUT = process.env.CI ? 60000 : 25000;
+
 function assert(cond: boolean, msg: string): void {
   if (!cond) throw new Error(`P2P VERIFY FAILED: ${msg}`);
 }
@@ -673,8 +675,8 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
 
     // Host clicks START LIVE RACE -> BOTH browsers launch into live synchronized P2P race!
     await hostA.page.click('[data-p2p-start-race]');
-    await hostA.page.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: 25000 });
-    await guestA.page.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: 25000 });
+    await hostA.page.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: RACE_TIMEOUT });
+    await guestA.page.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: RACE_TIMEOUT });
 
     // BOTH drivers floor the gas simultaneously -> real 20 Hz 48-byte binary telemetry packets cross WebRTC!
     await hostA.page.keyboard.down('ArrowUp');
