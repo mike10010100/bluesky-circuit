@@ -48,16 +48,16 @@ export function trackHasStuntFeatures(def: TrackDefinition): boolean {
   if (!f) {
     return def.controlPoints.some((p) => (p.loopRadius ?? 0) > 0);
   }
-  return Boolean(
+  return (
     (f.boostPads && f.boostPads.length > 0) ||
-      (f.ramps && f.ramps.length > 0) ||
-      (f.gaps && f.gaps.length > 0) ||
-      (f.splitDividers && f.splitDividers.length > 0) ||
-      (f.tunnels && f.tunnels.length > 0) ||
-      (f.drawbridges && f.drawbridges.length > 0) ||
-      (f.smashGates && f.smashGates.length > 0) ||
-      (f.hazards && f.hazards.length > 0) ||
-      def.controlPoints.some((p) => (p.loopRadius ?? 0) > 0),
+    (f.ramps && f.ramps.length > 0) ||
+    (f.gaps && f.gaps.length > 0) ||
+    (f.splitDividers && f.splitDividers.length > 0) ||
+    (f.tunnels && f.tunnels.length > 0) ||
+    (f.drawbridges && f.drawbridges.length > 0) ||
+    (f.smashGates && f.smashGates.length > 0) ||
+    (f.hazards && f.hazards.length > 0) ||
+    def.controlPoints.some((p) => (p.loopRadius ?? 0) > 0)
   );
 }
 
@@ -70,7 +70,7 @@ export function trackHasStuntFeatures(def: TrackDefinition): boolean {
  */
 export function evalDrawbridgeOpenFactor(db: DrawbridgeFeature, raceTimeSec: number): number {
   const period = Math.max(4.0, db.cycleSec);
-  const raw = ((raceTimeSec + db.phaseSec) % period + period) % period;
+  const raw = (((raceTimeSec + db.phaseSec) % period) + period) % period;
   const u = raw / period;
   if (u < 0.28) return 0;
   if (u < 0.64) {
@@ -106,11 +106,7 @@ export function isOnDrawbridgeBypass(
 /**
  * Compute whether lateral offset `d` is on a chasm gap's safe side bypass catwalk.
  */
-export function isOnGapBypass(
-  gap: ChasmGapFeature,
-  d: number,
-  roadHalfWidth: number,
-): boolean {
+export function isOnGapBypass(gap: ChasmGapFeature, d: number, roadHalfWidth: number): boolean {
   if (!gap.bypassSide) return false;
   const bw = gap.bypassWidth ?? 5.2;
   if (gap.bypassSide === 'left') {
@@ -154,6 +150,58 @@ export function evalRampHeight(ramp: KickerRampFeature, u: number): number {
   return ramp.height * (0.45 * u + 0.55 * u2);
 }
 
+interface StuntDeckSample {
+  floorY: number;
+  launchVy: number;
+  isRamp: boolean;
+  isDrawbridge: boolean;
+  drawbridgeOpen: number;
+  overGap: boolean;
+  gapEndFrac: number;
+  gapDropDepth: number;
+}
+
+function applyDrawbridgesToDeck(
+  drawbridges: DrawbridgeFeature[],
+  sFrac: number,
+  d: number,
+  roadHalfWidth: number,
+  trackLength: number,
+  raceTimeSec: number,
+  deck: StuntDeckSample,
+): void {
+  for (let i = 0; i < drawbridges.length; i++) {
+    const db = drawbridges[i];
+    const u = fracRangeProgress(sFrac, db.startFrac, db.endFrac);
+    if (u < 0 || isOnDrawbridgeBypass(db, d, roadHalfWidth)) continue;
+    const open = evalDrawbridgeOpenFactor(db, raceTimeSec);
+    deck.isDrawbridge = true;
+    deck.drawbridgeOpen = open;
+    if (open <= 0.04) continue;
+
+    const spanMeters =
+      (db.endFrac >= db.startFrac ? db.endFrac - db.startFrac : 1 - db.startFrac + db.endFrac) *
+      trackLength;
+    const leafSpan = Math.min(34.0, spanMeters * 0.56); // physical lifting leaf height-scaled for thrilling 8-14m jumps!
+    const angleRad = evalDrawbridgeAngleRad(db, raceTimeSec);
+    if (u <= 0.56) {
+      const leafU = u / 0.56;
+      const deckH = Math.min(11.5, leafU * leafSpan * detSin(angleRad));
+      deck.floorY = Math.max(deck.floorY, deckH);
+      if (leafU >= 0.8 && open >= 0.14) {
+        // Rising leaf shoots cars cleanly across the open gap!
+        const idealLaunch = 6.8 + clamp(open, 0, 1) * 7.2;
+        deck.launchVy = Math.max(deck.launchVy, idealLaunch);
+      }
+    } else if (open > 0.24) {
+      // Open drawbridge water/abyss gap behind the raised leaf!
+      deck.overGap = true;
+      deck.gapEndFrac = db.endFrac;
+      deck.gapDropDepth = 2.8;
+    }
+  }
+}
+
 /**
  * Evaluate the effective road deck elevation offset (from ramps or rising drawbridges) at (sFrac, d).
  * Returns `{ floorY, launchVy, isRamp, isDrawbridge, drawbridgeOpen }`.
@@ -165,24 +213,17 @@ export function sampleStuntDeckAt(
   roadHalfWidth: number,
   trackLength: number,
   raceTimeSec: number,
-): {
-  floorY: number;
-  launchVy: number;
-  isRamp: boolean;
-  isDrawbridge: boolean;
-  drawbridgeOpen: number;
-  overGap: boolean;
-  gapEndFrac: number;
-  gapDropDepth: number;
-} {
-  let floorY = 0;
-  let launchVy = 0;
-  let isRamp = false;
-  let isDrawbridge = false;
-  let drawbridgeOpen = 0;
-  let overGap = false;
-  let gapEndFrac = 0;
-  let gapDropDepth = 2.6;
+): StuntDeckSample {
+  const deck: StuntDeckSample = {
+    floorY: 0,
+    launchVy: 0,
+    isRamp: false,
+    isDrawbridge: false,
+    drawbridgeOpen: 0,
+    overGap: false,
+    gapEndFrac: 0,
+    gapDropDepth: 2.6,
+  };
 
   // 1. Kicker Ramps
   if (features.ramps) {
@@ -191,11 +232,11 @@ export function sampleStuntDeckAt(
       const u = fracRangeProgress(sFrac, r.startFrac, r.endFrac);
       if (u >= 0 && Math.abs(d - r.dCenter) <= r.halfWidth + 0.65) {
         const h = evalRampHeight(r, u);
-        if (h > floorY) {
-          floorY = h;
-          isRamp = true;
+        if (h > deck.floorY) {
+          deck.floorY = h;
+          deck.isRamp = true;
           if (u >= 0.84) {
-            launchVy = Math.max(launchVy, r.launchVy);
+            deck.launchVy = Math.max(deck.launchVy, r.launchVy);
           }
         }
       }
@@ -204,58 +245,42 @@ export function sampleStuntDeckAt(
 
   // 2. Timed Hydraulic Drawbridges (rise into launch ramps from startFrac -> mid, open gap past hinge lip!)
   if (features.drawbridges) {
-    for (let i = 0; i < features.drawbridges.length; i++) {
-      const db = features.drawbridges[i];
-      const u = fracRangeProgress(sFrac, db.startFrac, db.endFrac);
-      if (u >= 0 && !isOnDrawbridgeBypass(db, d, roadHalfWidth)) {
-        const open = evalDrawbridgeOpenFactor(db, raceTimeSec);
-        isDrawbridge = true;
-        drawbridgeOpen = open;
-        if (open > 0.04) {
-          const spanMeters =
-            ((db.endFrac >= db.startFrac ? db.endFrac - db.startFrac : 1 - db.startFrac + db.endFrac) *
-              trackLength);
-          const leafSpan = Math.min(34.0, spanMeters * 0.56); // physical lifting leaf height-scaled for thrilling 8-14m jumps!
-          const angleRad = evalDrawbridgeAngleRad(db, raceTimeSec);
-          if (u <= 0.56) {
-            const leafU = u / 0.56;
-            const deckH = Math.min(11.5, leafU * leafSpan * detSin(angleRad));
-            floorY = Math.max(floorY, deckH);
-            if (leafU >= 0.80 && open >= 0.14) {
-              // Rising leaf shoots cars cleanly across the open gap!
-              const idealLaunch = 6.8 + clamp(open, 0, 1) * 7.2;
-              launchVy = Math.max(launchVy, idealLaunch);
-            }
-          } else if (open > 0.24) {
-            // Open drawbridge water/abyss gap behind the raised leaf!
-            overGap = true;
-            gapEndFrac = db.endFrac;
-            gapDropDepth = 2.8;
-          }
-        }
-      }
-    }
+    applyDrawbridgesToDeck(
+      features.drawbridges,
+      sFrac,
+      d,
+      roadHalfWidth,
+      trackLength,
+      raceTimeSec,
+      deck,
+    );
   }
 
   // 3. Dedicated Chasm Gaps
   if (features.gaps) {
     for (let i = 0; i < features.gaps.length; i++) {
       const gap = features.gaps[i];
-      if (isFracInRange(sFrac, gap.startFrac, gap.endFrac) && !isOnGapBypass(gap, d, roadHalfWidth)) {
-        overGap = true;
-        gapEndFrac = gap.endFrac;
-        gapDropDepth = gap.dropDepth ?? 2.6;
+      if (
+        isFracInRange(sFrac, gap.startFrac, gap.endFrac) &&
+        !isOnGapBypass(gap, d, roadHalfWidth)
+      ) {
+        deck.overGap = true;
+        deck.gapEndFrac = gap.endFrac;
+        deck.gapDropDepth = gap.dropDepth ?? 2.6;
       }
     }
   }
 
-  return { floorY, launchVy, isRamp, isDrawbridge, drawbridgeOpen, overGap, gapEndFrac, gapDropDepth };
+  return deck;
 }
 
 /**
  * Evaluate tunnel enclosure intensity [0..1] at `sFrac` with smooth entry/exit fade.
  */
-export function evalTunnelFactorAtFrac(features: TrackStuntFeatures | undefined, sFrac: number): number {
+export function evalTunnelFactorAtFrac(
+  features: TrackStuntFeatures | undefined,
+  sFrac: number,
+): number {
   if (!features?.tunnels || features.tunnels.length === 0) return 0;
   let peak = 0;
   for (let i = 0; i < features.tunnels.length; i++) {

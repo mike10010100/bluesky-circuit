@@ -33,15 +33,19 @@ export class LocalLeaderboardProvider implements LeaderboardProvider {
     this.dbPromise = new Promise<IDBDatabase | null>((resolve) => {
       try {
         const req = indexedDB.open(DB_NAME, DB_VERSION);
-        req.onupgradeneeded = () => {
-          const db = req.result;
-          if (!db.objectStoreNames.contains(STORE_NAME)) {
-            const store = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
-            store.createIndex('by_track', 'trackId', { unique: false });
-          }
-        };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => resolve(null);
+        req.addEventListener(
+          'upgradeneeded',
+          () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(STORE_NAME)) {
+              const store = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+              store.createIndex('by_track', 'trackId', { unique: false });
+            }
+          },
+          { once: true },
+        );
+        req.addEventListener('success', () => resolve(req.result), { once: true });
+        req.addEventListener('error', () => resolve(null), { once: true });
       } catch {
         resolve(null);
       }
@@ -61,8 +65,10 @@ export class LocalLeaderboardProvider implements LeaderboardProvider {
           const tx = db.transaction(STORE_NAME, 'readonly');
           const idx = tx.objectStore(STORE_NAME).index('by_track');
           const req = idx.getAll(IDBKeyRange.only(trackId));
-          req.onsuccess = () => resolve((req.result as LapRecord[]) ?? []);
-          req.onerror = () => resolve([]);
+          req.addEventListener('success', () => resolve((req.result as LapRecord[]) ?? []), {
+            once: true,
+          });
+          req.addEventListener('error', () => resolve([]), { once: true });
         } catch {
           resolve([]);
         }
@@ -89,8 +95,10 @@ export class LocalLeaderboardProvider implements LeaderboardProvider {
         try {
           const tx = db.transaction(STORE_NAME, 'readonly');
           const req = tx.objectStore(STORE_NAME).getAll();
-          req.onsuccess = () => resolve((req.result as LapRecord[]) ?? []);
-          req.onerror = () => resolve([]);
+          req.addEventListener('success', () => resolve((req.result as LapRecord[]) ?? []), {
+            once: true,
+          });
+          req.addEventListener('error', () => resolve([]), { once: true });
         } catch {
           resolve([]);
         }
@@ -101,8 +109,7 @@ export class LocalLeaderboardProvider implements LeaderboardProvider {
 
   async submitRun(entry: Omit<LapRecord, 'uri' | 'createdAt'>): Promise<LapRecord> {
     const id =
-      entry.id ??
-      `local-${entry.trackId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      entry.id ?? `local-${entry.trackId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
     const record: LapRecord = {
       ...entry,
@@ -129,8 +136,8 @@ export class LocalLeaderboardProvider implements LeaderboardProvider {
       try {
         const tx = db.transaction(STORE_NAME, 'readwrite');
         tx.objectStore(STORE_NAME).put(record);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
+        tx.addEventListener('complete', () => resolve(), { once: true });
+        tx.addEventListener('error', () => resolve(), { once: true });
       } catch {
         this.memoryFallback.push(record);
         resolve();
@@ -148,8 +155,8 @@ export class LocalLeaderboardProvider implements LeaderboardProvider {
       try {
         const tx = db.transaction(STORE_NAME, 'readwrite');
         tx.objectStore(STORE_NAME).delete(id);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
+        tx.addEventListener('complete', () => resolve(), { once: true });
+        tx.addEventListener('error', () => resolve(), { once: true });
       } catch {
         resolve();
       }

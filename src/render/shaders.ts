@@ -1,28 +1,6 @@
 import * as THREE from 'three';
 import type { TrackThemePalette } from '../sim/types';
 
-export interface FacetShaderUniforms {
-  uSunDir: { value: THREE.Vector3 };
-  uSunColor: { value: THREE.Color };
-  uSkyColor: { value: THREE.Color };
-  uGroundColor: { value: THREE.Color };
-  uFogColor: { value: THREE.Color };
-  uFogDensity: { value: number };
-  uColor: { value: THREE.Color };
-  uEmissive: { value: THREE.Color };
-  uSpecStrength: { value: number };
-  uShininess: { value: number };
-  uRimStrength: { value: number };
-  uClearcoat: { value: number };
-  uMetallic: { value: number };
-  uFogScale: { value: number };
-  uOpacity: { value: number };
-  uIsNight: { value: number };
-  uHasMap: { value: number };
-  uMap: { value: THREE.Texture | null };
-  uAlphaTest: { value: number };
-}
-
 /**
  * Modern Hyper-Crisp '94 Sega Arcade Faceted ShaderMaterial (Virtua Racing × Horizon Chase × OutRun 2):
  * - Analytical per-triangle flat normals via dFdx/dFdy
@@ -224,8 +202,12 @@ export function createBuildingWindowMaterial(
       uFogDensity: { value: theme.fogDensity },
       uIsNight: { value: theme.isNight ? 1.0 : 0.0 },
       uIsNeon: { value: isNeon ? 1.0 : 0.0 },
-      uWinColorA: { value: new THREE.Color(opts?.windowColorA ?? (isNeon ? '#00f5ff' : '#ffd584')) },
-      uWinColorB: { value: new THREE.Color(opts?.windowColorB ?? (isNeon ? '#ff47a3' : '#7ac2f0')) },
+      uWinColorA: {
+        value: new THREE.Color(opts?.windowColorA ?? (isNeon ? '#00f5ff' : '#ffd584')),
+      },
+      uWinColorB: {
+        value: new THREE.Color(opts?.windowColorB ?? (isNeon ? '#ff47a3' : '#7ac2f0')),
+      },
       uFloorH: { value: opts?.floorHeight ?? (isNeon ? 4.4 : 3.2) },
       uWinStep: { value: opts?.windowSpacing ?? (isNeon ? 3.2 : 2.8) },
     },

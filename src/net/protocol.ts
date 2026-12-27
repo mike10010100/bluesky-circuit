@@ -1,7 +1,13 @@
 import { sanitizeRaceCc } from '../sim/surface';
 import type { Difficulty, RaceCc } from '../sim/types';
 import { sanitizeBlueskyAvatarUrl, sanitizeHandleText } from '../storage/atprotoAuth';
-import { crc32 } from '../storage/ghostCodec';
+import {
+  crc32,
+  deflateRaw,
+  fromBase64Url,
+  inflateRawBounded,
+  toBase64Url,
+} from '../sim/codecUtils';
 
 export const TELEMETRY_MAGIC = 0xb5;
 export const TELEMETRY_BYTES = 48;
@@ -9,9 +15,9 @@ export const P2P_OFFER_PREFIX = 'BSCR1:';
 export const P2P_ANSWER_PREFIX = 'BSCA1:';
 
 export interface TelemetryPacket {
-  slot: number;          // 0..7 human slot index
-  seq: number;           // 0..65535 wrapping packet sequence
-  simTimeMs: number;     // sender simulation race time (ms)
+  slot: number; // 0..7 human slot index
+  seq: number; // 0..65535 wrapping packet sequence
+  simTimeMs: number; // sender simulation race time (ms)
   s: number;
   d: number;
   yOffset: number;
@@ -20,15 +26,15 @@ export interface TelemetryPacket {
   vLat: number;
   yawVel: number;
   totalProgress: number;
-  steer: number;         // -1..1
+  steer: number; // -1..1
   rpm: number;
-  gear: number;          // 1..8
+  gear: number; // 1..8
   isDrifting: boolean;
   boosting: boolean;
   braking: boolean;
   finished: boolean;
-  lap: number;           // 0..255
-  bodyRoll: number;      // radians
+  lap: number; // 0..255
+  bodyRoll: number; // radians
 }
 
 export interface P2PPeerSummary {
@@ -264,100 +270,14 @@ export function isNewerSeq16(nextSeq: number, prevSeq: number): boolean {
 
 // ==================== COMPRESSED MANUAL INVITE CODE (BSCR1: / BSCA1:) ====================
 
-function toBase64Url(bytes: Uint8Array): string {
-  let bin = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
-
-function fromBase64Url(str: string): Uint8Array {
-  const cleaned = str.replace(/\s+/g, '');
-  if (!/^[A-Za-z0-9_-]+$/.test(cleaned)) {
-    throw new Error('Invite code contains invalid Base64URL characters');
-  }
-  const padLen = (4 - (cleaned.length % 4)) % 4;
-  const b64 = cleaned.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat(padLen);
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    out[i] = bin.charCodeAt(i);
-  }
-  return out;
-}
-
-async function deflateBytes(input: Uint8Array): Promise<{ bytes: Uint8Array; compressed: boolean }> {
-  if (typeof CompressionStream === 'undefined') {
-    return { bytes: input, compressed: false };
-  }
-  try {
-    const cs = new CompressionStream('deflate-raw');
-    const writer = cs.writable.getWriter();
-    const copy = new Uint8Array(input.byteLength);
-    copy.set(input);
-    const writeDone = writer.write(copy).then(() => writer.close());
-    const reader = cs.readable.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value) {
-        chunks.push(value);
-        total += value.byteLength;
-      }
-    }
-    await writeDone;
-    const out = new Uint8Array(total);
-    let off = 0;
-    for (const c of chunks) {
-      out.set(c, off);
-      off += c.byteLength;
-    }
-    return { bytes: out, compressed: true };
-  } catch {
-    return { bytes: input, compressed: false };
-  }
+async function deflateBytes(
+  input: Uint8Array,
+): Promise<{ bytes: Uint8Array; compressed: boolean }> {
+  return deflateRaw(input);
 }
 
 async function inflateBytes(input: Uint8Array): Promise<Uint8Array> {
-  if (typeof DecompressionStream === 'undefined') {
-    throw new Error('Browser lacks DecompressionStream support for invite codes');
-  }
-  const ds = new DecompressionStream('deflate-raw');
-  const writer = ds.writable.getWriter();
-  const copy = new Uint8Array(input.byteLength);
-  copy.set(input);
-  const writeDone = writer.write(copy).then(() => writer.close()).catch(() => {});
-  const reader = ds.readable.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value) {
-        total += value.byteLength;
-        if (total > 64 * 1024) {
-          throw new Error('Invite payload exceeds maximum allowed size');
-        }
-        chunks.push(value);
-      }
-    }
-    await writeDone;
-  } finally {
-    await reader.cancel().catch(() => {});
-    await writer.abort().catch(() => {});
-  }
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) {
-    out.set(c, off);
-    off += c.byteLength;
-  }
-  return out;
+  return inflateRawBounded(input, 64 * 1024, 'Invite payload exceeds maximum allowed size');
 }
 
 /**
@@ -390,7 +310,9 @@ export async function decodeManualSignalCode(rawInput: string): Promise<ManualSi
   const isOffer = cleaned.startsWith(P2P_OFFER_PREFIX);
   const isAnswer = cleaned.startsWith(P2P_ANSWER_PREFIX);
   if (!isOffer && !isAnswer) {
-    throw new Error(`Expected invite code starting with "${P2P_OFFER_PREFIX}" or "${P2P_ANSWER_PREFIX}"`);
+    throw new Error(
+      `Expected invite code starting with "${P2P_OFFER_PREFIX}" or "${P2P_ANSWER_PREFIX}"`,
+    );
   }
   const prefixLen = isOffer ? P2P_OFFER_PREFIX.length : P2P_ANSWER_PREFIX.length;
   const full = fromBase64Url(cleaned.slice(prefixLen));
@@ -432,9 +354,9 @@ export async function decodeManualSignalCode(rawInput: string): Promise<ManualSi
     v: 1,
     kind: parsed.kind,
     roomId: parsed.roomId.slice(0, 32),
-    handle: sanitizeHandleText(
-      typeof parsed.handle === 'string' && parsed.handle.trim() ? parsed.handle : 'RACER',
-    ).slice(0, 48),
+    handle:
+      (typeof parsed.handle === 'string' ? sanitizeHandleText(parsed.handle) : '').slice(0, 48) ||
+      'RACER',
     carId: typeof parsed.carId === 'string' && parsed.carId ? parsed.carId : 'vectra-f94',
     did: typeof parsed.did === 'string' ? parsed.did : undefined,
     avatar: sanitizeBlueskyAvatarUrl(typeof parsed.avatar === 'string' ? parsed.avatar : undefined),
@@ -451,16 +373,19 @@ export async function decodeManualSignalCode(rawInput: string): Promise<ManualSi
 // ==================== HASH ROUTING HELPERS (#race=...) ====================
 
 export type RaceInviteHashTarget =
-  | { kind: 'aturi'; value: string }
-  | { kind: 'code'; value: string };
+  { kind: 'aturi'; value: string } | { kind: 'code'; value: string };
 
 export function buildAtUriRaceInviteUrl(lobbyUri: string, baseHref?: string): string {
-  const base = (baseHref ?? (typeof window !== 'undefined' ? window.location.href : 'http://127.0.0.1:5173/')).split('#')[0];
+  const base = (
+    baseHref ?? (typeof window !== 'undefined' ? window.location.href : 'http://127.0.0.1:5173/')
+  ).split('#')[0];
   return `${base}#race=${lobbyUri}`;
 }
 
 export function buildCodeRaceInviteUrl(offerCode: string, baseHref?: string): string {
-  const base = (baseHref ?? (typeof window !== 'undefined' ? window.location.href : 'http://127.0.0.1:5173/')).split('#')[0];
+  const base = (
+    baseHref ?? (typeof window !== 'undefined' ? window.location.href : 'http://127.0.0.1:5173/')
+  ).split('#')[0];
   return `${base}#race=${offerCode}`;
 }
 

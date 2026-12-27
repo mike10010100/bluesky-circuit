@@ -1,11 +1,8 @@
 import type { BrowserOAuthClient, OAuthSession } from '@atproto/oauth-client-browser';
+import { readJsonBounded } from '../sim/codecUtils';
 import { ALLOWED_SIM_VERSIONS, getCanonicalCar, getCanonicalTrack } from '../sim/ghostVerifier';
 import type { LapRecord, TrackDefinition } from '../sim/types';
-import {
-  ATPROTO_TRACK_NSID,
-  encodeTrackCode,
-  validateAndBuildCustomTrack,
-} from './customTracks';
+import { ATPROTO_TRACK_NSID, encodeTrackCode, validateAndBuildCustomTrack } from './customTracks';
 import { computeLapVerificationHash } from './ghostCodec';
 import { ATPROTO_LAP_NSID } from './leaderboard';
 
@@ -26,7 +23,7 @@ const MAX_GHOST_CODE_LEN = 12_000;
 const MAX_PDS_JSON_BYTES = 512 * 1024; // 512 KB streaming byte cap against hostile PDS JSON bombs
 
 export function sanitizeHandleText(raw: string): string {
-  return String(raw)
+  return raw
     .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '')
     .trim()
     .slice(0, 64);
@@ -78,34 +75,60 @@ export function isSafePdsUrl(rawUrl: string, allowLocalOverride = false): boolea
  * Stream JSON response with a strict byte ceiling so a hostile PDS cannot OOM the browser tab.
  */
 async function readBoundedJson<T>(res: Response, maxBytes = MAX_PDS_JSON_BYTES): Promise<T> {
-  if (!res.body) {
-    return (await res.json()) as T;
-  }
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value) {
-        total += value.byteLength;
-        if (total > maxBytes) {
-          throw new Error(`PDS response exceeded ${maxBytes} byte safety cap`);
-        }
-        chunks.push(value);
+  return readJsonBounded<T>(res, maxBytes, `PDS response exceeded ${maxBytes} byte safety cap`);
+}
+
+async function fetchAtRecordWithSlingshotFallback(
+  did: string,
+  collection: string,
+  rkey: string,
+  endpoints?: AtprotoEndpoints,
+  resolveHandleOnHit = false,
+): Promise<{
+  data: { uri?: string; cid?: string; value?: unknown };
+  resolvedHandle: string;
+}> {
+  let data: { uri?: string; cid?: string; value?: unknown } | null = null;
+  let resolvedHandle = did;
+
+  const slingshot = endpoints?.pdsOverrideUrl
+    ? ''
+    : (endpoints?.slingshotUrl ?? DEFAULT_SLINGSHOT_URL).replace(/\/+$/, '');
+  const query = `repo=${encodeURIComponent(did)}&collection=${encodeURIComponent(collection)}&rkey=${encodeURIComponent(rkey)}`;
+
+  if (slingshot) {
+    try {
+      const sRes = await fetch(`${slingshot}/xrpc/com.atproto.repo.getRecord?${query}`, {
+        signal: AbortSignal.timeout(4000),
+      });
+      if (sRes.ok) {
+        data = await readBoundedJson<{ uri?: string; cid?: string; value?: unknown }>(sRes);
       }
+    } catch {
+      // fall through to direct sovereign PDS fetch
     }
-  } finally {
-    await reader.cancel().catch(() => {});
   }
-  const merged = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) {
-    merged.set(c, off);
-    off += c.byteLength;
+
+  if (!data) {
+    const mini = await resolveMiniDoc(did, endpoints);
+    resolvedHandle = mini.handle;
+    const res = await fetch(`${mini.pdsUrl}/xrpc/com.atproto.repo.getRecord?${query}`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) {
+      throw new Error(`Failed to fetch AT-URI record from PDS (HTTP ${res.status})`);
+    }
+    data = await readBoundedJson<{ uri?: string; cid?: string; value?: unknown }>(res);
+  } else if (resolveHandleOnHit) {
+    try {
+      const mini = await resolveMiniDoc(did, endpoints);
+      resolvedHandle = mini.handle;
+    } catch {
+      // keep DID fallback
+    }
   }
-  return JSON.parse(new TextDecoder().decode(merged)) as T;
+
+  return { data, resolvedHandle };
 }
 
 export interface AtprotoEndpoints {
@@ -169,6 +192,79 @@ function isSlug(s: string): boolean {
   return /^[A-Za-z0-9._-]{1,64}$/.test(s);
 }
 
+function validateLapSectorTimes(raw: unknown, lapMs: number): number[] | null {
+  const sectorMs: number[] = [];
+  if (Array.isArray(raw)) {
+    if (raw.length > 10) return null;
+    for (const item of raw) {
+      if (typeof item !== 'number' || !Number.isFinite(item) || item < 500 || item > 300_000) {
+        return null;
+      }
+      sectorMs.push(Math.round(item));
+    }
+  }
+  // Enforce monotonic sector times strictly below lapMs when 3 sectors are present
+  if (sectorMs.length === 3) {
+    if (!(sectorMs[0] < sectorMs[1] && sectorMs[1] < sectorMs[2] && sectorMs[2] < lapMs)) {
+      return null;
+    }
+  }
+  return sectorMs;
+}
+
+function validateBscPrefixedPayload(
+  raw: unknown,
+  prefix: string,
+  maxLen: number,
+  rejectNonString: boolean,
+): { ok: true; value?: string } | { ok: false } {
+  if (typeof raw === 'string' && raw.length > 0) {
+    if (raw.length > maxLen || !raw.startsWith(prefix)) return { ok: false };
+    const payload = raw.slice(prefix.length);
+    if (!payload || !/^[A-Za-z0-9_-]+$/.test(payload)) return { ok: false };
+    return { ok: true, value: raw };
+  }
+  if (rejectNonString && raw !== undefined && raw !== null && raw !== '') {
+    return { ok: false };
+  }
+  return { ok: true };
+}
+
+function validateProofHashField(raw: unknown): { ok: true; value?: string } | { ok: false } {
+  if (typeof raw === 'string' && raw.length > 0) {
+    if (!/^sha256-[0-9a-f]{64}$/.test(raw)) return { ok: false };
+    return { ok: true, value: raw };
+  }
+  if (raw !== undefined && raw !== null && raw !== '') {
+    return { ok: false };
+  }
+  return { ok: true };
+}
+
+function validateAnchorAndStamp(
+  rawAnchor: unknown,
+  rawStamp: unknown,
+): { anchor?: string; refereeStamp?: string } | null {
+  let anchor: string | undefined;
+  if (typeof rawAnchor === 'string' && rawAnchor.length > 0) {
+    if (
+      rawAnchor.length > 96 ||
+      !/^(drand:\d+:[0-9a-f]{16}|referee:[0-9a-f]{16,48})$/.test(rawAnchor)
+    ) {
+      return null;
+    }
+    anchor = rawAnchor;
+  }
+
+  let refereeStamp: string | undefined;
+  if (typeof rawStamp === 'string' && rawStamp.length > 0) {
+    if (rawStamp.length > 2048 || !rawStamp.startsWith('BSCS1:')) return null;
+    refereeStamp = rawStamp;
+  }
+
+  return { anchor, refereeStamp };
+}
+
 /**
  * Strict client-side schema & anti-cheat validator for `com.mike10010100.blueskycircuit.lap` records
  * coming from public PDSes or live Jetstream commits.
@@ -187,65 +283,23 @@ export function validateAtprotoLapValue(raw: unknown): ValidatedLapPayload | nul
   if (!ALLOWED_SIM_VERSIONS.has(simVersion)) return null;
   if (lapMs < MIN_LAP_MS || lapMs > MAX_LAP_MS) return null;
 
-  const sectorMs: number[] = [];
-  if (Array.isArray(v.sectorMs)) {
-    if (v.sectorMs.length > 10) return null;
-    for (const item of v.sectorMs) {
-      if (typeof item !== 'number' || !Number.isFinite(item) || item < 500 || item > 300_000) {
-        return null;
-      }
-      sectorMs.push(Math.round(item));
-    }
-  }
-  // Enforce monotonic sector times strictly below lapMs when 3 sectors are present
-  if (sectorMs.length === 3) {
-    if (!(sectorMs[0] < sectorMs[1] && sectorMs[1] < sectorMs[2] && sectorMs[2] < lapMs)) {
-      return null;
-    }
-  }
+  const sectorMs = validateLapSectorTimes(v.sectorMs, lapMs);
+  if (!sectorMs) return null;
 
-  let ghostCode: string | undefined;
-  if (typeof v.ghostCode === 'string' && v.ghostCode.length > 0) {
-    if (v.ghostCode.length > MAX_GHOST_CODE_LEN || !v.ghostCode.startsWith('BSC1:')) return null;
-    const payload = v.ghostCode.slice(5);
-    if (!payload || !/^[A-Za-z0-9_-]+$/.test(payload)) return null;
-    ghostCode = v.ghostCode;
-  }
+  const ghostCheck = validateBscPrefixedPayload(v.ghostCode, 'BSC1:', MAX_GHOST_CODE_LEN, false);
+  if (!ghostCheck.ok) return null;
 
-  let inputProof: string | undefined;
-  if (typeof v.inputProof === 'string' && v.inputProof.length > 0) {
-    if (v.inputProof.length > 48_000 || !v.inputProof.startsWith('BSC2:')) return null;
-    const payload = v.inputProof.slice(5);
-    if (!payload || !/^[A-Za-z0-9_-]+$/.test(payload)) return null;
-    inputProof = v.inputProof;
-  } else if (v.inputProof !== undefined && v.inputProof !== null && v.inputProof !== '') {
-    return null;
-  }
+  const proofCheck = validateBscPrefixedPayload(v.inputProof, 'BSC2:', 48_000, true);
+  if (!proofCheck.ok) return null;
 
-  let proofHash: string | undefined;
-  if (typeof v.proofHash === 'string' && v.proofHash.length > 0) {
-    if (!/^sha256-[0-9a-f]{64}$/.test(v.proofHash)) return null;
-    proofHash = v.proofHash;
-  } else if (v.proofHash !== undefined && v.proofHash !== null && v.proofHash !== '') {
-    return null;
-  }
+  const hashCheck = validateProofHashField(v.proofHash);
+  if (!hashCheck.ok) return null;
 
   // Reject dangling proofHash without BSC2 inputProof (prevents unproven hash injection)
-  if (proofHash && !inputProof) return null;
+  if (hashCheck.value && !proofCheck.value) return null;
 
-  let anchor: string | undefined;
-  if (typeof v.anchor === 'string' && v.anchor.length > 0) {
-    if (v.anchor.length > 96 || !/^(drand:\d+:[0-9a-f]{16}|referee:[0-9a-f]{16,48})$/.test(v.anchor)) {
-      return null;
-    }
-    anchor = v.anchor;
-  }
-
-  let refereeStamp: string | undefined;
-  if (typeof v.refereeStamp === 'string' && v.refereeStamp.length > 0) {
-    if (v.refereeStamp.length > 2048 || !v.refereeStamp.startsWith('BSCS1:')) return null;
-    refereeStamp = v.refereeStamp;
-  }
+  const attest = validateAnchorAndStamp(v.anchor, v.refereeStamp);
+  if (!attest) return null;
 
   const replayBlob =
     v.replayBlob && typeof v.replayBlob === 'object'
@@ -268,11 +322,11 @@ export function validateAtprotoLapValue(raw: unknown): ValidatedLapPayload | nul
     lapMs,
     sectorMs,
     simVersion,
-    ghostCode,
-    inputProof,
-    proofHash,
-    anchor,
-    refereeStamp,
+    ghostCode: ghostCheck.value,
+    inputProof: proofCheck.value,
+    proofHash: hashCheck.value,
+    anchor: attest.anchor,
+    refereeStamp: attest.refereeStamp,
     replayBlob,
     verifiedHash,
     handleHint,
@@ -370,7 +424,10 @@ export async function resolveMiniDoc(
         { signal: AbortSignal.timeout(4000) },
       );
       if (res.ok) {
-        const doc = await readBoundedJson<{ did?: string; handle?: string; pds?: string }>(res, 64 * 1024);
+        const doc = await readBoundedJson<{ did?: string; handle?: string; pds?: string }>(
+          res,
+          64 * 1024,
+        );
         if (doc.did && doc.pds && isSafePdsUrl(doc.pds)) {
           return {
             did: doc.did,
@@ -582,45 +639,13 @@ export async function fetchAtUriCustomTrack(
     throw new Error(`Expected collection ${ATPROTO_TRACK_NSID}, got ${collection}`);
   }
 
-  let data: { uri?: string; cid?: string; value?: unknown } | null = null;
-  let resolvedHandle = did;
-
-  const slingshot = endpoints?.pdsOverrideUrl
-    ? ''
-    : (endpoints?.slingshotUrl ?? DEFAULT_SLINGSHOT_URL).replace(/\/+$/, '');
-  if (slingshot) {
-    try {
-      const sUrl =
-        `${slingshot}/xrpc/com.atproto.repo.getRecord?repo=${encodeURIComponent(did)}` +
-        `&collection=${encodeURIComponent(collection)}&rkey=${encodeURIComponent(rkey)}`;
-      const sRes = await fetch(sUrl, { signal: AbortSignal.timeout(4000) });
-      if (sRes.ok) {
-        data = await readBoundedJson<{ uri?: string; cid?: string; value?: unknown }>(sRes);
-      }
-    } catch {
-      // fall through to direct sovereign PDS fetch
-    }
-  }
-
-  if (!data) {
-    const mini = await resolveMiniDoc(did, endpoints);
-    resolvedHandle = mini.handle;
-    const recUrl =
-      `${mini.pdsUrl}/xrpc/com.atproto.repo.getRecord?repo=${encodeURIComponent(did)}` +
-      `&collection=${encodeURIComponent(collection)}&rkey=${encodeURIComponent(rkey)}`;
-    const res = await fetch(recUrl, { signal: AbortSignal.timeout(5000) });
-    if (!res.ok) {
-      throw new Error(`PDS getRecord failed (HTTP ${res.status})`);
-    }
-    data = await readBoundedJson<{ uri?: string; cid?: string; value?: unknown }>(res);
-  } else {
-    try {
-      const mini = await resolveMiniDoc(did, endpoints);
-      resolvedHandle = mini.handle;
-    } catch {
-      // keep DID fallback
-    }
-  }
+  const { data, resolvedHandle } = await fetchAtRecordWithSlingshotFallback(
+    did,
+    collection,
+    rkey,
+    endpoints,
+    true,
+  );
 
   if (!data?.value || typeof data.value !== 'object') {
     throw new Error('Track record payload was empty or invalid');
@@ -735,50 +760,27 @@ export async function fetchAtUriLapRecord(
     throw new Error(`Expected collection ${ATPROTO_LAP_NSID}, got ${collection}`);
   }
 
-  let data: { uri?: string; cid?: string; value?: unknown } | null = null;
-  let resolvedHandle = did;
-
-  // 1. Try Slingshot fast edge cache unless test PDS override is active
-  const slingshot = endpoints?.pdsOverrideUrl
-    ? ''
-    : (endpoints?.slingshotUrl ?? DEFAULT_SLINGSHOT_URL).replace(/\/+$/, '');
-  if (slingshot) {
-    try {
-      const sUrl =
-        `${slingshot}/xrpc/com.atproto.repo.getRecord?repo=${encodeURIComponent(did)}` +
-        `&collection=${encodeURIComponent(collection)}&rkey=${encodeURIComponent(rkey)}`;
-      const sRes = await fetch(sUrl, { signal: AbortSignal.timeout(4000) });
-      if (sRes.ok) {
-        data = await readBoundedJson<{ uri?: string; cid?: string; value?: unknown }>(sRes);
-      }
-    } catch {
-      // Fall through to direct PDS lookup
-    }
-  }
-
-  // 2. Direct sovereign PDS lookup
-  if (!data) {
-    const mini = await resolveMiniDoc(did, endpoints);
-    resolvedHandle = mini.handle;
-    const recUrl =
-      `${mini.pdsUrl}/xrpc/com.atproto.repo.getRecord?repo=${encodeURIComponent(did)}` +
-      `&collection=${encodeURIComponent(collection)}&rkey=${encodeURIComponent(rkey)}`;
-    const res = await fetch(recUrl, { signal: AbortSignal.timeout(5000) });
-    if (!res.ok) {
-      throw new Error(`Failed to fetch AT-URI record from PDS (HTTP ${res.status})`);
-    }
-    data = await readBoundedJson<{ uri?: string; cid?: string; value?: unknown }>(res);
-  }
+  const { data, resolvedHandle } = await fetchAtRecordWithSlingshotFallback(
+    did,
+    collection,
+    rkey,
+    endpoints,
+  );
 
   const valid = validateAtprotoLapValue(data.value);
   if (!valid) {
     throw new Error('PDS record failed com.mike10010100.blueskycircuit.lap schema validation');
   }
 
-  const profile = await fetchPublicProfile(did, endpoints?.publicAppViewUrl ?? DEFAULT_PUBLIC_APPVIEW);
+  const profile = await fetchPublicProfile(
+    did,
+    endpoints?.publicAppViewUrl ?? DEFAULT_PUBLIC_APPVIEW,
+  );
   const finalHandle =
     profile?.handle ??
-    (endpoints?.pdsOverrideUrl && valid.handleHint ? valid.handleHint : sanitizeHandleText(resolvedHandle));
+    (endpoints?.pdsOverrideUrl && valid.handleHint
+      ? valid.handleHint
+      : sanitizeHandleText(resolvedHandle));
 
   return {
     id: data.uri ?? atUri,
@@ -873,38 +875,16 @@ export function buildBlueskyRaceInvitePost(params: {
 export async function fetchAtUriRecord(
   atUri: string,
   endpoints?: AtprotoEndpoints,
-): Promise<{ uri: string; cid?: string; did: string; collection: string; rkey: string; value: Record<string, unknown> }> {
+): Promise<{
+  uri: string;
+  cid?: string;
+  did: string;
+  collection: string;
+  rkey: string;
+  value: Record<string, unknown>;
+}> {
   const { did, collection, rkey } = parseAtUri(atUri);
-  let data: { uri?: string; cid?: string; value?: unknown } | null = null;
-
-  const slingshot = endpoints?.pdsOverrideUrl
-    ? ''
-    : (endpoints?.slingshotUrl ?? DEFAULT_SLINGSHOT_URL).replace(/\/+$/, '');
-  if (slingshot) {
-    try {
-      const sUrl =
-        `${slingshot}/xrpc/com.atproto.repo.getRecord?repo=${encodeURIComponent(did)}` +
-        `&collection=${encodeURIComponent(collection)}&rkey=${encodeURIComponent(rkey)}`;
-      const sRes = await fetch(sUrl, { signal: AbortSignal.timeout(4000) });
-      if (sRes.ok) {
-        data = await readBoundedJson<{ uri?: string; cid?: string; value?: unknown }>(sRes);
-      }
-    } catch {
-      // Fall through to direct PDS fetch
-    }
-  }
-
-  if (!data) {
-    const mini = await resolveMiniDoc(did, endpoints);
-    const recUrl =
-      `${mini.pdsUrl}/xrpc/com.atproto.repo.getRecord?repo=${encodeURIComponent(did)}` +
-      `&collection=${encodeURIComponent(collection)}&rkey=${encodeURIComponent(rkey)}`;
-    const res = await fetch(recUrl, { signal: AbortSignal.timeout(5000) });
-    if (!res.ok) {
-      throw new Error(`Failed to fetch AT-URI record from PDS (HTTP ${res.status})`);
-    }
-    data = await readBoundedJson<{ uri?: string; cid?: string; value?: unknown }>(res);
-  }
+  const { data } = await fetchAtRecordWithSlingshotFallback(did, collection, rkey, endpoints);
 
   if (!data.value || typeof data.value !== 'object') {
     throw new Error('PDS record payload is empty or invalid');
@@ -1135,7 +1115,9 @@ export class AtprotoAuthManager {
 
     if (!res.ok) {
       const errBody = await res.text().catch(() => '');
-      throw new Error(`PDS sign-in failed (HTTP ${res.status})${errBody ? `: ${errBody.slice(0, 140)}` : ''}`);
+      throw new Error(
+        `PDS sign-in failed (HTTP ${res.status})${errBody ? `: ${errBody.slice(0, 140)}` : ''}`,
+      );
     }
 
     const body = (await res.json()) as {
@@ -1193,8 +1175,7 @@ export class AtprotoAuthManager {
   private loadStoredAppPassSession(): StoredAppPassSession | null {
     try {
       const raw =
-        sessionStorage.getItem(APP_PASS_SESSION_KEY) ??
-        localStorage.getItem(APP_PASS_SESSION_KEY);
+        sessionStorage.getItem(APP_PASS_SESSION_KEY) ?? localStorage.getItem(APP_PASS_SESSION_KEY);
       if (!raw) return null;
       const parsed = JSON.parse(raw) as Partial<StoredAppPassSession>;
       if (parsed.did && parsed.pdsUrl && parsed.accessJwt && parsed.refreshJwt) {
@@ -1236,7 +1217,10 @@ export class AtprotoAuthManager {
 
     let res = await doFetch(this.appPassSession.accessJwt);
     if (res.status === 401 || res.status === 400) {
-      const cloneText = await res.clone().text().catch(() => '');
+      const cloneText = await res
+        .clone()
+        .text()
+        .catch(() => '');
       if (cloneText.includes('ExpiredToken') || res.status === 401) {
         const refreshed = await this.refreshAppPassToken();
         if (refreshed) {
@@ -1250,10 +1234,13 @@ export class AtprotoAuthManager {
   private async refreshAppPassToken(): Promise<boolean> {
     if (!this.appPassSession) return false;
     try {
-      const res = await fetch(`${this.appPassSession.pdsUrl}/xrpc/com.atproto.server.refreshSession`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${this.appPassSession.refreshJwt}` },
-      });
+      const res = await fetch(
+        `${this.appPassSession.pdsUrl}/xrpc/com.atproto.server.refreshSession`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${this.appPassSession.refreshJwt}` },
+        },
+      );
       if (!res.ok) return false;
       const body = (await res.json()) as { accessJwt: string; refreshJwt: string; handle?: string };
       this.appPassSession = {
@@ -1383,7 +1370,10 @@ export class AtprotoAuthManager {
     return { uri: out.uri, cid: out.cid, record };
   }
 
-  async uploadImageBlob(bytes: Uint8Array, mimeType = 'image/jpeg'): Promise<Record<string, unknown> | undefined> {
+  async uploadImageBlob(
+    bytes: Uint8Array,
+    mimeType = 'image/jpeg',
+  ): Promise<Record<string, unknown> | undefined> {
     if (!this.sessionInfo) return undefined;
     const copy = new Uint8Array(bytes.byteLength);
     copy.set(bytes);
@@ -1426,6 +1416,43 @@ export class AtprotoAuthManager {
     };
   }
 
+  private async createBlueskyFeedPost(params: {
+    info: AtprotoSessionInfo;
+    text: string;
+    facets: BlueskyRichTextFacet[];
+    embed: Record<string, unknown>;
+    errorLabel: string;
+  }): Promise<{ uri: string; cid: string; bskyUrl: string }> {
+    const res = await this.pdsFetch('/xrpc/com.atproto.repo.createRecord', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        repo: params.info.did,
+        collection: 'app.bsky.feed.post',
+        record: {
+          $type: 'app.bsky.feed.post',
+          text: params.text,
+          facets: params.facets,
+          embed: params.embed,
+          createdAt: new Date().toISOString(),
+        },
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`Failed ${params.errorLabel} (HTTP ${res.status}): ${errText.slice(0, 140)}`);
+    }
+
+    const out = (await res.json()) as { uri: string; cid: string };
+    const { rkey } = parseAtUri(out.uri);
+    return {
+      uri: out.uri,
+      cid: out.cid,
+      bskyUrl: `https://bsky.app/profile/${encodeURIComponent(params.info.handle)}/post/${encodeURIComponent(rkey)}`,
+    };
+  }
+
   /**
    * Publish an async Bluesky Challenge Post (`app.bsky.feed.post`) directly to the user's PDS
    * with rich-text link facets AND an `app.bsky.embed.external` social preview card with og-banner!
@@ -1445,34 +1472,13 @@ export class AtprotoAuthManager {
       title: `BLUE SKY CIRCUIT · Beat ${params.lapTimeStr} on ${params.trackName}!`,
       description: `Race @${info.handle}'s 20 Hz ghost in the ${params.carName} — instant browser-based 90s arcade racing on ATProto.`,
     });
-    const res = await this.pdsFetch('/xrpc/com.atproto.repo.createRecord', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        repo: info.did,
-        collection: 'app.bsky.feed.post',
-        record: {
-          $type: 'app.bsky.feed.post',
-          text,
-          facets,
-          embed,
-          createdAt: new Date().toISOString(),
-        },
-      }),
+    return this.createBlueskyFeedPost({
+      info,
+      text,
+      facets,
+      embed,
+      errorLabel: 'posting challenge to Bluesky',
     });
-
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(`Failed posting challenge to Bluesky (HTTP ${res.status}): ${errText.slice(0, 140)}`);
-    }
-
-    const out = (await res.json()) as { uri: string; cid: string };
-    const { rkey } = parseAtUri(out.uri);
-    return {
-      uri: out.uri,
-      cid: out.cid,
-      bskyUrl: `https://bsky.app/profile/${encodeURIComponent(info.handle)}/post/${encodeURIComponent(rkey)}`,
-    };
   }
 
   /**
@@ -1493,41 +1499,22 @@ export class AtprotoAuthManager {
       title: `LIVE P2P RACE · ${params.trackName} (${params.laps} Laps)`,
       description: `Click to join @${info.handle}'s live browser-to-browser WebRTC grid on Blue Sky Circuit — zero install, zero server!`,
     });
-    const res = await this.pdsFetch('/xrpc/com.atproto.repo.createRecord', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        repo: info.did,
-        collection: 'app.bsky.feed.post',
-        record: {
-          $type: 'app.bsky.feed.post',
-          text,
-          facets,
-          embed,
-          createdAt: new Date().toISOString(),
-        },
-      }),
+    return this.createBlueskyFeedPost({
+      info,
+      text,
+      facets,
+      embed,
+      errorLabel: 'posting live race invite',
     });
-
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(`Failed posting live race invite (HTTP ${res.status}): ${errText.slice(0, 140)}`);
-    }
-
-    const out = (await res.json()) as { uri: string; cid: string };
-    const { rkey } = parseAtUri(out.uri);
-    return {
-      uri: out.uri,
-      cid: out.cid,
-      bskyUrl: `https://bsky.app/profile/${encodeURIComponent(info.handle)}/post/${encodeURIComponent(rkey)}`,
-    };
   }
 
   /**
    * Publish a forged custom stunt track (`com.mike10010100.blueskycircuit.track`) directly
    * to the signed-in creator's sovereign Bluesky PDS!
    */
-  async publishCustomTrack(track: TrackDefinition): Promise<{ uri: string; cid: string; track: TrackDefinition }> {
+  async publishCustomTrack(
+    track: TrackDefinition,
+  ): Promise<{ uri: string; cid: string; track: TrackDefinition }> {
     const info = this.sessionInfo;
     if (!info) throw new Error('Sign in with Bluesky to publish custom tracks to your PDS');
 
@@ -1605,34 +1592,13 @@ export class AtprotoAuthManager {
       description: `${params.tagline} — Click to race this custom stunt track right in your browser on Blue Sky Circuit!`,
     });
 
-    const res = await this.pdsFetch('/xrpc/com.atproto.repo.createRecord', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        repo: info.did,
-        collection: 'app.bsky.feed.post',
-        record: {
-          $type: 'app.bsky.feed.post',
-          text,
-          facets,
-          embed,
-          createdAt: new Date().toISOString(),
-        },
-      }),
+    return this.createBlueskyFeedPost({
+      info,
+      text,
+      facets,
+      embed,
+      errorLabel: 'posting custom track to Bluesky',
     });
-
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(`Failed posting custom track to Bluesky (HTTP ${res.status}): ${errText.slice(0, 140)}`);
-    }
-
-    const out = (await res.json()) as { uri: string; cid: string };
-    const { rkey } = parseAtUri(out.uri);
-    return {
-      uri: out.uri,
-      cid: out.cid,
-      bskyUrl: `https://bsky.app/profile/${encodeURIComponent(info.handle)}/post/${encodeURIComponent(rkey)}`,
-    };
   }
 
   /**
@@ -1661,7 +1627,9 @@ export class AtprotoAuthManager {
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      throw new Error(`PDS createRecord (${collection}) failed (HTTP ${res.status}): ${errText.slice(0, 160)}`);
+      throw new Error(
+        `PDS createRecord (${collection}) failed (HTTP ${res.status}): ${errText.slice(0, 160)}`,
+      );
     }
     const out = (await res.json()) as { uri: string; cid: string };
     const { rkey } = parseAtUri(out.uri);

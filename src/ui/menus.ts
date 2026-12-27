@@ -1,3 +1,4 @@
+import { sanitizeBskyAvatarUrl, sanitizeHttpsUrl } from '../sim/codecUtils';
 import {
   applyRaceCcToSpec,
   CANONICAL_TIME_ATTACK_CC,
@@ -150,6 +151,598 @@ function offroadRating(car: CarSpec): number {
   return Math.max(18, Math.min(100, Math.round(computeOffroadAffinity(car.offroadGrip) * 86 + 14)));
 }
 
+function renderGroupedCarOptions(
+  allCars: CarSpec[],
+  selectedId: string,
+  order: readonly CarClass[] = ['A', 'B', 'C', 'D'],
+): string {
+  return order
+    .map((cls) => {
+      const group = allCars.filter((c) => c.carClass === cls);
+      return `<optgroup label="${CLASS_TIER_META[cls].label}">${group
+        .map(
+          (c) =>
+            `<option value="${escapeAttr(c.id)}" ${c.id === selectedId ? 'selected' : ''}>${escapeHtml(c.name)}</option>`,
+        )
+        .join('')}</optgroup>`;
+    })
+    .join('');
+}
+
+function renderDifficultySelect(difficulty: Difficulty): string {
+  return `
+    <label>
+      <span>DIFFICULTY</span>
+      <select data-diff>
+        <option value="novice" ${difficulty === 'novice' ? 'selected' : ''}>NOVICE</option>
+        <option value="pro" ${difficulty === 'pro' ? 'selected' : ''}>PRO</option>
+        <option value="ace" ${difficulty === 'ace' ? 'selected' : ''}>ACE</option>
+      </select>
+    </label>
+  `;
+}
+
+function renderQuickRaceConfig(settings: GameSettings): string {
+  return `
+    <div class="quick-config">
+      ${renderRaceCcSelect(settings.raceCc)}
+      ${renderDifficultySelect(settings.difficulty)}
+      <label>
+        <span>GRID SIZE</span>
+        <select data-grid>
+          <option value="0" ${settings.aiCount === 0 ? 'selected' : ''}>SOLO (1)</option>
+          <option value="11" ${settings.aiCount === 11 ? 'selected' : ''}>12 CARS</option>
+          <option value="23" ${settings.aiCount === 23 ? 'selected' : ''}>24 CARS</option>
+          <option value="29" ${settings.aiCount === 29 ? 'selected' : ''}>30 CARS</option>
+        </select>
+      </label>
+    </div>
+  `;
+}
+
+function renderChampionshipConfig(
+  activeCup: TrackCupDefinition,
+  cupTracksCount: number,
+  tracksCount: number,
+  progressCarsCount: number,
+  unlockedTracksCount: number,
+  unlockedCarsCount: number,
+  cupResult: SaveProgressData['cupResults'][string] | undefined,
+  settings: GameSettings,
+): string {
+  const statusPill = cupResult
+    ? `<span class="medal-badge medal-${cupResult.medal}">${cupResult.medal.toUpperCase()} · ${cupResult.bestPoints} PTS</span>`
+    : `<span class="pill">${unlockedTracksCount}/${tracksCount} TRK · ${unlockedCarsCount}/${progressCarsCount} CARS</span>`;
+  return `
+    <div class="mode-compact-block">
+      <div class="mode-info-top">
+        <strong>${escapeHtml(activeCup.name)} · ${cupTracksCount} ROUNDS</strong>
+        ${statusPill}
+      </div>
+      <div class="quick-config two-col">
+        ${renderRaceCcSelect(settings.raceCc)}
+        ${renderDifficultySelect(settings.difficulty)}
+      </div>
+    </div>
+  `;
+}
+
+function renderTimeAttackConfig(
+  activeTrack: TrackDefinition,
+  ghostTarget: GhostTargetKind,
+  importedGhost: GhostReplayData | null,
+  atprotoSession: AtprotoSessionInfo | null,
+  settings: GameSettings,
+): string {
+  const hasTrackGhost = Boolean(importedGhost && importedGhost.trackId === activeTrack.id);
+  const customLabel =
+    hasTrackGhost && importedGhost
+      ? `IMPORTED: ${importedGhost.handle} (${formatLapTime(importedGhost.lapMs)})`
+      : 'IMPORTED GHOST (NONE)';
+  return `
+    <div class="mode-compact-block">
+      <div class="mode-info-top">
+        <strong>TIME ATTACK · HOT LAP</strong>
+        <span class="pill">200CC STANDARD · GLOBAL PARITY</span>
+      </div>
+      <div class="quick-config two-col">
+        <label>
+          <span>RIVAL GHOST</span>
+          <select data-ghost-target>
+            <option value="gold" ${ghostTarget === 'gold' ? 'selected' : ''}>GOLD PAR (${formatLapTime(activeTrack.parTimesMs.gold)})</option>
+            <option value="silver" ${ghostTarget === 'silver' ? 'selected' : ''}>SILVER PAR (${formatLapTime(activeTrack.parTimesMs.silver)})</option>
+            <option value="bronze" ${ghostTarget === 'bronze' ? 'selected' : ''}>BRONZE PAR (${formatLapTime(activeTrack.parTimesMs.bronze)})</option>
+            <option value="pb" ${ghostTarget === 'pb' ? 'selected' : ''}>PERSONAL BEST</option>
+            <option value="custom" ${ghostTarget === 'custom' ? 'selected' : ''} ${!hasTrackGhost ? 'disabled' : ''}>${escapeHtml(customLabel)}</option>
+            <option value="none" ${ghostTarget === 'none' ? 'selected' : ''}>SOLO (NO GHOST)</option>
+          </select>
+        </label>
+        <label>
+          <span>RACER TAG</span>
+          <input type="text" maxlength="18" value="${escapeAttr(atprotoSession ? `@${atprotoSession.handle}` : settings.playerTag)}" data-player-tag placeholder="YOU" ${atprotoSession ? 'readonly' : ''} />
+        </label>
+      </div>
+    </div>
+  `;
+}
+
+function renderSplitScreenConfig(settings: GameSettings, splitAiCount: number): string {
+  return `
+    <div class="mode-compact-block">
+      <div class="quick-config">
+        ${renderRaceCcSelect(settings.raceCc)}
+        <label>
+          <span>SPLIT LAYOUT</span>
+          <select data-split-layout>
+            <option value="2p-horizontal" ${settings.splitLayout === '2p-horizontal' ? 'selected' : ''}>2P TOP / BOTTOM</option>
+            <option value="2p-vertical" ${settings.splitLayout === '2p-vertical' ? 'selected' : ''}>2P LEFT / RIGHT</option>
+            <option value="4p-quad" ${settings.splitLayout === '4p-quad' ? 'selected' : ''}>4P QUAD SPLIT</option>
+          </select>
+        </label>
+        <label>
+          <span>AI PACK</span>
+          <select data-split-ai>
+            <option value="0" ${splitAiCount === 0 ? 'selected' : ''}>HUMANS ONLY</option>
+            <option value="10" ${splitAiCount === 10 ? 'selected' : ''}>+10 AI CARS</option>
+            <option value="20" ${splitAiCount === 20 ? 'selected' : ''}>+20 AI CARS</option>
+          </select>
+        </label>
+      </div>
+      <div class="split-controls-hint">
+        P1: <kbd>WASD</kbd>+Space · P2: <kbd>Arrows</kbd>+RShift · + Multi-Gamepad
+      </div>
+    </div>
+  `;
+}
+
+function renderP2PModeConfig(
+  settings: GameSettings,
+  p2pSnapshot: P2PSessionSnapshot,
+  p2pLaps: number,
+  p2pAiCount: number,
+  p2pNoContact: boolean,
+): string {
+  const p2pActionsHtml =
+    p2pSnapshot.role !== 'idle'
+      ? `<button type="button" class="btn btn-primary" data-open-p2p-lobby>OPEN LOBBY (${escapeHtml(p2pSnapshot.roomId)})</button>`
+      : `
+        <button type="button" class="btn btn-bsky" data-host-p2p-atproto>HOST ATPROTO</button>
+        <button type="button" class="btn" data-host-p2p-manual>DIRECT CODE</button>
+      `;
+  return `
+    <div class="mode-compact-block">
+      <div class="quick-config two-col">
+        ${renderRaceCcSelect(settings.raceCc)}
+        <label>
+          <span>LAPS</span>
+          <select data-p2p-laps>
+            <option value="1" ${p2pLaps === 1 ? 'selected' : ''}>1 LAP</option>
+            <option value="3" ${p2pLaps === 3 ? 'selected' : ''}>3 LAPS</option>
+            <option value="5" ${p2pLaps === 5 ? 'selected' : ''}>5 LAPS</option>
+            <option value="10" ${p2pLaps === 10 ? 'selected' : ''}>10 LAPS</option>
+          </select>
+        </label>
+        <label>
+          <span>AI PACK</span>
+          <select data-p2p-ai>
+            <option value="0" ${p2pAiCount === 0 ? 'selected' : ''}>DUEL (0 AI)</option>
+            <option value="8" ${p2pAiCount === 8 ? 'selected' : ''}>+8 AI</option>
+            <option value="16" ${p2pAiCount === 16 ? 'selected' : ''}>+16 AI</option>
+          </select>
+        </label>
+        <label>
+          <span>COLLISION</span>
+          <select data-p2p-contact>
+            <option value="contact" ${!p2pNoContact ? 'selected' : ''}>FULL CONTACT</option>
+            <option value="ghost" ${p2pNoContact ? 'selected' : ''}>GHOST</option>
+          </select>
+        </label>
+      </div>
+      <div class="p2p-menu-actions">${p2pActionsHtml}</div>
+      <div class="import-row">
+        <input type="text" placeholder="Paste #race=at://... or BSCR1:... to join" data-p2p-join-input autocomplete="off" data-bwignore="true" />
+        <button type="button" class="btn btn-primary" data-p2p-join-btn>JOIN</button>
+      </div>
+      <div class="import-feedback" role="status" data-p2p-join-status></div>
+    </div>
+  `;
+}
+
+function renderModeConfigHtml(
+  state: MenuState,
+  activeCup: TrackCupDefinition,
+  cupTracksCount: number,
+  activeTrack: TrackDefinition,
+  unlockedTracksCount: number,
+  unlockedCarsCount: number,
+): string {
+  switch (state.activeMode) {
+    case 'quick-race':
+      return renderQuickRaceConfig(state.settings);
+    case 'championship':
+      return renderChampionshipConfig(
+        activeCup,
+        cupTracksCount,
+        state.tracks.length,
+        state.progressCars.length,
+        unlockedTracksCount,
+        unlockedCarsCount,
+        state.saveData.cupResults[activeCup.id],
+        state.settings,
+      );
+    case 'time-attack':
+      return renderTimeAttackConfig(
+        activeTrack,
+        state.ghostTarget,
+        state.importedGhost,
+        state.atprotoSession,
+        state.settings,
+      );
+    case 'split-screen':
+      return renderSplitScreenConfig(state.settings, state.splitAiCount);
+    case 'online-p2p':
+      return renderP2PModeConfig(
+        state.settings,
+        state.p2pSnapshot,
+        state.p2pLaps,
+        state.p2pAiCount,
+        state.p2pNoContact,
+      );
+    default:
+      return '';
+  }
+}
+
+function renderMachineHeroCard(params: {
+  isSplit: boolean;
+  isChamp: boolean;
+  splitPlayerCount: number;
+  splitCarIds: string[];
+  allCars: CarSpec[];
+  progressCars: CarSpec[];
+  activeCar: CarSpec;
+  unlockedCarsCount: number;
+  activeCcShortLabel: string;
+  topKmh: number;
+  unitTag: string;
+}): string {
+  const {
+    isSplit,
+    isChamp,
+    splitPlayerCount,
+    splitCarIds,
+    allCars,
+    progressCars,
+    activeCar,
+    unlockedCarsCount,
+    activeCcShortLabel,
+    topKmh,
+    unitTag,
+  } = params;
+  if (isSplit) {
+    const pickers = Array.from({ length: splitPlayerCount }, (_, slot) => {
+      const picked = splitCarIds[slot] ?? progressCars[slot % progressCars.length].id;
+      return `<label><span>P${slot + 1} CAR</span><select data-split-car="${slot}">${renderGroupedCarOptions(allCars, picked)}</select></label>`;
+    }).join('');
+    return `
+      <section class="lobby-card lobby-hero-card">
+        <div class="hero-card-head">
+          <span class="hero-kicker">SPLIT-SCREEN GARAGE</span>
+          <span class="pill">${splitPlayerCount} PLAYERS</span>
+        </div>
+        <div class="split-car-pickers">${pickers}</div>
+      </section>
+    `;
+  }
+
+  const tierMeta = CLASS_TIER_META[activeCar.carClass];
+  const garageLabel = isChamp
+    ? `${unlockedCarsCount}/${progressCars.length}`
+    : `${allCars.length} FLAGSHIP`;
+  return `
+    <section class="lobby-card lobby-hero-card">
+      <div class="hero-card-head">
+        <span class="hero-kicker">SELECTED MACHINE</span>
+        <span class="tier-pill tier-${activeCar.carClass.toLowerCase()}">${tierMeta.label}</span>
+      </div>
+      <div class="hero-title-row">
+        <span class="car-swatch" style="background:${activeCar.primaryColor};border-color:${activeCar.accentColor}"></span>
+        <div class="hero-title">${escapeHtml(activeCar.name)}</div>
+      </div>
+      <div class="hero-meta-row">
+        ${activeCar.traitBadge ? `<span class="trait-pill">${escapeHtml(activeCar.traitBadge)}</span>` : ''}
+        <span class="hero-sub">TOP ~${topKmh} ${unitTag} @ ${activeCcShortLabel}</span>
+      </div>
+      <div class="stat-bars compact-stats">
+        <div><span>SPD</span><i style="width:${activeCar.ratings.speed}%"></i></div>
+        <div><span>ACC</span><i style="width:${activeCar.ratings.accel}%"></i></div>
+        <div><span>HND</span><i style="width:${activeCar.ratings.handling}%"></i></div>
+        <div><span>DRF</span><i style="width:${activeCar.ratings.drift}%"></i></div>
+        <div><span>OFF</span><i class="bar-offroad" style="width:${offroadRating(activeCar)}%"></i></div>
+      </div>
+      <button type="button" class="btn hero-picker-btn" data-open-car-picker>
+        OPEN GARAGE (${garageLabel})
+      </button>
+    </section>
+  `;
+}
+
+function renderTrackHeroCard(params: {
+  activeCup: TrackCupDefinition;
+  activeTrack: TrackDefinition;
+  activeCar: CarSpec;
+  isSplit: boolean;
+  isChamp: boolean;
+  activeMedal: string;
+  activePb: LapRecord | undefined;
+  unlockedTracksCount: number;
+  tracksCount: number;
+}): string {
+  const {
+    activeCup,
+    activeTrack,
+    activeCar,
+    isSplit,
+    isChamp,
+    activeMedal,
+    activePb,
+    unlockedTracksCount,
+    tracksCount,
+  } = params;
+  const surfMeta = SURFACE_META[activeTrack.surface];
+  const activeTrackThumb = sanitizeDataImageUrl(renderTrackThumbnail(activeTrack));
+  const safeSurfSlug = safeSurfaceSlug(activeTrack.surface);
+  const activeTrackStats = getTrackPreviewStats(activeTrack);
+  const elevSuffix =
+    activeTrackStats.elevationGainMeters >= 4 ? ` · ▲${activeTrackStats.elevationGainMeters}M` : '';
+  const thumbHtml = activeTrackThumb
+    ? `<div class="track-thumb-frame lobby-track-thumb-frame">
+         <img class="track-thumb is-ready" src="${escapeAttr(activeTrackThumb)}" width="280" height="158" alt="${escapeAttr(activeTrack.name)} circuit map" />
+         <span class="track-thumb-stats">${(activeTrackStats.lengthMeters / 1000).toFixed(2)} KM${elevSuffix}</span>
+       </div>`
+    : '';
+  const medalSuffix = activeMedal !== 'none' ? ` · ${activeMedal.toUpperCase()}` : '';
+  const trackCountLabel = isChamp
+    ? `${unlockedTracksCount}/${tracksCount}`
+    : `${tracksCount} TRACKS`;
+  return `
+    <section class="lobby-card lobby-hero-card">
+      <div class="hero-card-head">
+        <span class="hero-kicker">${escapeHtml(activeCup.name)}</span>
+        <span class="surface-pill surface-${safeSurfSlug}">${escapeHtml(surfMeta.label)}</span>
+      </div>
+      ${thumbHtml}
+      <div class="hero-title">${escapeHtml(activeTrack.name)}</div>
+      <div class="hero-sub">${escapeHtml(activeTrack.location)} · ${activeTrack.laps} LAPS${medalSuffix}</div>
+      <div class="pick-pb">PB: <strong>${activePb ? formatLapTime(activePb.lapMs) : '--:--.--'}</strong> · GOLD: <span>${formatLapTime(activeTrack.parTimesMs.gold)}</span></div>
+      ${!isSplit ? renderSurfaceSynergy(activeTrack, activeCar) : ''}
+      <button type="button" class="btn hero-picker-btn" data-open-track-picker>
+        CHANGE CIRCUIT (${trackCountLabel})
+      </button>
+    </section>
+  `;
+}
+
+function renderAuthButton(atprotoSession: AtprotoSessionInfo | null): string {
+  if (!atprotoSession) {
+    return '<button type="button" class="btn btn-bsky" data-open-auth>SIGN IN · BLUESKY</button>';
+  }
+  const sessionAvatar = sanitizeBskyAvatarUrl(atprotoSession.avatar);
+  const avatarHtml = sessionAvatar
+    ? `<img class="bsky-avatar" src="${escapeAttr(sessionAvatar)}" alt="" />`
+    : '<span class="bsky-dot"></span>';
+  return `<button type="button" class="btn btn-bsky-signed" data-open-auth title="Connected to ${escapeAttr(atprotoSession.pdsUrl)}">
+      ${avatarHtml}
+      <span>@${escapeHtml(atprotoSession.handle)}</span>
+    </button>`;
+}
+
+function getDualSenseTransportShort(status?: DualSenseStatus): string {
+  if (status?.transport === 'bluetooth') return 'BT';
+  if (status?.transport === 'usb') return 'USB';
+  return 'HID';
+}
+
+function renderDualSenseButton(dualsenseStatus?: DualSenseStatus): string {
+  if (
+    !dualsenseStatus ||
+    !dualsenseStatus.webHidSupported ||
+    (!dualsenseStatus.connected && !dualsenseStatus.dualsenseGamepadDetected)
+  ) {
+    return '';
+  }
+  const dsTransportShort = getDualSenseTransportShort(dualsenseStatus);
+  const title = dualsenseStatus.connected
+    ? `PS5 DualSense adaptive triggers active (${dsTransportShort}) — click to pulse test`
+    : 'Enable full PS5 DualSense adaptive trigger resistance (USB / Bluetooth WebHID)';
+  const label = dualsenseStatus.connected ? `PS5 TRIGGERS · ${dsTransportShort}` : 'PS5 TRIGGERS';
+  return `<button type="button" class="btn btn-dualsense ${dualsenseStatus.connected ? 'active' : ''}" data-connect-dualsense title="${title}">${label}</button>`;
+}
+
+function renderDailyChallengeChip(dailyChallenge: DailyChallengeInfo | null): string {
+  if (!dailyChallenge) return '';
+  const badge = dailyChallenge.anchored ? `DRAND #${dailyChallenge.round} ✓` : 'DAILY';
+  return `<button type="button" class="daily-chip-btn" data-start-daily title="Play today's drand-anchored Daily Circuit Challenge">
+      <span class="daily-badge">${badge}</span>
+      <span class="daily-chip-text">${escapeHtml(dailyChallenge.track.name)} · ${escapeHtml(dailyChallenge.car.name)}</span>
+      <span class="daily-chip-go">PLAY →</span>
+    </button>`;
+}
+
+function buildStartButtonLabel(params: {
+  activeMode: GameMode;
+  p2pSnapshot: P2PSessionSnapshot;
+  atprotoSession: AtprotoSessionInfo | null;
+  activeCup: TrackCupDefinition;
+  cupTracksCount: number;
+  activeTrack: TrackDefinition;
+  activeCcMeta: (typeof RACE_CC_META)[RaceCc];
+  surfShortLabel: string;
+  splitPlayerCount: number;
+}): string {
+  const {
+    activeMode,
+    p2pSnapshot,
+    atprotoSession,
+    activeCup,
+    cupTracksCount,
+    activeTrack,
+    activeCcMeta,
+    surfShortLabel,
+    splitPlayerCount,
+  } = params;
+  const trackName = escapeHtml(activeTrack.name);
+  if (activeMode === 'online-p2p') {
+    if (p2pSnapshot.role !== 'idle') {
+      return `OPEN LIVE LOBBY <span>ROOM ${escapeHtml(p2pSnapshot.roomId)} · ${p2pSnapshot.peers.length} DRIVERS · ${RACE_CC_META[p2pSnapshot.config.raceCc].shortLabel}</span>`;
+    }
+    const prefix = atprotoSession ? 'HOST LIVE RACE' : 'HOST P2P CODE';
+    return `${prefix} <span>${trackName} · ${activeCcMeta.shortLabel}</span>`;
+  }
+  if (activeMode === 'championship') {
+    return `START ${escapeHtml(activeCup.name)} <span>${cupTracksCount} ROUNDS · ${activeCcMeta.shortLabel}</span>`;
+  }
+  if (activeMode === 'time-attack') {
+    return `START TIME ATTACK <span>${trackName} · 200CC · ${surfShortLabel}</span>`;
+  }
+  if (activeMode === 'split-screen') {
+    return `START ${splitPlayerCount}P SPLIT-SCREEN <span>${trackName} · ${activeCcMeta.shortLabel}</span>`;
+  }
+  return `START RACE <span>${trackName} · ${activeCcMeta.label}</span>`;
+}
+
+function bindP2PJoinControls(container: HTMLElement, callbacks: MenuCallbacks): void {
+  const p2pJoinBtn = container.querySelector<HTMLButtonElement>('[data-p2p-join-btn]');
+  const p2pJoinInput = container.querySelector<HTMLInputElement>('[data-p2p-join-input]');
+  const p2pJoinStatus = container.querySelector<HTMLElement>('[data-p2p-join-status]');
+  if (!p2pJoinBtn || !p2pJoinInput || !p2pJoinStatus) return;
+
+  p2pJoinBtn.addEventListener('click', async () => {
+    const val = p2pJoinInput.value.trim();
+    if (!val) {
+      p2pJoinStatus.textContent = 'Paste a #race=at://... invite URL or BSCR1:... code first.';
+      p2pJoinStatus.dataset.state = 'err';
+      return;
+    }
+    p2pJoinBtn.disabled = true;
+    p2pJoinStatus.textContent = 'Connecting P2P...';
+    p2pJoinStatus.dataset.state = 'ok';
+    const res = await callbacks.onJoinP2PInput(val);
+    p2pJoinBtn.disabled = false;
+    p2pJoinStatus.textContent = res.message;
+    p2pJoinStatus.dataset.state = res.ok ? 'ok' : 'err';
+    if (res.ok) p2pJoinInput.value = '';
+  });
+}
+
+function bindMainMenuEvents(
+  container: HTMLElement,
+  atprotoSession: AtprotoSessionInfo | null,
+  callbacks: MenuCallbacks,
+): void {
+  container.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => callbacks.onSelectMode(btn.dataset.mode as GameMode));
+  });
+  container
+    .querySelector('[data-open-track-picker]')
+    ?.addEventListener('click', () => callbacks.onOpenTrackPicker());
+  container
+    .querySelector('[data-open-car-picker]')
+    ?.addEventListener('click', () => callbacks.onOpenCarPicker());
+  container
+    .querySelector('[data-start-race]')!
+    .addEventListener('click', () => callbacks.onStartRace());
+  container
+    .querySelector('[data-start-daily]')
+    ?.addEventListener('click', () => callbacks.onStartDailyChallenge());
+  container
+    .querySelector('[data-open-settings]')!
+    .addEventListener('click', () => callbacks.onOpenSettings());
+  container
+    .querySelector('[data-open-controls]')
+    ?.addEventListener('click', () => callbacks.onOpenControls());
+  container
+    .querySelector('[data-open-auth]')
+    ?.addEventListener('click', () => callbacks.onOpenAuthDialog());
+  container
+    .querySelector('[data-connect-dualsense]')
+    ?.addEventListener('click', () => callbacks.onConnectDualSense?.());
+  container
+    .querySelector('[data-open-forge]')
+    ?.addEventListener('click', () => callbacks.onOpenTrackForge?.());
+  container.querySelectorAll('[data-open-ghost]').forEach((el) => {
+    el.addEventListener('click', () => callbacks.onOpenGhostDialog());
+  });
+  container
+    .querySelector('[data-enter-vr]')
+    ?.addEventListener('click', () => callbacks.onEnterVR());
+  container.querySelector<HTMLSelectElement>('[data-race-cc]')?.addEventListener('change', (e) => {
+    callbacks.onUpdateSettings({
+      raceCc: sanitizeRaceCc(Number((e.target as HTMLSelectElement).value)),
+    });
+  });
+  container.querySelector<HTMLSelectElement>('[data-diff]')?.addEventListener('change', (e) => {
+    callbacks.onUpdateSettings({ difficulty: (e.target as HTMLSelectElement).value as Difficulty });
+  });
+  container.querySelector<HTMLSelectElement>('[data-grid]')?.addEventListener('change', (e) => {
+    callbacks.onUpdateSettings({ aiCount: Number((e.target as HTMLSelectElement).value) });
+  });
+  container.querySelector<HTMLSelectElement>('[data-cam]')?.addEventListener('change', (e) => {
+    callbacks.onUpdateSettings({ cameraMode: (e.target as HTMLSelectElement).value as CameraMode });
+  });
+  container
+    .querySelector<HTMLInputElement>('[data-player-tag]')
+    ?.addEventListener('change', (e) => {
+      if (atprotoSession) return;
+      const val = (e.target as HTMLInputElement).value.trim().toUpperCase() || 'YOU';
+      callbacks.onUpdateSettings({ playerTag: val.slice(0, 12) });
+    });
+  container
+    .querySelector<HTMLSelectElement>('[data-ghost-target]')
+    ?.addEventListener('change', (e) => {
+      callbacks.onSelectGhostTarget((e.target as HTMLSelectElement).value as GhostTargetKind);
+    });
+  container
+    .querySelector<HTMLSelectElement>('[data-split-layout]')
+    ?.addEventListener('change', (e) => {
+      callbacks.onUpdateSettings({
+        splitLayout: (e.target as HTMLSelectElement).value as SplitScreenLayout,
+      });
+    });
+  container.querySelector<HTMLSelectElement>('[data-split-ai]')?.addEventListener('change', (e) => {
+    callbacks.onChangeSplitAi(Number((e.target as HTMLSelectElement).value));
+  });
+  container.querySelectorAll<HTMLSelectElement>('[data-split-car]').forEach((sel) => {
+    sel.addEventListener('change', (e) => {
+      callbacks.onSelectSplitCar(
+        Number(sel.dataset.splitCar),
+        (e.target as HTMLSelectElement).value,
+      );
+    });
+  });
+  container.querySelector<HTMLSelectElement>('[data-p2p-ai]')?.addEventListener('change', (e) => {
+    callbacks.onChangeP2PAi(Number((e.target as HTMLSelectElement).value));
+  });
+  container.querySelector<HTMLSelectElement>('[data-p2p-laps]')?.addEventListener('change', (e) => {
+    callbacks.onChangeP2PLaps(Number((e.target as HTMLSelectElement).value));
+  });
+  container
+    .querySelector<HTMLSelectElement>('[data-p2p-contact]')
+    ?.addEventListener('change', (e) => {
+      callbacks.onChangeP2PNoContact((e.target as HTMLSelectElement).value === 'ghost');
+    });
+  container
+    .querySelector('[data-host-p2p-atproto]')
+    ?.addEventListener('click', () => callbacks.onHostP2PAtproto());
+  container
+    .querySelector('[data-host-p2p-manual]')
+    ?.addEventListener('click', () => callbacks.onHostP2PManual());
+  container
+    .querySelector('[data-open-p2p-lobby]')
+    ?.addEventListener('click', () => callbacks.onOpenP2PDialog());
+  bindP2PJoinControls(container, callbacks);
+}
+
 export function renderMainMenu(
   container: HTMLElement,
   state: MenuState,
@@ -165,9 +758,6 @@ export function renderMainMenu(
     selectedTrackId,
     selectedCarId,
     splitCarIds,
-    splitAiCount,
-    ghostTarget,
-    importedGhost,
     settings,
     saveData,
     bestRecords,
@@ -176,9 +766,6 @@ export function renderMainMenu(
     atprotoSession,
     jetstreamConnected,
     p2pSnapshot,
-    p2pAiCount,
-    p2pLaps,
-    p2pNoContact,
     dailyChallenge,
     statusBanner,
   } = state;
@@ -193,269 +780,62 @@ export function renderMainMenu(
   const isP2P = activeMode === 'online-p2p';
 
   const surfMeta = SURFACE_META[activeTrack.surface];
-  const tierMeta = CLASS_TIER_META[activeCar.carClass];
   const activeCc: RaceCc = isTA ? CANONICAL_TIME_ATTACK_CC : sanitizeRaceCc(settings.raceCc);
   const activeCcMeta = RACE_CC_META[activeCc];
   const scaledActiveCar = applyRaceCcToSpec(activeCar, activeCc);
-  const activePb = bestRecords[activeTrack.id];
-  const activeMedal = saveData.trackMedals[activeTrack.id] ?? 'none';
-  const topKmh = Math.round(scaledActiveCar.topSpeed * (settings.speedUnit === 'mph' ? 2.23694 : 3.6));
+  const topKmh = Math.round(
+    scaledActiveCar.topSpeed * (settings.speedUnit === 'mph' ? 2.23694 : 3.6),
+  );
   const unitTag = settings.speedUnit === 'mph' ? 'MPH' : 'KM/H';
   const unlockedTracksCount = saveData.unlockedTrackIds.length;
   const unlockedCarsCount = saveData.unlockedCarIds.filter((id) =>
     progressCars.some((c) => c.id === id),
   ).length;
-
-  const cupResult = saveData.cupResults[activeCup.id];
   const splitPlayerCount = settings.splitLayout === '4p-quad' ? 4 : 2;
 
-  let modeConfigHtml = '';
-  if (activeMode === 'quick-race') {
-    modeConfigHtml = `
-      <div class="quick-config">
-        ${renderRaceCcSelect(settings.raceCc)}
-        <label>
-          <span>DIFFICULTY</span>
-          <select data-diff>
-            <option value="novice" ${settings.difficulty === 'novice' ? 'selected' : ''}>NOVICE</option>
-            <option value="pro" ${settings.difficulty === 'pro' ? 'selected' : ''}>PRO</option>
-            <option value="ace" ${settings.difficulty === 'ace' ? 'selected' : ''}>ACE</option>
-          </select>
-        </label>
-        <label>
-          <span>GRID SIZE</span>
-          <select data-grid>
-            <option value="0" ${settings.aiCount === 0 ? 'selected' : ''}>SOLO (1)</option>
-            <option value="11" ${settings.aiCount === 11 ? 'selected' : ''}>12 CARS</option>
-            <option value="23" ${settings.aiCount === 23 ? 'selected' : ''}>24 CARS</option>
-            <option value="29" ${settings.aiCount === 29 ? 'selected' : ''}>30 CARS</option>
-          </select>
-        </label>
-      </div>
-    `;
-  } else if (isChamp) {
-    modeConfigHtml = `
-      <div class="mode-compact-block">
-        <div class="mode-info-top">
-          <strong>${escapeHtml(activeCup.name)} · ${cupTracks.length} ROUNDS</strong>
-          ${cupResult ? `<span class="medal-badge medal-${cupResult.medal}">${cupResult.medal.toUpperCase()} · ${cupResult.bestPoints} PTS</span>` : `<span class="pill">${unlockedTracksCount}/${tracks.length} TRK · ${unlockedCarsCount}/${progressCars.length} CARS</span>`}
-        </div>
-        <div class="quick-config two-col">
-          ${renderRaceCcSelect(settings.raceCc)}
-          <label>
-            <span>DIFFICULTY</span>
-            <select data-diff>
-              <option value="novice" ${settings.difficulty === 'novice' ? 'selected' : ''}>NOVICE</option>
-              <option value="pro" ${settings.difficulty === 'pro' ? 'selected' : ''}>PRO</option>
-              <option value="ace" ${settings.difficulty === 'ace' ? 'selected' : ''}>ACE</option>
-            </select>
-          </label>
-        </div>
-      </div>
-    `;
-  } else if (isTA) {
-    const customLabel =
-      importedGhost && importedGhost.trackId === activeTrack.id
-        ? `IMPORTED: ${importedGhost.handle} (${formatLapTime(importedGhost.lapMs)})`
-        : 'IMPORTED GHOST (NONE)';
-    modeConfigHtml = `
-      <div class="mode-compact-block">
-        <div class="mode-info-top">
-          <strong>TIME ATTACK · HOT LAP</strong>
-          <span class="pill">200CC STANDARD · GLOBAL PARITY</span>
-        </div>
-        <div class="quick-config two-col">
-          <label>
-            <span>RIVAL GHOST</span>
-            <select data-ghost-target>
-              <option value="gold" ${ghostTarget === 'gold' ? 'selected' : ''}>GOLD PAR (${formatLapTime(activeTrack.parTimesMs.gold)})</option>
-              <option value="silver" ${ghostTarget === 'silver' ? 'selected' : ''}>SILVER PAR (${formatLapTime(activeTrack.parTimesMs.silver)})</option>
-              <option value="bronze" ${ghostTarget === 'bronze' ? 'selected' : ''}>BRONZE PAR (${formatLapTime(activeTrack.parTimesMs.bronze)})</option>
-              <option value="pb" ${ghostTarget === 'pb' ? 'selected' : ''}>PERSONAL BEST</option>
-              <option value="custom" ${ghostTarget === 'custom' ? 'selected' : ''} ${!(importedGhost && importedGhost.trackId === activeTrack.id) ? 'disabled' : ''}>${escapeHtml(customLabel)}</option>
-              <option value="none" ${ghostTarget === 'none' ? 'selected' : ''}>SOLO (NO GHOST)</option>
-            </select>
-          </label>
-          <label>
-            <span>RACER TAG</span>
-            <input type="text" maxlength="18" value="${escapeAttr(atprotoSession ? `@${atprotoSession.handle}` : settings.playerTag)}" data-player-tag placeholder="YOU" ${atprotoSession ? 'readonly' : ''} />
-          </label>
-        </div>
-      </div>
-    `;
-  } else if (isSplit) {
-    modeConfigHtml = `
-      <div class="mode-compact-block">
-        <div class="quick-config">
-          ${renderRaceCcSelect(settings.raceCc)}
-          <label>
-            <span>SPLIT LAYOUT</span>
-            <select data-split-layout>
-              <option value="2p-horizontal" ${settings.splitLayout === '2p-horizontal' ? 'selected' : ''}>2P TOP / BOTTOM</option>
-              <option value="2p-vertical" ${settings.splitLayout === '2p-vertical' ? 'selected' : ''}>2P LEFT / RIGHT</option>
-              <option value="4p-quad" ${settings.splitLayout === '4p-quad' ? 'selected' : ''}>4P QUAD SPLIT</option>
-            </select>
-          </label>
-          <label>
-            <span>AI PACK</span>
-            <select data-split-ai>
-              <option value="0" ${splitAiCount === 0 ? 'selected' : ''}>HUMANS ONLY</option>
-              <option value="10" ${splitAiCount === 10 ? 'selected' : ''}>+10 AI CARS</option>
-              <option value="20" ${splitAiCount === 20 ? 'selected' : ''}>+20 AI CARS</option>
-            </select>
-          </label>
-        </div>
-        <div class="split-controls-hint">
-          P1: <kbd>WASD</kbd>+Space · P2: <kbd>Arrows</kbd>+RShift · + Multi-Gamepad
-        </div>
-      </div>
-    `;
-  } else if (isP2P) {
-    const p2pActive = p2pSnapshot.role !== 'idle';
-    modeConfigHtml = `
-      <div class="mode-compact-block">
-        <div class="quick-config two-col">
-          ${renderRaceCcSelect(settings.raceCc)}
-          <label>
-            <span>LAPS</span>
-            <select data-p2p-laps>
-              <option value="1" ${p2pLaps === 1 ? 'selected' : ''}>1 LAP</option>
-              <option value="3" ${p2pLaps === 3 ? 'selected' : ''}>3 LAPS</option>
-              <option value="5" ${p2pLaps === 5 ? 'selected' : ''}>5 LAPS</option>
-              <option value="10" ${p2pLaps === 10 ? 'selected' : ''}>10 LAPS</option>
-            </select>
-          </label>
-          <label>
-            <span>AI PACK</span>
-            <select data-p2p-ai>
-              <option value="0" ${p2pAiCount === 0 ? 'selected' : ''}>DUEL (0 AI)</option>
-              <option value="8" ${p2pAiCount === 8 ? 'selected' : ''}>+8 AI</option>
-              <option value="16" ${p2pAiCount === 16 ? 'selected' : ''}>+16 AI</option>
-            </select>
-          </label>
-          <label>
-            <span>COLLISION</span>
-            <select data-p2p-contact>
-              <option value="contact" ${!p2pNoContact ? 'selected' : ''}>FULL CONTACT</option>
-              <option value="ghost" ${p2pNoContact ? 'selected' : ''}>GHOST</option>
-            </select>
-          </label>
-        </div>
-        <div class="p2p-menu-actions">
-          ${
-            p2pActive
-              ? `<button type="button" class="btn btn-primary" data-open-p2p-lobby>OPEN LOBBY (${escapeHtml(p2pSnapshot.roomId)})</button>`
-              : `
-                <button type="button" class="btn btn-bsky" data-host-p2p-atproto>HOST ATPROTO</button>
-                <button type="button" class="btn" data-host-p2p-manual>DIRECT CODE</button>
-              `
-          }
-        </div>
-        <div class="import-row">
-          <input type="text" placeholder="Paste #race=at://... or BSCR1:... to join" data-p2p-join-input autocomplete="off" data-bwignore="true" />
-          <button type="button" class="btn btn-primary" data-p2p-join-btn>JOIN</button>
-        </div>
-        <div class="import-feedback" role="status" data-p2p-join-status></div>
-      </div>
-    `;
-  }
-
-  const groupedCarOptions = (selectedId: string) =>
-    (['A', 'B', 'C', 'D'] as const)
-      .map((cls) => {
-        const group = allCars.filter((c) => c.carClass === cls);
-        return `<optgroup label="${CLASS_TIER_META[cls].label}">${group
-          .map((c) => `<option value="${c.id}" ${c.id === selectedId ? 'selected' : ''}>${escapeHtml(c.name)}</option>`)
-          .join('')}</optgroup>`;
-      })
-      .join('');
-
-  const machineHeroHtml = isSplit
-    ? `
-      <section class="lobby-card lobby-hero-card">
-        <div class="hero-card-head">
-          <span class="hero-kicker">SPLIT-SCREEN GARAGE</span>
-          <span class="pill">${splitPlayerCount} PLAYERS</span>
-        </div>
-        <div class="split-car-pickers">
-          ${Array.from({ length: splitPlayerCount }, (_, slot) => {
-            const picked = splitCarIds[slot] ?? progressCars[slot % progressCars.length].id;
-            return `<label><span>P${slot + 1} CAR</span><select data-split-car="${slot}">${groupedCarOptions(picked)}</select></label>`;
-          }).join('')}
-        </div>
-      </section>
-    `
-    : `
-      <section class="lobby-card lobby-hero-card">
-        <div class="hero-card-head">
-          <span class="hero-kicker">SELECTED MACHINE</span>
-          <span class="tier-pill tier-${activeCar.carClass.toLowerCase()}">${tierMeta.label}</span>
-        </div>
-        <div class="hero-title-row">
-          <span class="car-swatch" style="background:${activeCar.primaryColor};border-color:${activeCar.accentColor}"></span>
-          <div class="hero-title">${escapeHtml(activeCar.name)}</div>
-        </div>
-        <div class="hero-meta-row">
-          ${activeCar.traitBadge ? `<span class="trait-pill">${escapeHtml(activeCar.traitBadge)}</span>` : ''}
-          <span class="hero-sub">TOP ~${topKmh} ${unitTag} @ ${activeCcMeta.shortLabel}</span>
-        </div>
-        <div class="stat-bars compact-stats">
-          <div><span>SPD</span><i style="width:${activeCar.ratings.speed}%"></i></div>
-          <div><span>ACC</span><i style="width:${activeCar.ratings.accel}%"></i></div>
-          <div><span>HND</span><i style="width:${activeCar.ratings.handling}%"></i></div>
-          <div><span>DRF</span><i style="width:${activeCar.ratings.drift}%"></i></div>
-          <div><span>OFF</span><i class="bar-offroad" style="width:${offroadRating(activeCar)}%"></i></div>
-        </div>
-        <button type="button" class="btn hero-picker-btn" data-open-car-picker>
-          OPEN GARAGE (${isChamp ? `${unlockedCarsCount}/${progressCars.length}` : `${allCars.length} FLAGSHIP`})
-        </button>
-      </section>
-    `;
-
-  const authBtnHtml = atprotoSession
-    ? `<button type="button" class="btn btn-bsky-signed" data-open-auth title="Connected to ${escapeAttr(atprotoSession.pdsUrl)}">
-        ${atprotoSession.avatar ? `<img class="bsky-avatar" src="${escapeAttr(atprotoSession.avatar)}" alt="" />` : '<span class="bsky-dot"></span>'}
-        <span>@${escapeHtml(atprotoSession.handle)}</span>
-      </button>`
-    : `<button type="button" class="btn btn-bsky" data-open-auth>SIGN IN · BLUESKY</button>`;
-
-  const startBtnLabel = isP2P
-    ? p2pSnapshot.role !== 'idle'
-      ? `OPEN LIVE LOBBY <span>ROOM ${escapeHtml(p2pSnapshot.roomId)} · ${p2pSnapshot.peers.length} DRIVERS · ${RACE_CC_META[p2pSnapshot.config.raceCc].shortLabel}</span>`
-      : atprotoSession
-        ? `HOST LIVE RACE <span>${escapeHtml(activeTrack.name)} · ${activeCcMeta.shortLabel}</span>`
-        : `HOST P2P CODE <span>${escapeHtml(activeTrack.name)} · ${activeCcMeta.shortLabel}</span>`
-    : isChamp
-      ? `START ${escapeHtml(activeCup.name)} <span>${cupTracks.length} ROUNDS · ${activeCcMeta.shortLabel}</span>`
-      : isTA
-        ? `START TIME ATTACK <span>${escapeHtml(activeTrack.name)} · 200CC · ${surfMeta.shortLabel}</span>`
-        : isSplit
-          ? `START ${splitPlayerCount}P SPLIT-SCREEN <span>${escapeHtml(activeTrack.name)} · ${activeCcMeta.shortLabel}</span>`
-          : `START RACE <span>${escapeHtml(activeTrack.name)} · ${activeCcMeta.label}</span>`;
-
-  const dsTransportShort =
-    dualsenseStatus?.transport === 'bluetooth'
-      ? 'BT'
-      : dualsenseStatus?.transport === 'usb'
-        ? 'USB'
-        : 'HID';
-  const dualsenseBtnHtml =
-    dualsenseStatus &&
-    dualsenseStatus.webHidSupported &&
-    (dualsenseStatus.connected || dualsenseStatus.dualsenseGamepadDetected)
-      ? `<button type="button" class="btn btn-dualsense ${dualsenseStatus.connected ? 'active' : ''}" data-connect-dualsense title="${
-          dualsenseStatus.connected
-            ? `PS5 DualSense adaptive triggers active (${dsTransportShort}) — click to pulse test`
-            : 'Enable full PS5 DualSense adaptive trigger resistance (USB / Bluetooth WebHID)'
-        }">${
-          dualsenseStatus.connected
-            ? `PS5 TRIGGERS · ${dsTransportShort}`
-            : 'PS5 TRIGGERS'
-        }</button>`
-      : '';
-
-  const activeTrackThumb = renderTrackThumbnail(activeTrack);
-  const activeTrackStats = getTrackPreviewStats(activeTrack);
+  const modeConfigHtml = renderModeConfigHtml(
+    state,
+    activeCup,
+    cupTracks.length,
+    activeTrack,
+    unlockedTracksCount,
+    unlockedCarsCount,
+  );
+  const trackHeroHtml = renderTrackHeroCard({
+    activeCup,
+    activeTrack,
+    activeCar,
+    isSplit,
+    isChamp,
+    activeMedal: saveData.trackMedals[activeTrack.id] ?? 'none',
+    activePb: bestRecords[activeTrack.id],
+    unlockedTracksCount,
+    tracksCount: tracks.length,
+  });
+  const machineHeroHtml = renderMachineHeroCard({
+    isSplit,
+    isChamp,
+    splitPlayerCount,
+    splitCarIds,
+    allCars,
+    progressCars,
+    activeCar,
+    unlockedCarsCount,
+    activeCcShortLabel: activeCcMeta.shortLabel,
+    topKmh,
+    unitTag,
+  });
+  const startBtnLabel = buildStartButtonLabel({
+    activeMode,
+    p2pSnapshot,
+    atprotoSession,
+    activeCup,
+    cupTracksCount: cupTracks.length,
+    activeTrack,
+    activeCcMeta,
+    surfShortLabel: surfMeta.shortLabel,
+    splitPlayerCount,
+  });
 
   container.innerHTML = `
     <div class="menu-shell lobby-shell">
@@ -466,8 +846,8 @@ export function renderMainMenu(
             <h1 class="logo-title">BLUE SKY <span>CIRCUIT</span></h1>
           </div>
           <div class="header-actions">
-            ${authBtnHtml}
-            ${dualsenseBtnHtml}
+            ${renderAuthButton(atprotoSession)}
+            ${renderDualSenseButton(dualsenseStatus)}
             ${vrSupported ? '<button type="button" class="btn btn-primary" data-enter-vr>VR</button>' : ''}
             <button type="button" class="btn btn-forge-header" data-open-forge title="Build & share custom 3D stunt tracks on Bluesky PDS">🛠️ FORGE</button>
             <button type="button" class="btn btn-ghost" data-open-ghost>LEADERBOARD</button>
@@ -485,45 +865,15 @@ export function renderMainMenu(
             <button type="button" class="mode-tab ${isP2P ? 'active' : ''}" data-mode="online-p2p">ONLINE P2P ${p2pSnapshot.role !== 'idle' ? '●' : ''}</button>
           </nav>
 
-          ${
-            dailyChallenge
-              ? `<button type="button" class="daily-chip-btn" data-start-daily title="Play today's drand-anchored Daily Circuit Challenge">
-                  <span class="daily-badge">${dailyChallenge.anchored ? `DRAND #${dailyChallenge.round} ✓` : 'DAILY'}</span>
-                  <span class="daily-chip-text">${escapeHtml(dailyChallenge.track.name)} · ${escapeHtml(dailyChallenge.car.name)}</span>
-                  <span class="daily-chip-go">PLAY →</span>
-                </button>`
-              : ''
-          }
+          ${renderDailyChallengeChip(dailyChallenge)}
         </div>
 
         ${statusBanner ? `<div class="menu-toast" role="status">${escapeHtml(statusBanner)}</div>` : ''}
       </div>
 
       <div class="lobby-dock">
-        <section class="lobby-card lobby-hero-card">
-          <div class="hero-card-head">
-            <span class="hero-kicker">${escapeHtml(activeCup.name)}</span>
-            <span class="surface-pill surface-${activeTrack.surface}">${surfMeta.label}</span>
-          </div>
-          ${
-            activeTrackThumb
-              ? `<div class="track-thumb-frame lobby-track-thumb-frame">
-                  <img class="track-thumb is-ready" src="${activeTrackThumb}" width="280" height="158" alt="${escapeAttr(activeTrack.name)} circuit map" />
-                  <span class="track-thumb-stats">${(activeTrackStats.lengthMeters / 1000).toFixed(2)} KM${activeTrackStats.elevationGainMeters >= 4 ? ` · ▲${activeTrackStats.elevationGainMeters}M` : ''}</span>
-                </div>`
-              : ''
-          }
-          <div class="hero-title">${escapeHtml(activeTrack.name)}</div>
-          <div class="hero-sub">${escapeHtml(activeTrack.location)} · ${activeTrack.laps} LAPS${activeMedal !== 'none' ? ` · ${activeMedal.toUpperCase()}` : ''}</div>
-          <div class="pick-pb">PB: <strong>${activePb ? formatLapTime(activePb.lapMs) : '--:--.--'}</strong> · GOLD: <span>${formatLapTime(activeTrack.parTimesMs.gold)}</span></div>
-          ${!isSplit ? renderSurfaceSynergy(activeTrack, activeCar) : ''}
-          <button type="button" class="btn hero-picker-btn" data-open-track-picker>
-            CHANGE CIRCUIT (${isChamp ? `${unlockedTracksCount}/${tracks.length}` : `${tracks.length} TRACKS`})
-          </button>
-        </section>
-
+        ${trackHeroHtml}
         ${machineHeroHtml}
-
         <section class="lobby-card lobby-launch-card">
           ${modeConfigHtml}
           <button type="button" class="btn btn-start" data-start-race>${startBtnLabel}</button>
@@ -532,86 +882,79 @@ export function renderMainMenu(
     </div>
   `;
 
-  container.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((btn) => {
-    btn.addEventListener('click', () => callbacks.onSelectMode(btn.dataset.mode as GameMode));
-  });
-  container.querySelector('[data-open-track-picker]')?.addEventListener('click', () => callbacks.onOpenTrackPicker());
-  container.querySelector('[data-open-car-picker]')?.addEventListener('click', () => callbacks.onOpenCarPicker());
-  container.querySelector('[data-start-race]')!.addEventListener('click', () => callbacks.onStartRace());
-  container.querySelector('[data-start-daily]')?.addEventListener('click', () => callbacks.onStartDailyChallenge());
-  container.querySelector('[data-open-settings]')!.addEventListener('click', () => callbacks.onOpenSettings());
-  container.querySelector('[data-open-controls]')?.addEventListener('click', () => callbacks.onOpenControls());
-  container.querySelector('[data-open-auth]')?.addEventListener('click', () => callbacks.onOpenAuthDialog());
-  container.querySelector('[data-connect-dualsense]')?.addEventListener('click', () => callbacks.onConnectDualSense?.());
-  container.querySelector('[data-open-forge]')?.addEventListener('click', () => callbacks.onOpenTrackForge?.());
-  container.querySelectorAll('[data-open-ghost]').forEach((el) => {
-    el.addEventListener('click', () => callbacks.onOpenGhostDialog());
-  });
-  container.querySelector('[data-enter-vr]')?.addEventListener('click', () => callbacks.onEnterVR());
-  container.querySelector<HTMLSelectElement>('[data-race-cc]')?.addEventListener('change', (e) => {
-    callbacks.onUpdateSettings({ raceCc: sanitizeRaceCc(Number((e.target as HTMLSelectElement).value)) });
-  });
-  container.querySelector<HTMLSelectElement>('[data-diff]')?.addEventListener('change', (e) => {
-    callbacks.onUpdateSettings({ difficulty: (e.target as HTMLSelectElement).value as Difficulty });
-  });
-  container.querySelector<HTMLSelectElement>('[data-grid]')?.addEventListener('change', (e) => {
-    callbacks.onUpdateSettings({ aiCount: Number((e.target as HTMLSelectElement).value) });
-  });
-  container.querySelector<HTMLSelectElement>('[data-cam]')?.addEventListener('change', (e) => {
-    callbacks.onUpdateSettings({ cameraMode: (e.target as HTMLSelectElement).value as CameraMode });
-  });
-  container.querySelector<HTMLInputElement>('[data-player-tag]')?.addEventListener('change', (e) => {
-    if (atprotoSession) return;
-    const val = (e.target as HTMLInputElement).value.trim().toUpperCase() || 'YOU';
-    callbacks.onUpdateSettings({ playerTag: val.slice(0, 12) });
-  });
-  container.querySelector<HTMLSelectElement>('[data-ghost-target]')?.addEventListener('change', (e) => {
-    callbacks.onSelectGhostTarget((e.target as HTMLSelectElement).value as GhostTargetKind);
-  });
-  container.querySelector<HTMLSelectElement>('[data-split-layout]')?.addEventListener('change', (e) => {
-    callbacks.onUpdateSettings({ splitLayout: (e.target as HTMLSelectElement).value as SplitScreenLayout });
-  });
-  container.querySelector<HTMLSelectElement>('[data-split-ai]')?.addEventListener('change', (e) => {
-    callbacks.onChangeSplitAi(Number((e.target as HTMLSelectElement).value));
-  });
-  container.querySelectorAll<HTMLSelectElement>('[data-split-car]').forEach((sel) => {
-    sel.addEventListener('change', (e) => {
-      callbacks.onSelectSplitCar(Number(sel.dataset.splitCar), (e.target as HTMLSelectElement).value);
-    });
-  });
-  container.querySelector<HTMLSelectElement>('[data-p2p-ai]')?.addEventListener('change', (e) => {
-    callbacks.onChangeP2PAi(Number((e.target as HTMLSelectElement).value));
-  });
-  container.querySelector<HTMLSelectElement>('[data-p2p-laps]')?.addEventListener('change', (e) => {
-    callbacks.onChangeP2PLaps(Number((e.target as HTMLSelectElement).value));
-  });
-  container.querySelector<HTMLSelectElement>('[data-p2p-contact]')?.addEventListener('change', (e) => {
-    callbacks.onChangeP2PNoContact((e.target as HTMLSelectElement).value === 'ghost');
-  });
-  container.querySelector('[data-host-p2p-atproto]')?.addEventListener('click', () => callbacks.onHostP2PAtproto());
-  container.querySelector('[data-host-p2p-manual]')?.addEventListener('click', () => callbacks.onHostP2PManual());
-  container.querySelector('[data-open-p2p-lobby]')?.addEventListener('click', () => callbacks.onOpenP2PDialog());
-  const p2pJoinBtn = container.querySelector<HTMLButtonElement>('[data-p2p-join-btn]');
-  const p2pJoinInput = container.querySelector<HTMLInputElement>('[data-p2p-join-input]');
-  const p2pJoinStatus = container.querySelector<HTMLElement>('[data-p2p-join-status]');
-  if (p2pJoinBtn && p2pJoinInput && p2pJoinStatus) {
-    p2pJoinBtn.addEventListener('click', async () => {
-      const val = p2pJoinInput.value.trim();
-      if (!val) {
-        p2pJoinStatus.textContent = 'Paste a #race=at://... invite URL or BSCR1:... code first.';
-        p2pJoinStatus.dataset.state = 'err';
-        return;
-      }
-      p2pJoinBtn.disabled = true;
-      p2pJoinStatus.textContent = 'Connecting P2P...';
-      p2pJoinStatus.dataset.state = 'ok';
-      const res = await callbacks.onJoinP2PInput(val);
-      p2pJoinBtn.disabled = false;
-      p2pJoinStatus.textContent = res.message;
-      p2pJoinStatus.dataset.state = res.ok ? 'ok' : 'err';
-      if (res.ok) p2pJoinInput.value = '';
-    });
-  }
+  bindMainMenuEvents(container, atprotoSession, callbacks);
+}
+
+function renderTrackPickerCard(
+  t: TrackDefinition,
+  ctx: {
+    isChamp: boolean;
+    selectedTrackId: string;
+    saveData: SaveProgressData;
+    bestRecords: Record<string, LapRecord>;
+    getTrackThumbnail?: (trackId: string) => string | undefined;
+  },
+): string {
+  const pb = ctx.bestRecords[t.id];
+  const medal = ctx.saveData.trackMedals[t.id] ?? 'none';
+  const unlocked =
+    !ctx.isChamp ||
+    ctx.saveData.unlockedTrackIds.includes(t.id) ||
+    Boolean(t.isStunt) ||
+    Boolean(t.isCustom);
+  const selected = t.id === ctx.selectedTrackId ? 'selected' : '';
+  const surf = SURFACE_META[t.surface];
+  const stuntPill = t.isCustom
+    ? `<span class="stunt-pill forge-pill">${t.atUri ? '🦋 PDS' : '🛠️ FORGE'}</span>`
+    : t.isStunt
+      ? '<span class="stunt-pill">⚡ STUNT</span>'
+      : '';
+  const medalTag =
+    medal !== 'none'
+      ? `<span class="medal-badge medal-${medal}">${medal.toUpperCase()}</span>`
+      : '';
+  const lockTag = !unlocked ? '<span class="lock-tag">LOCKED IN CUP</span>' : '';
+  const cachedThumb = sanitizeDataImageUrl(
+    ctx.getTrackThumbnail?.(t.id) ?? getCachedTrackThumbnail(t.id),
+  );
+  const safeSurfSlug = safeSurfaceSlug(t.surface);
+  const stats = getTrackPreviewStats(t);
+  const elevText = stats.elevationGainMeters >= 4 ? ` · ▲${stats.elevationGainMeters}M` : '';
+  const statsLabel = `${(stats.lengthMeters / 1000).toFixed(2)} KM${elevText}`;
+  const authorLine = t.authorHandle ? ` · @${escapeHtml(t.authorHandle)}` : '';
+  const customActions = t.isCustom
+    ? `<div class="custom-track-actions">
+        <button type="button" class="btn btn-sm" data-edit-custom-track="${t.id}">🛠️ EDIT / REMIX</button>
+        <button type="button" class="btn btn-sm btn-danger" data-delete-custom-track="${t.id}">DELETE</button>
+      </div>`
+    : '';
+  const cardClasses = [
+    'pick-card',
+    'track-card',
+    t.isStunt ? 'is-stunt-track' : '',
+    t.isCustom ? 'is-custom-track' : '',
+    selected,
+    !unlocked ? 'is-locked' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return `
+    <div class="track-card-wrap">
+      <button type="button" class="${cardClasses}" data-track-id="${escapeAttr(t.id)}" ${!unlocked ? 'disabled' : ''}>
+        <div class="track-thumb-frame">
+          <img class="track-thumb${cachedThumb ? ' is-ready' : ''}" data-track-thumb="${escapeAttr(t.id)}" width="280" height="158" alt="" decoding="async"${cachedThumb ? ` src="${escapeAttr(cachedThumb)}"` : ''} />
+          <span class="surface-pill track-thumb-surface surface-${safeSurfSlug}">${escapeHtml(surf.label)}</span>
+          ${stuntPill}
+          <span class="track-thumb-meta">${medalTag} ${lockTag || `${t.laps} LAPS`}</span>
+          <span class="track-thumb-stats">${statsLabel}</span>
+        </div>
+        <div class="pick-title">${escapeHtml(t.name)}</div>
+        <div class="pick-sub">${escapeHtml(t.location)}${authorLine} · ${escapeHtml(t.tagline)}</div>
+        <div class="pick-pb">PB: <strong>${pb ? formatLapTime(pb.lapMs) : '--:--.--'}</strong> · GOLD: <span>${formatLapTime(t.parTimesMs.gold)}</span></div>
+      </button>
+      ${customActions}
+    </div>
+  `;
 }
 
 export function renderTrackPickerDialog(
@@ -669,7 +1012,8 @@ export function renderTrackPickerDialog(
         cupRes && cupRes.medal !== 'none'
           ? `<span class="cup-medal-dot medal-${cupRes.medal}" title="${cupRes.medal.toUpperCase()} CUP"></span>`
           : '';
-      const countText = isChamp && !cup.isStunt ? `${unlockedInCup}/${cTracks.length}` : `${cTracks.length} TRK`;
+      const countText =
+        isChamp && !cup.isStunt ? `${unlockedInCup}/${cTracks.length}` : `${cTracks.length} TRK`;
       return `
         <button type="button" class="cup-pill cup-${cup.isStunt ? 'stunt' : cup.theme} ${selected} ${!cupUnlocked ? 'is-locked' : ''}" data-cup-id="${cup.id}" ${!cupUnlocked ? 'disabled' : ''}>
           <span class="cup-pill-name">${shortName}${medalDot}</span>
@@ -705,51 +1049,15 @@ export function renderTrackPickerDialog(
           <button type="button" class="btn btn-primary" data-picker-open-forge>🛠️ LAUNCH TRACK FORGE</button>
         </div>`
       : visibleTracks
-          .map((t) => {
-            const pb = bestRecords[t.id];
-            const medal = saveData.trackMedals[t.id] ?? 'none';
-            const unlocked = !isChamp || saveData.unlockedTrackIds.includes(t.id) || Boolean(t.isStunt) || Boolean(t.isCustom);
-            const selected = t.id === selectedTrackId ? 'selected' : '';
-            const surf = SURFACE_META[t.surface];
-            const stuntPill = t.isCustom
-              ? `<span class="stunt-pill forge-pill">${t.atUri ? '🦋 PDS' : '🛠️ FORGE'}</span>`
-              : t.isStunt
-                ? '<span class="stunt-pill">⚡ STUNT</span>'
-                : '';
-            const medalTag =
-              medal !== 'none'
-                ? `<span class="medal-badge medal-${medal}">${medal.toUpperCase()}</span>`
-                : '';
-            const lockTag = !unlocked ? '<span class="lock-tag">LOCKED IN CUP</span>' : '';
-            const cachedThumb = getTrackThumbnail?.(t.id) ?? getCachedTrackThumbnail(t.id);
-            const stats = getTrackPreviewStats(t);
-            const statsLabel = `${(stats.lengthMeters / 1000).toFixed(2)} KM${stats.elevationGainMeters >= 4 ? ` · ▲${stats.elevationGainMeters}M` : ''}`;
-            const authorLine = t.authorHandle ? ` · @${escapeHtml(t.authorHandle)}` : '';
-            return `
-              <div class="track-card-wrap">
-                <button type="button" class="pick-card track-card ${t.isStunt ? 'is-stunt-track' : ''} ${t.isCustom ? 'is-custom-track' : ''} ${selected} ${!unlocked ? 'is-locked' : ''}" data-track-id="${t.id}" ${!unlocked ? 'disabled' : ''}>
-                  <div class="track-thumb-frame">
-                    <img class="track-thumb${cachedThumb ? ' is-ready' : ''}" data-track-thumb="${t.id}" width="280" height="158" alt="" decoding="async"${cachedThumb ? ` src="${cachedThumb}"` : ''} />
-                    <span class="surface-pill track-thumb-surface surface-${t.surface}">${surf.label}</span>
-                    ${stuntPill}
-                    <span class="track-thumb-meta">${medalTag} ${lockTag || `${t.laps} LAPS`}</span>
-                    <span class="track-thumb-stats">${statsLabel}</span>
-                  </div>
-                  <div class="pick-title">${escapeHtml(t.name)}</div>
-                  <div class="pick-sub">${escapeHtml(t.location)}${authorLine} · ${escapeHtml(t.tagline)}</div>
-                  <div class="pick-pb">PB: <strong>${pb ? formatLapTime(pb.lapMs) : '--:--.--'}</strong> · GOLD: <span>${formatLapTime(t.parTimesMs.gold)}</span></div>
-                </button>
-                ${
-                  t.isCustom
-                    ? `<div class="custom-track-actions">
-                        <button type="button" class="btn btn-sm" data-edit-custom-track="${t.id}">🛠️ EDIT / REMIX</button>
-                        <button type="button" class="btn btn-sm btn-danger" data-delete-custom-track="${t.id}">DELETE</button>
-                      </div>`
-                    : ''
-                }
-              </div>
-            `;
-          })
+          .map((t) =>
+            renderTrackPickerCard(t, {
+              isChamp,
+              selectedTrackId,
+              saveData,
+              bestRecords,
+              getTrackThumbnail,
+            }),
+          )
           .join('');
 
   const communityBarHtml = isCustomCup
@@ -817,7 +1125,9 @@ export function renderTrackPickerDialog(
     });
   });
   body.querySelectorAll<HTMLButtonElement>('[data-delete-custom-track]').forEach((btn) => {
-    btn.addEventListener('click', () => callbacks.onDeleteCustomTrack?.(btn.dataset.deleteCustomTrack!));
+    btn.addEventListener('click', () =>
+      callbacks.onDeleteCustomTrack?.(btn.dataset.deleteCustomTrack!),
+    );
   });
   body.querySelector('[data-sync-community-tracks]')?.addEventListener('click', () => {
     void callbacks.onSyncCommunityTracks?.();
@@ -897,34 +1207,35 @@ export function renderCarPickerDialog(
       const tier = CLASS_TIER_META[c.carClass];
       const scaled = applyRaceCcToSpec(c, activeRaceCc);
       const topSpd = Math.round(scaled.topSpeed * (speedUnit === 'mph' ? 2.23694 : 3.6));
-      const cachedThumb = getCarThumbnail?.(c.id);
+      const cachedThumb = sanitizeDataImageUrl(getCarThumbnail?.(c.id));
       return `
-        <button type="button" class="pick-card car-card ${selected} ${!unlocked ? 'is-locked' : ''}" data-car-id="${c.id}" ${!unlocked ? 'disabled' : ''}>
+        <button type="button" class="pick-card car-card ${selected} ${!unlocked ? 'is-locked' : ''}" data-car-id="${escapeAttr(c.id)}" ${!unlocked ? 'disabled' : ''}>
           <div class="car-thumb-frame">
-            <img class="car-thumb${cachedThumb ? ' is-ready' : ''}" data-car-thumb="${c.id}" width="280" height="158" alt="" decoding="async"${cachedThumb ? ` src="${cachedThumb}"` : ''} />
-            <span class="car-swatch car-thumb-swatch" style="background:${c.primaryColor};border-color:${c.accentColor}"></span>
-            <span class="tier-pill car-thumb-tier tier-${c.carClass.toLowerCase()}">${!unlocked ? 'TOP-3 UNLOCK' : tier.label}</span>
+            <img class="car-thumb${cachedThumb ? ' is-ready' : ''}" data-car-thumb="${escapeAttr(c.id)}" width="280" height="158" alt="" decoding="async"${cachedThumb ? ` src="${escapeAttr(cachedThumb)}"` : ''} />
+            <span class="car-swatch car-thumb-swatch" style="background:${escapeAttr(c.primaryColor)};border-color:${escapeAttr(c.accentColor)}"></span>
+            <span class="tier-pill car-thumb-tier tier-${escapeAttr(c.carClass.toLowerCase())}">${!unlocked ? 'TOP-3 UNLOCK' : escapeHtml(tier.label)}</span>
           </div>
           <div class="pick-title">${escapeHtml(c.name)}</div>
           <div class="pick-sub">
-            ${c.traitBadge ? `<span class="trait-pill">${escapeHtml(c.traitBadge)}</span> ` : ''}~${topSpd} ${unitTag} @ ${ccMeta.shortLabel}
+            ${c.traitBadge ? `<span class="trait-pill">${escapeHtml(c.traitBadge)}</span> ` : ''}~${topSpd} ${unitTag} @ ${escapeHtml(ccMeta.shortLabel)}
           </div>
           <div class="stat-bars">
-            <div><span>SPD</span><i style="width:${c.ratings.speed}%"></i></div>
-            <div><span>ACC</span><i style="width:${c.ratings.accel}%"></i></div>
-            <div><span>HND</span><i style="width:${c.ratings.handling}%"></i></div>
-            <div><span>DRF</span><i style="width:${c.ratings.drift}%"></i></div>
-            <div><span>OFF</span><i class="bar-offroad" style="width:${offroadRating(c)}%"></i></div>
+            <div><span>SPD</span><i style="width:${Number(c.ratings.speed) || 0}%"></i></div>
+            <div><span>ACC</span><i style="width:${Number(c.ratings.accel) || 0}%"></i></div>
+            <div><span>HND</span><i style="width:${Number(c.ratings.handling) || 0}%"></i></div>
+            <div><span>DRF</span><i style="width:${Number(c.ratings.drift) || 0}%"></i></div>
+            <div><span>OFF</span><i class="bar-offroad" style="width:${Number(offroadRating(c)) || 0}%"></i></div>
           </div>
         </button>
       `;
     })
     .join('');
 
+  const activeSurfaceSlug = safeSurfaceSlug(activeTrack.surface);
   body.innerHTML = `
     <div class="picker-surface-note">
-      <span class="surface-pill surface-${activeTrack.surface}">${surf.label}</span>
-      <span>${escapeHtml(activeTrack.name)} — ${escapeHtml(surf.tip)}</span>
+      <span class="surface-pill surface-${activeSurfaceSlug}">${escapeHtml(surf.label)}</span>
+      <span data-picker-track-note></span>
     </div>
     <div class="picker-toolbar">
       <div class="class-pills">
@@ -943,6 +1254,10 @@ export function renderCarPickerDialog(
     </div>
     <div class="picker-grid car-picker-grid">${carCards}</div>
   `;
+  const noteEl = body.querySelector<HTMLElement>('[data-picker-track-note]');
+  if (noteEl) {
+    noteEl.textContent = `${activeTrack.name} — ${surf.tip}`;
+  }
 
   body.querySelectorAll<HTMLButtonElement>('[data-class-filter]').forEach((btn) => {
     btn.addEventListener('click', () =>
@@ -971,7 +1286,9 @@ export function renderP2PLobbyDialog(
   callbacks: {
     onCreateManualSlot: () => Promise<void>;
     onAcceptManualAnswer: (code: string) => Promise<{ ok: boolean; message: string }>;
-    onPostInviteToBluesky: (inviteUrl: string) => Promise<{ ok: boolean; message: string; bskyUrl?: string }>;
+    onPostInviteToBluesky: (
+      inviteUrl: string,
+    ) => Promise<{ ok: boolean; message: string; bskyUrl?: string }>;
     onChangeLocalCar: (carId: string) => void;
     onChangeNoContact: (noContact: boolean) => void;
     onToggleReady: () => void;
@@ -1002,19 +1319,20 @@ export function renderP2PLobbyDialog(
     .map((p) => {
       const isMe = p.slot === snapshot.localSlot;
       const handleLabel = p.did && !p.handle.startsWith('@') ? `@${p.handle}` : p.handle;
+      const peerAvatar = sanitizeBskyAvatarUrl(p.avatar);
       return `
         <tr class="${isMe ? 'is-player' : ''}">
           <th>P${p.slot + 1}</th>
           <td>
             <span class="lb-driver">
-              ${p.avatar ? `<img class="lb-avatar" src="${escapeAttr(p.avatar)}" alt="" />` : ''}
+              ${peerAvatar ? `<img class="lb-avatar" src="${escapeAttr(peerAvatar)}" alt="" />` : ''}
               <span>${escapeHtml(handleLabel)}</span>
               ${p.isHost ? '<span class="pds-badge">HOST</span>' : ''}
               ${isMe ? '<span class="pill">YOU</span>' : ''}
             </span>
           </td>
           <td>${escapeHtml(carName(p.carId))}</td>
-          <td class="mono">${p.isHost && isMe ? 'LOCAL' : p.connected ? `${p.rttMs || 1} ms` : '...'}</td>
+          <td class="mono" data-peer-rtt="${p.slot}">${p.isHost && isMe ? 'LOCAL' : p.connected ? `${p.rttMs || 1} ms` : '...'}</td>
           <td><span class="pill ${p.connected && p.ready ? 'pill-live' : ''}">${p.connected ? (p.ready ? 'READY' : 'WAIT') : 'LINKING'}</span></td>
         </tr>`;
     })
@@ -1149,9 +1467,11 @@ export function renderP2PLobbyDialog(
   body.querySelector<HTMLSelectElement>('[data-p2p-my-car]')?.addEventListener('change', (e) => {
     callbacks.onChangeLocalCar((e.target as HTMLSelectElement).value);
   });
-  body.querySelector<HTMLButtonElement>('[data-p2p-toggle-contact]')?.addEventListener('click', () => {
-    callbacks.onChangeNoContact(!snapshot.config.noContact);
-  });
+  body
+    .querySelector<HTMLButtonElement>('[data-p2p-toggle-contact]')
+    ?.addEventListener('click', () => {
+      callbacks.onChangeNoContact(!snapshot.config.noContact);
+    });
 
   body.querySelector<HTMLButtonElement>('[data-p2p-gen-offer]')?.addEventListener('click', () => {
     void callbacks.onCreateManualSlot();
@@ -1179,35 +1499,42 @@ export function renderP2PLobbyDialog(
     });
   }
 
-  body.querySelector<HTMLButtonElement>('[data-p2p-post-invite]')?.addEventListener('click', async () => {
-    const postStatus = body.querySelector<HTMLElement>('[data-p2p-post-status]')!;
-    if (!snapshot.inviteUrl) return;
-    if (!atprotoSession) {
-      const { text } = buildBlueskyRaceInvitePost({
-        trackName: track.name,
-        laps: snapshot.config.laps,
-        inviteUrl: snapshot.inviteUrl,
-      });
-      window.open(buildBlueskyIntentUrl(text), '_blank', 'noopener,noreferrer');
-      postStatus.textContent = 'Opened Bluesky post composer!';
+  body
+    .querySelector<HTMLButtonElement>('[data-p2p-post-invite]')
+    ?.addEventListener('click', async () => {
+      const postStatus = body.querySelector<HTMLElement>('[data-p2p-post-status]')!;
+      if (!snapshot.inviteUrl) return;
+      if (!atprotoSession) {
+        const { text } = buildBlueskyRaceInvitePost({
+          trackName: track.name,
+          laps: snapshot.config.laps,
+          inviteUrl: snapshot.inviteUrl,
+        });
+        window.open(buildBlueskyIntentUrl(text), '_blank', 'noopener,noreferrer');
+        postStatus.textContent = 'Opened Bluesky post composer!';
+        postStatus.dataset.state = 'ok';
+        return;
+      }
+      postStatus.textContent = 'Posting live race invite to Bluesky...';
       postStatus.dataset.state = 'ok';
-      return;
-    }
-    postStatus.textContent = 'Posting live race invite to Bluesky...';
-    postStatus.dataset.state = 'ok';
-    const res = await callbacks.onPostInviteToBluesky(snapshot.inviteUrl);
-    if (res.ok && res.bskyUrl) {
-      postStatus.innerHTML = `Posted! <a href="${escapeAttr(res.bskyUrl)}" target="_blank" rel="noopener noreferrer">View on Bluesky</a>`;
-      postStatus.dataset.state = 'ok';
-    } else {
-      postStatus.textContent = res.message;
-      postStatus.dataset.state = res.ok ? 'ok' : 'err';
-    }
-  });
+      const res = await callbacks.onPostInviteToBluesky(snapshot.inviteUrl);
+      if (res.ok && res.bskyUrl) {
+        setPostedLinkStatus(postStatus, res.bskyUrl);
+      } else {
+        postStatus.textContent = res.message;
+        postStatus.dataset.state = res.ok ? 'ok' : 'err';
+      }
+    });
 
-  body.querySelector('[data-p2p-start-race]')?.addEventListener('click', () => callbacks.onStartLiveRace());
-  body.querySelector('[data-p2p-toggle-ready]')?.addEventListener('click', () => callbacks.onToggleReady());
-  body.querySelector('[data-p2p-leave]')?.addEventListener('click', () => void callbacks.onLeaveLobby());
+  body
+    .querySelector('[data-p2p-start-race]')
+    ?.addEventListener('click', () => callbacks.onStartLiveRace());
+  body
+    .querySelector('[data-p2p-toggle-ready]')
+    ?.addEventListener('click', () => callbacks.onToggleReady());
+  body
+    .querySelector('[data-p2p-leave]')
+    ?.addEventListener('click', () => void callbacks.onLeaveLobby());
 }
 
 export function renderAuthDialog(
@@ -1227,9 +1554,10 @@ export function renderAuthDialog(
   const { session, oauthAvail, autoPublishLaps } = params;
 
   if (session) {
+    const safeAvatar = sanitizeBskyAvatarUrl(session.avatar);
     body.innerHTML = `
       <div class="auth-profile-card">
-        ${session.avatar ? `<img class="auth-avatar-lg" src="${escapeAttr(session.avatar)}" alt="" />` : '<div class="auth-avatar-fallback">@</div>'}
+        ${safeAvatar ? `<img class="auth-avatar-lg" src="${escapeAttr(safeAvatar)}" alt="" />` : '<div class="auth-avatar-fallback">@</div>'}
         <div class="auth-profile-meta">
           <div class="auth-display">${escapeHtml(session.displayName || session.handle)}</div>
           <div class="auth-handle">@${escapeHtml(session.handle)}</div>
@@ -1305,24 +1633,29 @@ export function renderAuthDialog(
       </label>
       <button type="button" class="btn btn-primary" data-auth-apppass-btn>SIGN IN DIRECT TO MY PDS</button>
     `;
-    fallbackBody.querySelector<HTMLButtonElement>('[data-auth-apppass-btn]')?.addEventListener('click', async () => {
-      const h = handleInput.value.trim();
-      const pass = fallbackBody.querySelector<HTMLInputElement>('[data-auth-apppass]')!.value.trim();
-      const remember = fallbackBody.querySelector<HTMLInputElement>('[data-auth-remember]')!.checked;
-      if (!h || !pass) {
-        statusEl.textContent = 'Enter both your Bluesky handle and an App Password.';
-        statusEl.dataset.state = 'err';
-        return;
-      }
-      statusEl.textContent = 'Resolving your PDS & signing in...';
-      statusEl.dataset.state = 'ok';
-      try {
-        await callbacks.onAppPassSignIn(h, pass, remember);
-      } catch (err) {
-        statusEl.textContent = err instanceof Error ? err.message : 'PDS sign-in failed';
-        statusEl.dataset.state = 'err';
-      }
-    });
+    fallbackBody
+      .querySelector<HTMLButtonElement>('[data-auth-apppass-btn]')
+      ?.addEventListener('click', async () => {
+        const h = handleInput.value.trim();
+        const pass = fallbackBody
+          .querySelector<HTMLInputElement>('[data-auth-apppass]')!
+          .value.trim();
+        const remember =
+          fallbackBody.querySelector<HTMLInputElement>('[data-auth-remember]')!.checked;
+        if (!h || !pass) {
+          statusEl.textContent = 'Enter both your Bluesky handle and an App Password.';
+          statusEl.dataset.state = 'err';
+          return;
+        }
+        statusEl.textContent = 'Resolving your PDS & signing in...';
+        statusEl.dataset.state = 'ok';
+        try {
+          await callbacks.onAppPassSignIn(h, pass, remember);
+        } catch (err) {
+          statusEl.textContent = err instanceof Error ? err.message : 'PDS sign-in failed';
+          statusEl.dataset.state = 'err';
+        }
+      });
   };
 
   if (fallbackDetails.open) mountFallbackFields();
@@ -1334,21 +1667,166 @@ export function renderAuthDialog(
     }
   });
 
-  body.querySelector<HTMLButtonElement>('[data-auth-oauth]')?.addEventListener('click', async () => {
-    const h = handleInput.value.trim();
-    if (!h) {
-      statusEl.textContent = 'Enter your Bluesky handle first.';
-      statusEl.dataset.state = 'err';
-      return;
+  body
+    .querySelector<HTMLButtonElement>('[data-auth-oauth]')
+    ?.addEventListener('click', async () => {
+      const h = handleInput.value.trim();
+      if (!h) {
+        statusEl.textContent = 'Enter your Bluesky handle first.';
+        statusEl.dataset.state = 'err';
+        return;
+      }
+      statusEl.textContent = 'Redirecting to your ATProto authorization server...';
+      statusEl.dataset.state = 'ok';
+      try {
+        await callbacks.onOAuthSignIn(h);
+      } catch (err) {
+        statusEl.textContent = err instanceof Error ? err.message : 'OAuth sign-in failed';
+        statusEl.dataset.state = 'err';
+      }
+    });
+}
+
+function getDualSenseSettingsBadge(dsStatus: DualSenseStatus, dsShort: string): string {
+  if (!dsStatus.webHidSupported) return 'CHROME / EDGE DESKTOP REQUIRED';
+  if (dsStatus.connected) return `ACTIVE · ${dsShort}`;
+  if (dsStatus.dualsenseGamepadDetected) return 'DUALSENSE DETECTED';
+  return 'USB / BLUETOOTH WEBHID';
+}
+
+function renderDualSenseSettingsSection(
+  settings: GameSettings,
+  dualsense?: {
+    status: DualSenseStatus;
+    onConnect: () => void;
+    onTest: () => void;
+    onOpenControls?: () => void;
+  },
+): string {
+  const dsStatus = dualsense?.status;
+  if (!dsStatus) return '';
+  const triggerPct = Math.round((settings.triggerResistanceIntensity ?? 0.55) * 100);
+  const dsShort = getDualSenseTransportShort(dsStatus);
+  const dsBadgeText = getDualSenseSettingsBadge(dsStatus, dsShort);
+  const triggerLabel = triggerPct === 0 ? 'OFF' : `${triggerPct}%`;
+  const testBtn = dsStatus.connected
+    ? '<button type="button" id="btn-test-dualsense" class="btn btn-small">TEST FEEL</button>'
+    : '';
+  const controlsBtn = dualsense.onOpenControls
+    ? '<button type="button" id="btn-open-controls-from-settings" class="btn btn-small">REMAP &amp; HAPTICS LAB</button>'
+    : '';
+  const errHtml = dsStatus.lastError
+    ? `<div class="setting-hint setting-hint-err" role="status">${escapeHtml(dsStatus.lastError)}</div>`
+    : '';
+
+  return `<div class="setting-row setting-row-stack">
+      <div class="setting-row-head">
+        <label>PS5 Adaptive Triggers &amp; VCA Haptics</label>
+        <span class="ds-pill ${dsStatus.connected ? 'ds-pill-on' : ''}">${escapeHtml(dsBadgeText)}</span>
+      </div>
+      <div class="setting-row">
+        <label for="set-trigger-str">Trigger Resistance Strength (<span data-trigger-pct>${triggerLabel}</span>)</label>
+        <input id="set-trigger-str" type="range" min="0" max="1" step="0.05" value="${settings.triggerResistanceIntensity ?? 0.55}" />
+      </div>
+      <div class="setting-sub-actions">
+        <button type="button" id="btn-connect-dualsense" class="btn btn-small ${dsStatus.connected ? 'btn-dualsense active' : 'btn-primary'}" ${dsStatus.webHidSupported ? '' : 'disabled'}>
+          ${dsStatus.connected ? `RECONNECT (${dsShort})` : 'ENABLE PS5 ADAPTIVE TRIGGERS'}
+        </button>
+        ${testBtn}
+        ${controlsBtn}
+      </div>
+      ${errHtml}
+      <div class="setting-hint">Gamepad: Stick/D-Pad Steer · R2 Gas · L2/□ Brake · L1/✕/○ Drift · △ Cam · Options / Touchpad Pause</div>
+    </div>`;
+}
+
+function bindSettingsFormEvents(
+  body: HTMLElement,
+  onChange: (patch: Partial<GameSettings>) => void,
+  dualsense?: {
+    status: DualSenseStatus;
+    onConnect: () => void;
+    onTest: () => void;
+    onOpenControls?: () => void;
+  },
+): void {
+  body.querySelector<HTMLInputElement>('#set-tag')!.addEventListener('change', (e) => {
+    const val = (e.target as HTMLInputElement).value.trim().toUpperCase() || 'YOU';
+    onChange({ playerTag: val.slice(0, 12) });
+  });
+  body.querySelector<HTMLInputElement>('#set-retro')!.addEventListener('change', (e) => {
+    onChange({ retroFilter: (e.target as HTMLInputElement).checked });
+  });
+  body.querySelector<HTMLSelectElement>('#set-aspect')!.addEventListener('change', (e) => {
+    onChange({ aspectPreset: (e.target as HTMLSelectElement).value as AspectPreset });
+  });
+  body.querySelector<HTMLSelectElement>('#set-cam')!.addEventListener('change', (e) => {
+    onChange({ cameraMode: (e.target as HTMLSelectElement).value as CameraMode });
+  });
+  body.querySelector<HTMLInputElement>('#set-manual')!.addEventListener('change', (e) => {
+    onChange({ manualTransmission: (e.target as HTMLInputElement).checked });
+  });
+  body.querySelector<HTMLSelectElement>('#set-unit')!.addEventListener('change', (e) => {
+    onChange({ speedUnit: (e.target as HTMLSelectElement).value as 'kmh' | 'mph' });
+  });
+  body.querySelector<HTMLInputElement>('#set-shake')!.addEventListener('change', (e) => {
+    onChange({ cameraShake: (e.target as HTMLInputElement).checked });
+  });
+  body.querySelector<HTMLInputElement>('#set-haptics')!.addEventListener('change', (e) => {
+    onChange({ hapticsEnabled: (e.target as HTMLInputElement).checked });
+  });
+  const pctSpan = body.querySelector<HTMLElement>('[data-haptics-pct]')!;
+  body.querySelector<HTMLInputElement>('#set-haptics-str')!.addEventListener('input', (e) => {
+    const val = Number((e.target as HTMLInputElement).value);
+    pctSpan.textContent = `${Math.round(val * 100)}%`;
+    onChange({ hapticsIntensity: val });
+  });
+  const trigPctSpan = body.querySelector<HTMLElement>('[data-trigger-pct]');
+  body.querySelector<HTMLInputElement>('#set-trigger-str')?.addEventListener('input', (e) => {
+    const val = Number((e.target as HTMLInputElement).value);
+    if (trigPctSpan) {
+      const pct = Math.round(val * 100);
+      trigPctSpan.textContent = pct === 0 ? 'OFF' : `${pct}%`;
     }
-    statusEl.textContent = 'Redirecting to your ATProto authorization server...';
-    statusEl.dataset.state = 'ok';
-    try {
-      await callbacks.onOAuthSignIn(h);
-    } catch (err) {
-      statusEl.textContent = err instanceof Error ? err.message : 'OAuth sign-in failed';
-      statusEl.dataset.state = 'err';
-    }
+    onChange({ triggerResistanceIntensity: val });
+  });
+  body.querySelector<HTMLButtonElement>('#btn-connect-dualsense')?.addEventListener('click', () => {
+    dualsense?.onConnect();
+  });
+  body.querySelector<HTMLButtonElement>('#btn-test-dualsense')?.addEventListener('click', () => {
+    dualsense?.onTest();
+  });
+  body
+    .querySelector<HTMLButtonElement>('#btn-open-controls-from-settings')
+    ?.addEventListener('click', () => {
+      dualsense?.onOpenControls?.();
+    });
+  body.querySelector<HTMLSelectElement>('#set-touch')!.addEventListener('change', (e) => {
+    onChange({ touchControls: (e.target as HTMLSelectElement).value as 'auto' | 'on' | 'off' });
+  });
+  body.querySelector<HTMLInputElement>('#set-autopub')!.addEventListener('change', (e) => {
+    onChange({ autoPublishLaps: (e.target as HTMLInputElement).checked });
+  });
+  body.querySelector<HTMLInputElement>('#set-relay')!.addEventListener('change', (e) => {
+    onChange({
+      atprotoRelayUrl:
+        (e.target as HTMLInputElement).value.trim() || 'https://relay1.us-east.bsky.network',
+    });
+  });
+  body.querySelector<HTMLInputElement>('#set-referee')!.addEventListener('change', (e) => {
+    onChange({ refereeUrl: (e.target as HTMLInputElement).value.trim() });
+  });
+  body.querySelector<HTMLInputElement>('#set-vr-lock')!.addEventListener('change', (e) => {
+    onChange({ vrHorizonLock: (e.target as HTMLInputElement).checked });
+  });
+  body.querySelector<HTMLInputElement>('#set-sfx')!.addEventListener('input', (e) => {
+    onChange({ sfxVolume: Number((e.target as HTMLInputElement).value) });
+  });
+  body.querySelector<HTMLInputElement>('#set-music')!.addEventListener('input', (e) => {
+    onChange({ musicVolume: Number((e.target as HTMLInputElement).value) });
+  });
+  body.querySelector<HTMLInputElement>('#set-mute')!.addEventListener('change', (e) => {
+    onChange({ muted: (e.target as HTMLInputElement).checked });
   });
 }
 
@@ -1365,23 +1843,6 @@ export function renderSettingsForm(
   },
 ): void {
   const hapticPct = Math.round((settings.hapticsIntensity ?? 0.9) * 100);
-  const triggerPct = Math.round((settings.triggerResistanceIntensity ?? 0.55) * 100);
-  const dsStatus = dualsense?.status;
-  const dsShort =
-    dsStatus?.transport === 'bluetooth'
-      ? 'BT'
-      : dsStatus?.transport === 'usb'
-        ? 'USB'
-        : 'HID';
-  const dsBadgeText = !dsStatus
-    ? ''
-    : !dsStatus.webHidSupported
-      ? 'CHROME / EDGE DESKTOP REQUIRED'
-      : dsStatus.connected
-        ? `ACTIVE · ${dsShort}`
-        : dsStatus.dualsenseGamepadDetected
-          ? 'DUALSENSE DETECTED'
-          : 'USB / BLUETOOTH WEBHID';
   body.innerHTML = `
     <div class="setting-row">
       <label for="set-tag">Racer Tag (Offline / Local)</label>
@@ -1433,29 +1894,7 @@ export function renderSettingsForm(
       <label for="set-haptics-str">Controller Rumble Strength (<span data-haptics-pct>${hapticPct}%</span>)</label>
       <input id="set-haptics-str" type="range" min="0" max="1" step="0.05" value="${settings.hapticsIntensity}" />
     </div>
-    ${
-      dsStatus
-        ? `<div class="setting-row setting-row-stack">
-            <div class="setting-row-head">
-              <label>PS5 Adaptive Triggers &amp; VCA Haptics</label>
-              <span class="ds-pill ${dsStatus.connected ? 'ds-pill-on' : ''}">${escapeHtml(dsBadgeText)}</span>
-            </div>
-            <div class="setting-row">
-              <label for="set-trigger-str">Trigger Resistance Strength (<span data-trigger-pct>${triggerPct === 0 ? 'OFF' : `${triggerPct}%`}</span>)</label>
-              <input id="set-trigger-str" type="range" min="0" max="1" step="0.05" value="${settings.triggerResistanceIntensity ?? 0.55}" />
-            </div>
-            <div class="setting-sub-actions">
-              <button type="button" id="btn-connect-dualsense" class="btn btn-small ${dsStatus.connected ? 'btn-dualsense active' : 'btn-primary'}" ${dsStatus.webHidSupported ? '' : 'disabled'}>
-                ${dsStatus.connected ? `RECONNECT (${dsShort})` : 'ENABLE PS5 ADAPTIVE TRIGGERS'}
-              </button>
-              ${dsStatus.connected ? '<button type="button" id="btn-test-dualsense" class="btn btn-small">TEST FEEL</button>' : ''}
-              ${dualsense?.onOpenControls ? '<button type="button" id="btn-open-controls-from-settings" class="btn btn-small">REMAP &amp; HAPTICS LAB</button>' : ''}
-            </div>
-            ${dsStatus.lastError ? `<div class="setting-hint setting-hint-err" role="status">${escapeHtml(dsStatus.lastError)}</div>` : ''}
-            <div class="setting-hint">Gamepad: Stick/D-Pad Steer · R2 Gas · L2/□ Brake · L1/✕/○ Drift · △ Cam · Options / Touchpad Pause</div>
-          </div>`
-        : ''
-    }
+    ${renderDualSenseSettingsSection(settings, dualsense)}
     <div class="setting-row">
       <label for="set-touch">On-Screen Touch Controls (Mobile / Tablet)</label>
       <select id="set-touch">
@@ -1494,79 +1933,7 @@ export function renderSettingsForm(
     </div>
   `;
 
-  body.querySelector<HTMLInputElement>('#set-tag')!.addEventListener('change', (e) => {
-    const val = (e.target as HTMLInputElement).value.trim().toUpperCase() || 'YOU';
-    onChange({ playerTag: val.slice(0, 12) });
-  });
-  body.querySelector<HTMLInputElement>('#set-retro')!.addEventListener('change', (e) => {
-    onChange({ retroFilter: (e.target as HTMLInputElement).checked });
-  });
-  body.querySelector<HTMLSelectElement>('#set-aspect')!.addEventListener('change', (e) => {
-    onChange({ aspectPreset: (e.target as HTMLSelectElement).value as AspectPreset });
-  });
-  body.querySelector<HTMLSelectElement>('#set-cam')!.addEventListener('change', (e) => {
-    onChange({ cameraMode: (e.target as HTMLSelectElement).value as CameraMode });
-  });
-  body.querySelector<HTMLInputElement>('#set-manual')!.addEventListener('change', (e) => {
-    onChange({ manualTransmission: (e.target as HTMLInputElement).checked });
-  });
-  body.querySelector<HTMLSelectElement>('#set-unit')!.addEventListener('change', (e) => {
-    onChange({ speedUnit: (e.target as HTMLSelectElement).value as 'kmh' | 'mph' });
-  });
-  body.querySelector<HTMLInputElement>('#set-shake')!.addEventListener('change', (e) => {
-    onChange({ cameraShake: (e.target as HTMLInputElement).checked });
-  });
-  body.querySelector<HTMLInputElement>('#set-haptics')!.addEventListener('change', (e) => {
-    onChange({ hapticsEnabled: (e.target as HTMLInputElement).checked });
-  });
-  const pctSpan = body.querySelector<HTMLElement>('[data-haptics-pct]')!;
-  body.querySelector<HTMLInputElement>('#set-haptics-str')!.addEventListener('input', (e) => {
-    const val = Number((e.target as HTMLInputElement).value);
-    pctSpan.textContent = `${Math.round(val * 100)}%`;
-    onChange({ hapticsIntensity: val });
-  });
-  const trigPctSpan = body.querySelector<HTMLElement>('[data-trigger-pct]');
-  body.querySelector<HTMLInputElement>('#set-trigger-str')?.addEventListener('input', (e) => {
-    const val = Number((e.target as HTMLInputElement).value);
-    if (trigPctSpan) {
-      const pct = Math.round(val * 100);
-      trigPctSpan.textContent = pct === 0 ? 'OFF' : `${pct}%`;
-    }
-    onChange({ triggerResistanceIntensity: val });
-  });
-  body.querySelector<HTMLButtonElement>('#btn-connect-dualsense')?.addEventListener('click', () => {
-    dualsense?.onConnect();
-  });
-  body.querySelector<HTMLButtonElement>('#btn-test-dualsense')?.addEventListener('click', () => {
-    dualsense?.onTest();
-  });
-  body.querySelector<HTMLButtonElement>('#btn-open-controls-from-settings')?.addEventListener('click', () => {
-    dualsense?.onOpenControls?.();
-  });
-  body.querySelector<HTMLSelectElement>('#set-touch')!.addEventListener('change', (e) => {
-    onChange({ touchControls: (e.target as HTMLSelectElement).value as 'auto' | 'on' | 'off' });
-  });
-  body.querySelector<HTMLInputElement>('#set-autopub')!.addEventListener('change', (e) => {
-    onChange({ autoPublishLaps: (e.target as HTMLInputElement).checked });
-  });
-  body.querySelector<HTMLInputElement>('#set-relay')!.addEventListener('change', (e) => {
-    onChange({ atprotoRelayUrl: (e.target as HTMLInputElement).value.trim() || 'https://relay1.us-east.bsky.network' });
-  });
-  body.querySelector<HTMLInputElement>('#set-referee')!.addEventListener('change', (e) => {
-    onChange({ refereeUrl: (e.target as HTMLInputElement).value.trim() });
-  });
-  body.querySelector<HTMLInputElement>('#set-vr-lock')!.addEventListener('change', (e) => {
-    onChange({ vrHorizonLock: (e.target as HTMLInputElement).checked });
-  });
-  body.querySelector<HTMLInputElement>('#set-sfx')!.addEventListener('input', (e) => {
-    onChange({ sfxVolume: Number((e.target as HTMLInputElement).value) });
-  });
-  body.querySelector<HTMLInputElement>('#set-music')!.addEventListener('input', (e) => {
-    onChange({ musicVolume: Number((e.target as HTMLInputElement).value) });
-  });
-  body.querySelector<HTMLInputElement>('#set-mute')!.addEventListener('change', (e) => {
-    onChange({ muted: (e.target as HTMLInputElement).checked });
-  });
+  bindSettingsFormEvents(body, onChange, dualsense);
 }
 
 export type LeaderboardScope = 'global' | 'following' | 'local';
@@ -1579,8 +1946,162 @@ export interface GhostDialogCallbacks {
   onRaceLeaderboardGhost: (record: LapRecord) => void;
   onWatchProofReplay: (record: LapRecord) => void;
   onPublishLocalRun: (record: LapRecord) => Promise<{ ok: boolean; message: string }>;
-  onPostChallenge: (record: LapRecord, shareUrl: string) => Promise<{ ok: boolean; message: string; bskyUrl?: string }>;
+  onPostChallenge: (
+    record: LapRecord,
+    shareUrl: string,
+  ) => Promise<{ ok: boolean; message: string; bskyUrl?: string }>;
   onOpenAuthDialog: () => void;
+}
+
+function buildLeaderboardStatusPill(
+  scope: LeaderboardScope,
+  syncStatus: AtprotoSyncStatus,
+): string {
+  if (scope === 'local') {
+    return '<span class="pill">LOCAL INDEXEDDB · ATPROTO SCHEMA</span>';
+  }
+  const repoCountLabel =
+    syncStatus.discoveredRepos > 0
+      ? `${syncStatus.syncedRepos}/${syncStatus.discoveredRepos} REPOS`
+      : `${syncStatus.syncedRepos} CACHED`;
+  if (syncStatus.syncing) return '<span class="pill">SYNCING ATPROTO PDS...</span>';
+  if (syncStatus.rateLimited) {
+    return `<span class="pill pill-offline">PDS RATE-LIMITED · CACHED (${repoCountLabel})</span>`;
+  }
+  if (syncStatus.jetstreamConnected) {
+    return `<span class="pill pill-live">ATPROTO LIVE · JETSTREAM · ${repoCountLabel}</span>`;
+  }
+  return `<span class="pill">CLIENT-SIDE ATPROTO · ${repoCountLabel}</span>`;
+}
+
+function buildLeaderboardEmptyMessage(
+  scope: LeaderboardScope,
+  activeTrackName: string,
+  atprotoSession: AtprotoSessionInfo | null,
+  syncStatus: AtprotoSyncStatus,
+): string {
+  const safeName = escapeHtml(activeTrackName);
+  if (scope === 'following') {
+    return !atprotoSession
+      ? 'Sign in with Bluesky above to see laps from drivers you follow (scales O(friends) even at 100k+ global players!).'
+      : `None of your Bluesky follows have posted a lap on ${safeName} yet. Post a challenge below to invite them!`;
+  }
+  if (scope === 'global') {
+    return syncStatus.syncing
+      ? `Discovering ATProto laps on ${safeName} directly from Bluesky's public Relay...`
+      : `No global ATProto laps discovered yet on ${safeName}. Sign in with Bluesky and set the first world record!`;
+  }
+  return `No local runs recorded yet on ${safeName}. Complete a Time Attack lap or import a BSC1:... / at://... ghost below!`;
+}
+
+function renderVerificationBadge(r: LapRecord, isAtproto: boolean): string {
+  const shortProof = r.proofHash ? r.proofHash.slice(7, 15) : '';
+  const proofSuffix = shortProof ? ` (${shortProof}…)` : '';
+  if (r.liveAttested) {
+    return `<span class="live-attested-badge" title="Bit-exact 120 Hz re-simulation + Ed25519 real-time wall-clock pacing attested by Referee${proofSuffix}">LIVE ★</span>`;
+  }
+  if (r.replayVerified) {
+    return `<span class="sim-verified-badge" title="Cryptographically re-simulated from 120 Hz BSC2 input proof${proofSuffix}">SIM ✓</span>`;
+  }
+  if (isAtproto) {
+    return `<span class="pds-badge" title="Kinematically verified sovereign ATProto PDS record (legacy BSC1)">${r.kinematicVerified ? 'PDS ✓' : 'PDS'}</span>`;
+  }
+  return '';
+}
+
+function renderLeaderboardRow(
+  r: LapRecord,
+  i: number,
+  ctx: {
+    scope: LeaderboardScope;
+    atprotoSession: AtprotoSessionInfo | null;
+    carName: (id: string) => string;
+  },
+): string {
+  const isAtproto = Boolean(r.uri?.startsWith('at://'));
+  const canPublish =
+    ctx.scope === 'local' && !isAtproto && Boolean(ctx.atprotoSession) && Boolean(r.ghostCode);
+  const safeAvatar = sanitizeBskyAvatarUrl(r.avatar) ?? '';
+  const avatarHtml = safeAvatar
+    ? `<img class="lb-avatar" src="${escapeAttr(safeAvatar)}" alt="" />`
+    : '';
+  const handleDisplay =
+    isAtproto && !r.handle.startsWith('@') ? `@${escapeHtml(r.handle)}` : escapeHtml(r.handle);
+  const dailyTag = r.anchor?.startsWith('drand:')
+    ? `<span class="daily-pill" title="Time-anchored to League of Entropy ${escapeAttr(r.anchor)}">DAILY</span>`
+    : '';
+  const tasTag = r.tasSuspect
+    ? `<span class="tas-badge" title="Robotic/sub-human 120 Hz input signature: ${escapeAttr((r.tasFlags ?? []).join(', '))}">TAS?</span>`
+    : '';
+  const cloneTag = r.isCloneSuspect
+    ? '<span class="pill pill-offline" title="Trajectory matches an earlier published ghost">CLONE?</span>'
+    : '';
+  const actionsHtml = [
+    r.ghostCode || isAtproto
+      ? `<button type="button" class="hud-chip-btn" data-race-lb-idx="${i}">RACE GHOST</button>`
+      : '<span class="muted-small">NO GHOST</span>',
+    r.inputProof
+      ? `<button type="button" class="hud-chip-btn btn-watch-mini" data-watch-lb-idx="${i}" title="Watch real-time 120 Hz Speedrun Proof Cam with live input overlay">WATCH</button>`
+      : '',
+    canPublish
+      ? `<button type="button" class="hud-chip-btn btn-pub-mini" data-publish-lb-idx="${i}">PUBLISH</button>`
+      : '',
+  ].join(' ');
+  return `
+    <tr>
+      <th>#${i + 1}</th>
+      <td>
+        <span class="lb-driver">
+          ${avatarHtml}
+          <span>${handleDisplay}</span>
+          ${renderVerificationBadge(r, isAtproto)}
+          ${dailyTag}
+          ${tasTag}
+          ${cloneTag}
+        </span>
+      </td>
+      <td>${escapeHtml(ctx.carName(r.carId))}</td>
+      <td class="mono">${formatLapTime(r.lapMs)}</td>
+      <td>${actionsHtml}</td>
+    </tr>`;
+}
+
+function renderShareChallengeSection(
+  activeTrackName: string,
+  shareUrl: string,
+  shareCode: string,
+  atprotoSession: AtprotoSessionInfo | null,
+): string {
+  if (!shareUrl) return '';
+  const codeRow = shareCode
+    ? `<div class="copy-row">
+         <input id="ghost-code-out" type="text" readonly value="${escapeAttr(shareCode)}" aria-label="Shareable ghost code" />
+         <span class="copy">
+           <button type="button" class="btn copy-button" command="--copy" commandfor="ghost-code-out">COPY CODE</button>
+           <span class="tip" role="status"></span>
+         </span>
+       </div>`
+    : '';
+  const postLabel = atprotoSession
+    ? 'POST CHALLENGE DIRECT TO BLUESKY'
+    : 'COMPOSE CHALLENGE ON BLUESKY';
+  return `
+    <div class="ghost-section">
+      <div class="ghost-label">SHARE &amp; CHALLENGE ON BLUESKY (${escapeHtml(activeTrackName)})</div>
+      <div class="copy-row">
+        <input id="ghost-url-out" type="text" readonly value="${escapeAttr(shareUrl)}" aria-label="Shareable ghost link" />
+        <span class="copy">
+          <button type="button" class="btn copy-button" command="--copy" commandfor="ghost-url-out">COPY LINK</button>
+          <span class="tip" role="status"></span>
+        </span>
+      </div>
+      ${codeRow}
+      <div class="challenge-row">
+        <button type="button" class="btn btn-bsky" data-post-challenge>${postLabel}</button>
+        <span class="import-feedback" role="status" data-challenge-status></span>
+      </div>
+    </div>
+  `;
 }
 
 /**
@@ -1644,22 +2165,7 @@ export function renderGhostLeaderboardDialog(
     })
     .join('');
 
-  const repoCountLabel =
-    syncStatus.discoveredRepos > 0
-      ? `${syncStatus.syncedRepos}/${syncStatus.discoveredRepos} REPOS`
-      : `${syncStatus.syncedRepos} CACHED`;
-
-  const statusPill =
-    scope === 'local'
-      ? `<span class="pill">LOCAL INDEXEDDB · ATPROTO SCHEMA</span>`
-      : syncStatus.syncing
-        ? `<span class="pill">SYNCING ATPROTO PDS...</span>`
-        : syncStatus.rateLimited
-          ? `<span class="pill pill-offline">PDS RATE-LIMITED · CACHED (${repoCountLabel})</span>`
-          : syncStatus.jetstreamConnected
-            ? `<span class="pill pill-live">ATPROTO LIVE · JETSTREAM · ${repoCountLabel}</span>`
-            : `<span class="pill">CLIENT-SIDE ATPROTO · ${repoCountLabel}</span>`;
-
+  const statusPill = buildLeaderboardStatusPill(scope, syncStatus);
   const syncActionBtn =
     scope !== 'local'
       ? `<button type="button" class="hud-chip-btn" data-sync-more ${syncStatus.syncing ? 'disabled' : ''}>${
@@ -1667,22 +2173,16 @@ export function renderGhostLeaderboardDialog(
         }</button>`
       : '';
 
-  const emptyMsg =
-    scope === 'following'
-      ? !atprotoSession
-        ? `Sign in with Bluesky above to see laps from drivers you follow (scales O(friends) even at 100k+ global players!).`
-        : `None of your Bluesky follows have posted a lap on ${escapeHtml(activeTrack.name)} yet. Post a challenge below to invite them!`
-      : scope === 'global'
-        ? syncStatus.syncing
-          ? `Discovering ATProto laps on ${escapeHtml(activeTrack.name)} directly from Bluesky's public Relay...`
-          : `No global ATProto laps discovered yet on ${escapeHtml(activeTrack.name)}. Sign in with Bluesky and set the first world record!`
-        : `No local runs recorded yet on ${escapeHtml(activeTrack.name)}. Complete a Time Attack lap or import a BSC1:... / at://... ghost below!`;
-
+  const emptyMsg = buildLeaderboardEmptyMessage(
+    scope,
+    activeTrack.name,
+    atprotoSession,
+    syncStatus,
+  );
   const otherLocalTracks = recordedLocalTrackIds
     .filter((tid) => tid !== activeTrack.id)
     .map((tid) => tracks.find((t) => t.id === tid))
     .filter((t): t is TrackDefinition => Boolean(t));
-
   const otherTracksHint =
     records.length === 0 && otherLocalTracks.length > 0
       ? `<div class="lb-other-tracks">Saved runs on other circuits: ${otherLocalTracks
@@ -1702,55 +2202,7 @@ export function renderGhostLeaderboardDialog(
     records.length === 0
       ? `<tr><td colspan="5" class="lb-empty">${emptyMsg}${otherTracksHint}</td></tr>`
       : records
-          .map((r, i) => {
-            const isAtproto = Boolean(r.uri && r.uri.startsWith('at://'));
-            const canPublish = scope === 'local' && !isAtproto && Boolean(atprotoSession) && Boolean(r.ghostCode);
-            const safeAvatar =
-              r.avatar && r.avatar.startsWith('https://cdn.bsky.app/') ? r.avatar : '';
-            const shortProof = r.proofHash ? r.proofHash.slice(7, 15) : '';
-            const badgeHtml = r.liveAttested
-              ? `<span class="live-attested-badge" title="Bit-exact 120 Hz re-simulation + Ed25519 real-time wall-clock pacing attested by Referee${shortProof ? ` (${shortProof}…)` : ''}">LIVE ★</span>`
-              : r.replayVerified
-                ? `<span class="sim-verified-badge" title="Cryptographically re-simulated from 120 Hz BSC2 input proof${shortProof ? ` (${shortProof}…)` : ''}">SIM ✓</span>`
-                : isAtproto
-                  ? `<span class="pds-badge" title="Kinematically verified sovereign ATProto PDS record (legacy BSC1)">${r.kinematicVerified ? 'PDS ✓' : 'PDS'}</span>`
-                  : '';
-            const dailyTag = r.anchor?.startsWith('drand:')
-              ? `<span class="daily-pill" title="Time-anchored to League of Entropy ${escapeAttr(r.anchor)}">DAILY</span>`
-              : '';
-            const tasTag = r.tasSuspect
-              ? `<span class="tas-badge" title="Robotic/sub-human 120 Hz input signature: ${escapeAttr((r.tasFlags ?? []).join(', '))}">TAS?</span>`
-              : '';
-            const driverHtml = `
-              <span class="lb-driver">
-                ${safeAvatar ? `<img class="lb-avatar" src="${escapeAttr(safeAvatar)}" alt="" />` : ''}
-                <span>${isAtproto && !r.handle.startsWith('@') ? `@${escapeHtml(r.handle)}` : escapeHtml(r.handle)}</span>
-                ${badgeHtml}
-                ${dailyTag}
-                ${tasTag}
-                ${r.isCloneSuspect ? '<span class="pill pill-offline" title="Trajectory matches an earlier published ghost">CLONE?</span>' : ''}
-              </span>
-            `;
-            const actionsHtml = [
-              r.ghostCode || isAtproto
-                ? `<button type="button" class="hud-chip-btn" data-race-lb-idx="${i}">RACE GHOST</button>`
-                : '<span class="muted-small">NO GHOST</span>',
-              r.inputProof
-                ? `<button type="button" class="hud-chip-btn btn-watch-mini" data-watch-lb-idx="${i}" title="Watch real-time 120 Hz Speedrun Proof Cam with live input overlay">WATCH</button>`
-                : '',
-              canPublish
-                ? `<button type="button" class="hud-chip-btn btn-pub-mini" data-publish-lb-idx="${i}">PUBLISH</button>`
-                : '',
-            ].join(' ');
-            return `
-              <tr>
-                <th>#${i + 1}</th>
-                <td>${driverHtml}</td>
-                <td>${escapeHtml(carName(r.carId))}</td>
-                <td class="mono">${formatLapTime(r.lapMs)}</td>
-                <td>${actionsHtml}</td>
-              </tr>`;
-          })
+          .map((r, i) => renderLeaderboardRow(r, i, { scope, atprotoSession, carName }))
           .join('');
 
   body.innerHTML = `
@@ -1788,41 +2240,7 @@ export function renderGhostLeaderboardDialog(
       </div>
     </div>
 
-    ${
-      shareUrl
-        ? `
-      <div class="ghost-section">
-        <div class="ghost-label">SHARE &amp; CHALLENGE ON BLUESKY (${escapeHtml(activeTrack.name)})</div>
-        <div class="copy-row">
-          <input id="ghost-url-out" type="text" readonly value="${escapeAttr(shareUrl)}" aria-label="Shareable ghost link" />
-          <span class="copy">
-            <button type="button" class="btn copy-button" command="--copy" commandfor="ghost-url-out">COPY LINK</button>
-            <span class="tip" role="status"></span>
-          </span>
-        </div>
-        ${
-          shareCode
-            ? `
-          <div class="copy-row">
-            <input id="ghost-code-out" type="text" readonly value="${escapeAttr(shareCode)}" aria-label="Shareable ghost code" />
-            <span class="copy">
-              <button type="button" class="btn copy-button" command="--copy" commandfor="ghost-code-out">COPY CODE</button>
-              <span class="tip" role="status"></span>
-            </span>
-          </div>
-        `
-            : ''
-        }
-        <div class="challenge-row">
-          <button type="button" class="btn btn-bsky" data-post-challenge>
-            ${atprotoSession ? 'POST CHALLENGE DIRECT TO BLUESKY' : 'COMPOSE CHALLENGE ON BLUESKY'}
-          </button>
-          <span class="import-feedback" role="status" data-challenge-status></span>
-        </div>
-      </div>
-    `
-        : ''
-    }
+    ${renderShareChallengeSection(activeTrack.name, shareUrl, shareCode, atprotoSession)}
 
     <div class="ghost-section">
       <label class="ghost-label" for="ghost-import-input">IMPORT GHOST / PROOF CODE (BSC1:... / BSC2:...), AT-URI (at://...) OR #GHOST=... LINK</label>
@@ -1888,52 +2306,57 @@ export function renderGhostLeaderboardDialog(
     });
   });
 
-  body.querySelector<HTMLButtonElement>('[data-post-challenge]')?.addEventListener('click', async () => {
-    const chStatus = body.querySelector<HTMLElement>('[data-challenge-status]')!;
-    if (!myShareRecord || !shareUrl) return;
-    if (!atprotoSession) {
-      const { text } = buildBlueskyChallengePost({
-        trackName: activeTrack.name,
-        carName: carName(myShareRecord.carId),
-        lapTimeStr: formatLapTime(myShareRecord.lapMs),
-        shareUrl,
-      });
-      window.open(buildBlueskyIntentUrl(text), '_blank', 'noopener,noreferrer');
-      chStatus.textContent = 'Opened Bluesky post composer!';
+  body
+    .querySelector<HTMLButtonElement>('[data-post-challenge]')
+    ?.addEventListener('click', async () => {
+      const chStatus = body.querySelector<HTMLElement>('[data-challenge-status]')!;
+      if (!myShareRecord || !shareUrl) return;
+      if (!atprotoSession) {
+        const { text } = buildBlueskyChallengePost({
+          trackName: activeTrack.name,
+          carName: carName(myShareRecord.carId),
+          lapTimeStr: formatLapTime(myShareRecord.lapMs),
+          shareUrl,
+        });
+        window.open(buildBlueskyIntentUrl(text), '_blank', 'noopener,noreferrer');
+        chStatus.textContent = 'Opened Bluesky post composer!';
+        chStatus.dataset.state = 'ok';
+        return;
+      }
+      chStatus.textContent = 'Posting challenge to your Bluesky PDS...';
       chStatus.dataset.state = 'ok';
-      return;
-    }
-    chStatus.textContent = 'Posting challenge to your Bluesky PDS...';
-    chStatus.dataset.state = 'ok';
-    const res = await callbacks.onPostChallenge(myShareRecord, shareUrl);
-    if (res.ok && res.bskyUrl) {
-      chStatus.innerHTML = `Posted! <a href="${escapeAttr(res.bskyUrl)}" target="_blank" rel="noopener noreferrer">View on Bluesky</a>`;
-      chStatus.dataset.state = 'ok';
-    } else {
-      chStatus.textContent = res.message;
-      chStatus.dataset.state = res.ok ? 'ok' : 'err';
-    }
-  });
+      const res = await callbacks.onPostChallenge(myShareRecord, shareUrl);
+      if (res.ok && res.bskyUrl) {
+        setPostedLinkStatus(chStatus, res.bskyUrl);
+      } else {
+        chStatus.textContent = res.message;
+        chStatus.dataset.state = res.ok ? 'ok' : 'err';
+      }
+    });
 
   const inputEl = body.querySelector<HTMLInputElement>('[data-ghost-import-input]')!;
-  body.querySelector<HTMLButtonElement>('[data-ghost-import-btn]')!.addEventListener('click', async () => {
-    const raw = inputEl.value.trim();
-    if (!raw) {
-      statusEl.textContent = 'Paste a BSC1:... / BSC2:... code or at://... URI first.';
-      statusEl.dataset.state = 'err';
-      return;
-    }
-    statusEl.textContent = raw.startsWith('BSC2:') ? 'Re-simulating 120 Hz input proof in Web Worker...' : 'Verifying...';
-    statusEl.dataset.state = 'ok';
-    const res = await callbacks.onImportGhostOrUri(raw);
-    const liveStatus = body.querySelector<HTMLElement>('[data-ghost-import-status]');
-    if (liveStatus) {
-      liveStatus.textContent = res.message;
-      liveStatus.dataset.state = res.ok ? 'ok' : 'err';
-    }
-    const liveInput = body.querySelector<HTMLInputElement>('[data-ghost-import-input]');
-    if (res.ok && liveInput) liveInput.value = '';
-  });
+  body
+    .querySelector<HTMLButtonElement>('[data-ghost-import-btn]')!
+    .addEventListener('click', async () => {
+      const raw = inputEl.value.trim();
+      if (!raw) {
+        statusEl.textContent = 'Paste a BSC1:... / BSC2:... code or at://... URI first.';
+        statusEl.dataset.state = 'err';
+        return;
+      }
+      statusEl.textContent = raw.startsWith('BSC2:')
+        ? 'Re-simulating 120 Hz input proof in Web Worker...'
+        : 'Verifying...';
+      statusEl.dataset.state = 'ok';
+      const res = await callbacks.onImportGhostOrUri(raw);
+      const liveStatus = body.querySelector<HTMLElement>('[data-ghost-import-status]');
+      if (liveStatus) {
+        liveStatus.textContent = res.message;
+        liveStatus.dataset.state = res.ok ? 'ok' : 'err';
+      }
+      const liveInput = body.querySelector<HTMLInputElement>('[data-ghost-import-input]');
+      if (res.ok && liveInput) liveInput.value = '';
+    });
 }
 
 // ---- Modern-Web-Guidance Copy Button wiring (Invoker Commands + click fallback + HTTP legacy fallback) ----
@@ -2028,8 +2451,40 @@ export function installCopyCommandHandlers(): void {
   }
 }
 
+function safeSurfaceSlug(surface: TrackSurfaceKind): 'asphalt' | 'gravel' | 'ice' | 'mixed' {
+  switch (surface) {
+    case 'gravel':
+      return 'gravel';
+    case 'ice':
+      return 'ice';
+    case 'mixed':
+      return 'mixed';
+    default:
+      return 'asphalt';
+  }
+}
+
+function sanitizeDataImageUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  return /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(raw) ? raw : null;
+}
+
+function setPostedLinkStatus(el: HTMLElement, rawUrl: string): void {
+  const safeUrl = sanitizeHttpsUrl(rawUrl);
+  el.textContent = 'Posted! ';
+  if (safeUrl) {
+    const a = document.createElement('a');
+    a.href = safeUrl;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.textContent = 'View on Bluesky';
+    el.append(a);
+  }
+  el.dataset.state = 'ok';
+}
+
 function escapeHtml(s: string): string {
-  return String(s)
+  return s
     .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')

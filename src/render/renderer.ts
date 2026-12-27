@@ -74,6 +74,21 @@ interface CameraExtraState {
   smoothAirLag: number;
 }
 
+interface MenuDioramaContext {
+  theme: TrackThemePalette;
+  g: THREE.Group;
+  disp: Array<{ dispose: () => void }>;
+  rng: () => number;
+  backAz: number;
+  addGeo: <T extends THREE.BufferGeometry>(geo: T) => T;
+  addMat: <T extends THREE.Material>(mat: T) => T;
+  placeArc: (angOffset: number, radius: number, y: number) => [number, number, number];
+}
+
+function wrapSignedSpan(v: number, span: number): number {
+  return (((v % span) + span) % span) - span * 0.5;
+}
+
 const MAX_SMOKE_PARTICLES = 280;
 const MAX_SPARK_PARTICLES = 140; // Total MAX_PARTICLES = 420
 const MAX_SKID_SEGMENTS = 360;
@@ -208,7 +223,7 @@ class PooledRibbonSystem {
   ): void {
     if (slotIdx < 0 || slotIdx >= this.maxCarSlots) return;
     const n = this.pointsPerRibbon;
-    const baseL = (slotIdx * 2) * n;
+    const baseL = slotIdx * 2 * n;
     const baseR = baseL + n;
 
     let reset = this.slotCarIdx[slotIdx] !== carIndex;
@@ -762,7 +777,10 @@ export class ArcadeRenderer {
     this.menuPodiumFacetMats.push(baseSkirtMat, collarMat, deckMat, checkerMat, bollardBodyMat);
 
     // Tier 1: broad beveled outer skirt
-    const skirtMesh = new THREE.Mesh(new THREE.CylinderGeometry(5.18, 5.95, 0.44, 32), baseSkirtMat);
+    const skirtMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(5.18, 5.95, 0.44, 32),
+      baseSkirtMat,
+    );
     skirtMesh.position.y = -0.34;
     this.menuScene.add(skirtMesh);
 
@@ -870,7 +888,9 @@ export class ArcadeRenderer {
     this.clearMenuDiorama();
     const g = this.menuDioramaGroup;
     const disp = this.menuDioramaDisposables;
-    const rng = showroomRng(theme.id.split('').reduce((acc, ch) => acc * 31 + ch.charCodeAt(0), 17));
+    const rng = showroomRng(
+      theme.id.split('').reduce((acc, ch) => acc * 31 + ch.charCodeAt(0), 17),
+    );
 
     // Camera is at (+5.9, 2.65, +7.5) looking toward (0, 0, 0), so backdrop center azimuth is ~4.05 rad
     const backAz = Math.atan2(-7.5, -5.9);
@@ -882,6 +902,10 @@ export class ArcadeRenderer {
     const addMat = <T extends THREE.Material>(mat: T): T => {
       disp.push(mat);
       return mat;
+    };
+    const placeArc = (angOffset: number, radius: number, y: number): [number, number, number] => {
+      const a = backAz + angOffset;
+      return [Math.cos(a) * radius, y, Math.sin(a) * radius];
     };
 
     // Theme-specific neon rim & spotlight colors
@@ -906,7 +930,40 @@ export class ArcadeRenderer {
       this.menuBeamMats[i].opacity = theme.isNight ? 0.14 : 0.065;
     }
 
+    const dctx: MenuDioramaContext = { theme, g, disp, rng, backAz, addGeo, addMat, placeArc };
+
     // 1. Floor / Shimmering Ocean Bay vs Sculpted Land Apron
+    this.buildMenuDioramaFloor(dctx, neonA);
+
+    // 2. Theme-Matched Iconic Low-Poly Diorama Landmarks
+    switch (theme.id) {
+      case 'coastal':
+        this.buildMenuCoastalDiorama(dctx);
+        break;
+      case 'alpine':
+        this.buildMenuAlpineDiorama(dctx);
+        break;
+      case 'neotokyo':
+        this.buildMenuNeoTokyoDiorama(dctx);
+        break;
+      case 'europe':
+        this.buildMenuEuropeDiorama(dctx);
+        break;
+      case 'americana':
+      case 'outback':
+        this.buildMenuDesertDiorama(dctx);
+        break;
+      case 'frost':
+        this.buildMenuFrostDiorama(dctx);
+        break;
+      default:
+        this.buildMenuFantasyDiorama(dctx);
+        break;
+    }
+  }
+
+  private buildMenuDioramaFloor(dctx: MenuDioramaContext, neonA: string): void {
+    const { theme, g, backAz, addGeo, addMat } = dctx;
     const usesWater =
       theme.id === 'coastal' ||
       theme.id === 'neotokyo' ||
@@ -921,7 +978,6 @@ export class ArcadeRenderer {
       waterMesh.position.y = -0.62;
       g.add(waterMesh);
 
-      // Sleek cantilevered bayfront/pier apron anchoring the turntable above the shimmering water
       const pierMat = addMat(
         createArcadeFacetMaterial(theme, {
           color: theme.isNight ? '#1b2340' : '#dce6f2',
@@ -935,14 +991,12 @@ export class ArcadeRenderer {
       pier.position.y = -0.56;
       g.add(pier);
 
-      // Causeway boardwalk extending behind turntable toward skyline
       const causewayGeo = addGeo(new THREE.BoxGeometry(6.8, 0.28, 30));
       const causeway = new THREE.Mesh(causewayGeo, pierMat);
       causeway.position.set(Math.cos(backAz) * 18, -0.58, Math.sin(backAz) * 18);
       causeway.rotation.y = -backAz + Math.PI / 2;
       g.add(causeway);
 
-      // Subtle glowing pier edge strips
       const stripMat = addMat(new THREE.MeshBasicMaterial({ color: neonA }));
       const stripGeo = addGeo(new THREE.BoxGeometry(0.16, 0.08, 28));
       for (const side of [-1, 1]) {
@@ -953,628 +1007,637 @@ export class ArcadeRenderer {
         s.rotation.y = -backAz + Math.PI / 2;
         g.add(s);
       }
-    } else {
-      // Sculpted stylized land apron + pit-lane tarmac runway for Alpine / Europe / Americana / Outback
-      const groundGeo = addGeo(new THREE.PlaneGeometry(760, 760));
-      groundGeo.rotateX(-Math.PI / 2);
-      const groundMat = addMat(
-        createArcadeFacetMaterial(theme, {
-          color: theme.groundColor,
-          specStrength: 0.14,
-          rimStrength: 0.12,
-        }),
-      );
-      const groundMesh = new THREE.Mesh(groundGeo, groundMat);
-      groundMesh.position.y = -0.58;
-      g.add(groundMesh);
-
-      // Stylized sculpted tarmac paddock plaza & runway apron
-      const apronMat = addMat(
-        createArcadeFacetMaterial(theme, {
-          color: theme.asphaltColor,
-          specStrength: 0.32,
-          rimStrength: 0.18,
-          clearcoat: 0.2,
-        }),
-      );
-      const plazaGeo = addGeo(new THREE.CylinderGeometry(8.6, 9.2, 0.16, 24));
-      const plaza = new THREE.Mesh(plazaGeo, apronMat);
-      plaza.position.y = -0.52;
-      g.add(plaza);
-
-      // Painted racing curb collar around the land plaza
-      const curbMat = addMat(
-        createArcadeFacetMaterial(theme, {
-          color: theme.curbPrimary,
-          specStrength: 0.2,
-          rimStrength: 0.15,
-        }),
-      );
-      const curbGeo = addGeo(new THREE.TorusGeometry(8.72, 0.16, 6, 36));
-      curbGeo.rotateX(Math.PI / 2);
-      const curb = new THREE.Mesh(curbGeo, curbMat);
-      curb.position.y = -0.46;
-      g.add(curb);
-
-      const runwayGeo = addGeo(new THREE.BoxGeometry(7.2, 0.12, 42));
-      const runway = new THREE.Mesh(runwayGeo, apronMat);
-      runway.position.set(Math.cos(backAz) * 24, -0.52, Math.sin(backAz) * 24);
-      runway.rotation.y = -backAz + Math.PI / 2;
-      g.add(runway);
+      return;
     }
 
-    // Helper to position prop by polar angle offset from backdrop center
-    const placeArc = (angOffset: number, radius: number, y: number): [number, number, number] => {
-      const a = backAz + angOffset;
-      return [Math.cos(a) * radius, y, Math.sin(a) * radius];
-    };
+    // Sculpted stylized land apron + pit-lane tarmac runway for Alpine / Europe / Americana / Outback
+    const groundGeo = addGeo(new THREE.PlaneGeometry(760, 760));
+    groundGeo.rotateX(-Math.PI / 2);
+    const groundMat = addMat(
+      createArcadeFacetMaterial(theme, {
+        color: theme.groundColor,
+        specStrength: 0.14,
+        rimStrength: 0.12,
+      }),
+    );
+    const groundMesh = new THREE.Mesh(groundGeo, groundMat);
+    groundMesh.position.y = -0.58;
+    g.add(groundMesh);
 
-    // 2. Theme-Matched Iconic Low-Poly Diorama Landmarks
-    if (theme.id === 'coastal') {
-      // Sunlit ochre coastal cliffs behind the turquoise bay
-      const cliffMat = addMat(
-        createArcadeFacetMaterial(theme, { color: '#d89b62', specStrength: 0.16, rimStrength: 0.14 }),
-      );
-      const grassCapMat = addMat(
-        createArcadeFacetMaterial(theme, { color: '#39b556', specStrength: 0.12, rimStrength: 0.16 }),
-      );
-      const cliffGeo = addGeo(new THREE.ConeGeometry(18, 22, 6));
-      const capGeo = addGeo(new THREE.ConeGeometry(13, 6, 6));
-      const cliffOffsets = [-1.25, -0.82, -0.35, 0.38, 0.85, 1.32, 2.2, -2.3];
-      for (const off of cliffOffsets) {
-        const dist = 76 + rng() * 38;
-        const scX = 0.85 + rng() * 1.1;
-        const scY = 0.75 + rng() * 1.25;
-        const [x, , z] = placeArc(off, dist, 0);
-        const cliff = new THREE.Mesh(cliffGeo, cliffMat);
-        cliff.position.set(x, scY * 9.5 - 2.0, z);
-        cliff.scale.set(scX, scY, scX * 0.8);
-        cliff.rotation.y = rng() * Math.PI;
-        g.add(cliff);
+    const apronMat = addMat(
+      createArcadeFacetMaterial(theme, {
+        color: theme.asphaltColor,
+        specStrength: 0.32,
+        rimStrength: 0.18,
+        clearcoat: 0.2,
+      }),
+    );
+    const plazaGeo = addGeo(new THREE.CylinderGeometry(8.6, 9.2, 0.16, 24));
+    const plaza = new THREE.Mesh(plazaGeo, apronMat);
+    plaza.position.y = -0.52;
+    g.add(plaza);
 
-        const cap = new THREE.Mesh(capGeo, grassCapMat);
-        cap.position.set(x, scY * 18.2 - 1.5, z);
-        cap.scale.set(scX * 0.9, scY * 0.55, scX * 0.75);
-        g.add(cap);
-      }
+    const curbMat = addMat(
+      createArcadeFacetMaterial(theme, {
+        color: theme.curbPrimary,
+        specStrength: 0.2,
+        rimStrength: 0.15,
+      }),
+    );
+    const curbGeo = addGeo(new THREE.TorusGeometry(8.72, 0.16, 6, 36));
+    curbGeo.rotateX(Math.PI / 2);
+    const curb = new THREE.Mesh(curbGeo, curbMat);
+    curb.position.y = -0.46;
+    g.add(curb);
 
-      // Mediterranean coastal resort buildings with crisp sunlit villa windows & warm plaster facades
-      const villaMat = addMat(
-        createBuildingWindowMaterial(theme, {
-          style: 'villa',
-          windowColorA: '#ffd98a',
-          windowColorB: '#74c6f7',
-          floorHeight: 3.1,
-          windowSpacing: 2.6,
-        }),
-      );
-      const roofMat = addMat(
-        createArcadeFacetMaterial(theme, { color: '#d95d39', specStrength: 0.2, rimStrength: 0.18 }),
-      );
-      const villaGeo = addGeo(new THREE.BoxGeometry(1, 1, 1));
-      const roofGeo = addGeo(new THREE.ConeGeometry(0.78, 0.35, 4));
-      roofGeo.rotateY(Math.PI / 4);
-      const villaSpots: Array<[number, number, number, number, number, string]> = [
-        [-0.58, 38, 9, 10, 7, '#f8efe0'],
-        [-0.42, 46, 11, 14, 8, '#f5d9b0'],
-        [0.48, 40, 10, 12, 7.5, '#f6ebe0'],
-        [0.64, 48, 8.5, 9, 7, '#f2cfa0'],
-        [-0.95, 52, 12, 11, 8, '#fae8cc'],
-      ];
-      const villaInst = new THREE.InstancedMesh(villaGeo, villaMat, villaSpots.length);
-      const col = new THREE.Color();
-      for (let i = 0; i < villaSpots.length; i++) {
-        const [off, r, bw, bh, bd, hex] = villaSpots[i];
-        const [x, , z] = placeArc(off, r, 0);
-        this.particleDummy.position.set(x, bh * 0.5 - 0.6, z);
-        this.particleDummy.rotation.set(0, -backAz - off, 0);
-        this.particleDummy.scale.set(bw, bh, bd);
-        this.particleDummy.updateMatrix();
-        villaInst.setMatrixAt(i, this.particleDummy.matrix);
-        villaInst.setColorAt(i, col.set(hex));
-        const rf = new THREE.Mesh(roofGeo, roofMat);
-        rf.position.set(x, bh - 0.5 + bh * 0.12, z);
-        rf.scale.set(bw * 1.04, bh * 0.6, bd * 1.04);
-        rf.rotation.y = -backAz - off;
-        g.add(rf);
-      }
-      villaInst.instanceMatrix.needsUpdate = true;
-      if (villaInst.instanceColor) villaInst.instanceColor.needsUpdate = true;
-      disp.push(villaInst);
-      g.add(villaInst);
+    const runwayGeo = addGeo(new THREE.BoxGeometry(7.2, 0.12, 42));
+    const runway = new THREE.Mesh(runwayGeo, apronMat);
+    runway.position.set(Math.cos(backAz) * 24, -0.52, Math.sin(backAz) * 24);
+    runway.rotation.y = -backAz + Math.PI / 2;
+    g.add(runway);
+  }
 
-      // Iconic leaning OutRun palm trees along the promenade flanks
-      const trunkMat = addMat(
-        createArcadeFacetMaterial(theme, { color: '#9c6638', specStrength: 0.12, rimStrength: 0.14 }),
-      );
-      const frondMat = addMat(
-        createArcadeFacetMaterial(theme, {
-          color: '#22c55e',
-          specStrength: 0.25,
-          rimStrength: 0.3,
-          side: THREE.DoubleSide,
-        }),
-      );
-      const trunkGeo = addGeo(new THREE.CylinderGeometry(0.16, 0.30, 7.2, 6));
-      const frondGeo = addGeo(new THREE.ConeGeometry(0.72, 3.9, 4));
-      frondGeo.rotateX(Math.PI * 0.44);
-      frondGeo.translate(0, 0, 1.75);
-      const palmSpots: Array<[number, number, number]> = [
-        [-0.36, 28, 0.86],
-        [-0.58, 34, 0.82],
-        [-0.82, 31, 0.90],
-        [0.34, 29, 0.84],
-        [0.56, 35, 0.88],
-        [0.80, 32, 0.80],
-        [-0.18, 38, 0.92],
-        [0.20, 39, 0.85],
-      ];
-      for (const [off, r, sc] of palmSpots) {
-        const [x, , z] = placeArc(off, r, -0.58);
-        const palm = new THREE.Group();
-        palm.position.set(x, -0.58, z);
-        palm.scale.setScalar(sc);
-        const trunk = new THREE.Mesh(trunkGeo, trunkMat);
-        trunk.position.y = 3.5;
-        trunk.rotation.z = (off < 0 ? -1 : 1) * 0.14;
-        palm.add(trunk);
+  private buildMenuCoastalDiorama(dctx: MenuDioramaContext): void {
+    const { theme, g, disp, rng, backAz, addGeo, addMat, placeArc } = dctx;
+    // Sunlit ochre coastal cliffs behind the turquoise bay
+    const cliffMat = addMat(
+      createArcadeFacetMaterial(theme, { color: '#d89b62', specStrength: 0.16, rimStrength: 0.14 }),
+    );
+    const grassCapMat = addMat(
+      createArcadeFacetMaterial(theme, { color: '#39b556', specStrength: 0.12, rimStrength: 0.16 }),
+    );
+    const cliffGeo = addGeo(new THREE.ConeGeometry(18, 22, 6));
+    const capGeo = addGeo(new THREE.ConeGeometry(13, 6, 6));
+    const cliffOffsets = [-1.25, -0.82, -0.35, 0.38, 0.85, 1.32, 2.2, -2.3];
+    for (const off of cliffOffsets) {
+      const dist = 76 + rng() * 38;
+      const scX = 0.85 + rng() * 1.1;
+      const scY = 0.75 + rng() * 1.25;
+      const [x, , z] = placeArc(off, dist, 0);
+      const cliff = new THREE.Mesh(cliffGeo, cliffMat);
+      cliff.position.set(x, scY * 9.5 - 2.0, z);
+      cliff.scale.set(scX, scY, scX * 0.8);
+      cliff.rotation.y = rng() * Math.PI;
+      g.add(cliff);
 
-        const crown = new THREE.Group();
-        crown.position.set((off < 0 ? 1 : -1) * 0.48, 7.0, 0);
-        for (let f = 0; f < 6; f++) {
-          const frond = new THREE.Mesh(frondGeo, frondMat);
-          frond.rotation.y = (f / 6) * Math.PI * 2 + off;
-          frond.rotation.x = 0.18 + (f % 2) * 0.12;
-          crown.add(frond);
-        }
-        palm.add(crown);
-        g.add(palm);
-      }
-
-      // Crisp white sailboat gliding gently across the background bay
-      const sailMat = addMat(
-        createArcadeFacetMaterial(theme, { color: '#ffffff', specStrength: 0.35, rimStrength: 0.3 }),
-      );
-      const hullMat = addMat(
-        createArcadeFacetMaterial(theme, { color: '#ef4444', specStrength: 0.4, rimStrength: 0.2 }),
-      );
-      const boat = new THREE.Group();
-      const hull = new THREE.Mesh(addGeo(new THREE.BoxGeometry(1.6, 0.65, 4.4)), hullMat);
-      hull.position.y = 0.15;
-      const sail = new THREE.Mesh(addGeo(new THREE.ConeGeometry(1.8, 5.2, 3)), sailMat);
-      sail.position.set(0, 3.0, 0);
-      boat.add(hull, sail);
-      const [bx, , bz] = placeArc(0.06, 46, -0.55);
-      boat.position.set(bx, -0.55, bz);
-      boat.rotation.y = backAz + Math.PI * 0.5;
-      g.add(boat);
-      this.menuAnimatedUpdaters.push((t) => {
-        boat.position.y = -0.55 + Math.sin(t * 1.4) * 0.14;
-        boat.rotation.z = Math.sin(t * 1.1) * 0.05;
-      });
-    } else if (theme.id === 'alpine') {
-      // Dramatic snow-capped Swiss/Dolomite Alpine peaks
-      const rockMat = addMat(
-        createArcadeFacetMaterial(theme, { color: '#5c6e85', specStrength: 0.16, rimStrength: 0.22 }),
-      );
-      const snowMat = addMat(
-        createArcadeFacetMaterial(theme, { color: '#f2f9ff', specStrength: 0.45, rimStrength: 0.35 }),
-      );
-      const peakGeo = addGeo(new THREE.ConeGeometry(22, 46, 5));
-      const snowGeo = addGeo(new THREE.ConeGeometry(10.5, 22, 5));
-      const peakOffsets = [-1.4, -0.95, -0.45, 0.02, 0.48, 0.98, 1.45, 2.35, -2.35];
-      for (let i = 0; i < peakOffsets.length; i++) {
-        const off = peakOffsets[i];
-        const dist = 68 + (i % 3) * 24;
-        const scX = 0.9 + rng() * 0.85;
-        const scY = 0.85 + rng() * 1.05;
-        const [x, , z] = placeArc(off, dist, 0);
-        const peak = new THREE.Mesh(peakGeo, rockMat);
-        peak.position.set(x, scY * 21 - 2, z);
-        peak.scale.set(scX, scY, scX);
-        peak.rotation.y = i * 0.9;
-        g.add(peak);
-
-        const cap = new THREE.Mesh(snowGeo, snowMat);
-        cap.position.set(x, scY * 33 - 1.5, z);
-        cap.scale.set(scX * 1.02, scY * 1.02, scX * 1.02);
-        cap.rotation.y = i * 0.9;
-        g.add(cap);
-      }
-
-      // Dense tiered alpine spruce pines flanking the showcase apron
-      const pineTrunkMat = addMat(
-        createArcadeFacetMaterial(theme, { color: '#5a3b28', specStrength: 0.08, rimStrength: 0.1 }),
-      );
-      const pineMatA = addMat(
-        createArcadeFacetMaterial(theme, { color: '#1b6e42', specStrength: 0.15, rimStrength: 0.2 }),
-      );
-      const pineMatB = addMat(
-        createArcadeFacetMaterial(theme, { color: '#248c52', specStrength: 0.15, rimStrength: 0.22 }),
-      );
-      const pTrunkGeo = addGeo(new THREE.CylinderGeometry(0.2, 0.32, 2.6, 5));
-      const tier1Geo = addGeo(new THREE.ConeGeometry(2.1, 4.2, 6));
-      const tier2Geo = addGeo(new THREE.ConeGeometry(1.55, 3.6, 6));
-      const tier3Geo = addGeo(new THREE.ConeGeometry(1.0, 2.8, 6));
-      for (let i = 0; i < 18; i++) {
-        const off = -1.25 + (i / 17) * 2.5;
-        if (Math.abs(off) < 0.16) continue;
-        const r = 17 + rng() * 20;
-        const sc = 0.85 + rng() * 0.7;
-        const [x, , z] = placeArc(off, r, -0.56);
-        const tree = new THREE.Group();
-        tree.position.set(x, -0.56, z);
-        tree.scale.setScalar(sc);
-        const tr = new THREE.Mesh(pTrunkGeo, pineTrunkMat);
-        tr.position.y = 1.2;
-        const fMat = i % 2 === 0 ? pineMatA : pineMatB;
-        const t1 = new THREE.Mesh(tier1Geo, fMat);
-        t1.position.y = 3.6;
-        const t2 = new THREE.Mesh(tier2Geo, fMat);
-        t2.position.y = 5.6;
-        const t3 = new THREE.Mesh(tier3Geo, fMat);
-        t3.position.y = 7.3;
-        tree.add(tr, t1, t2, t3);
-        g.add(tree);
-      }
-    } else if (theme.id === 'neotokyo') {
-      // Towering lit-window Tokyo Bay skyscrapers (single instanced draw call with dark midnight facades!)
-      const towerMat = addMat(
-        createBuildingWindowMaterial(theme, {
-          style: 'neon-tower',
-          windowColorA: '#00f5ff',
-          windowColorB: '#ff47a3',
-          floorHeight: 4.2,
-          windowSpacing: 3.1,
-        }),
-      );
-      const towerGeo = addGeo(new THREE.BoxGeometry(1, 1, 1));
-      const beaconMatA = addMat(new THREE.MeshBasicMaterial({ color: '#ff2a85' }));
-      const beaconMatB = addMat(new THREE.MeshBasicMaterial({ color: '#00f5ff' }));
-      const beaconGeo = addGeo(new THREE.BoxGeometry(1.2, 0.5, 1.2));
-
-      const towerCount = 20;
-      const towerInst = new THREE.InstancedMesh(towerGeo, towerMat, towerCount);
-      const towerPalette = ['#181f3d', '#1d254a', '#151936', '#24224f'];
-      const col = new THREE.Color();
-
-      for (let i = 0; i < towerCount; i++) {
-        const off = -1.45 + (i / (towerCount - 1)) * 2.9;
-        const dist = 42 + (i % 3) * 18 + rng() * 14;
-        const bw = 6.5 + rng() * 8.5;
-        const bh = 22 + rng() * 44;
-        const bd = 6.5 + rng() * 8.0;
-        const [x, , z] = placeArc(off, dist, 0);
-        this.particleDummy.position.set(x, bh * 0.5 - 1.0, z);
-        this.particleDummy.rotation.set(0, -backAz - off, 0);
-        this.particleDummy.scale.set(bw, bh, bd);
-        this.particleDummy.updateMatrix();
-        towerInst.setMatrixAt(i, this.particleDummy.matrix);
-        towerInst.setColorAt(i, col.set(towerPalette[i % towerPalette.length]));
-
-        // Glowing neon rooftop trim/beacon
-        const roof = new THREE.Mesh(beaconGeo, i % 2 === 0 ? beaconMatA : beaconMatB);
-        roof.position.set(x, bh - 0.7, z);
-        roof.scale.set(bw * 0.72, 1.1, bd * 0.72);
-        roof.rotation.y = -backAz - off;
-        g.add(roof);
-      }
-      towerInst.instanceMatrix.needsUpdate = true;
-      if (towerInst.instanceColor) towerInst.instanceColor.needsUpdate = true;
-      disp.push(towerInst);
-      g.add(towerInst);
-
-      // Dramatic glowing Neo-Tokyo expressway neon gantry arch directly behind the turntable
-      const gantryFrameMat = addMat(
-        createArcadeFacetMaterial(theme, {
-          color: '#1b2240',
-          metallic: 0.7,
-          clearcoat: 0.6,
-          specStrength: 0.6,
-          rimStrength: 0.4,
-        }),
-      );
-      const gantry = new THREE.Group();
-      const [gx, , gz] = placeArc(0, 14.5, -0.58);
-      gantry.position.set(gx, -0.58, gz);
-      gantry.rotation.y = -backAz + Math.PI / 2;
-
-      const pillarGeo = addGeo(new THREE.BoxGeometry(0.9, 8.8, 0.9));
-      const pL = new THREE.Mesh(pillarGeo, gantryFrameMat);
-      pL.position.set(-6.4, 4.4, 0);
-      const pR = new THREE.Mesh(pillarGeo, gantryFrameMat);
-      pR.position.set(6.4, 4.4, 0);
-      const topBeam = new THREE.Mesh(addGeo(new THREE.BoxGeometry(14.2, 1.1, 1.1)), gantryFrameMat);
-      topBeam.position.set(0, 8.6, 0);
-      const neonBarTop = new THREE.Mesh(addGeo(new THREE.BoxGeometry(13.6, 0.24, 1.24)), beaconMatB);
-      neonBarTop.position.set(0, 8.95, 0);
-      const neonBarBot = new THREE.Mesh(addGeo(new THREE.BoxGeometry(12.2, 0.22, 1.24)), beaconMatA);
-      neonBarBot.position.set(0, 8.15, 0);
-      const neonVertL = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.18, 7.6, 1.02)), beaconMatA);
-      neonVertL.position.set(-6.4, 4.2, 0);
-      const neonVertR = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.18, 7.6, 1.02)), beaconMatB);
-      neonVertR.position.set(6.4, 4.2, 0);
-
-      gantry.add(pL, pR, topBeam, neonBarTop, neonBarBot, neonVertL, neonVertR);
-      g.add(gantry);
-    } else if (theme.id === 'europe') {
-      // Golden-hour Tuscan hills, terracotta villas, cypress trees & stone heritage aqueduct
-      const villaMat = addMat(
-        createBuildingWindowMaterial(theme, {
-          style: 'villa',
-          windowColorA: '#ffd27f',
-          windowColorB: '#7ab8e8',
-          floorHeight: 3.0,
-          windowSpacing: 2.5,
-        }),
-      );
-      const roofMat = addMat(
-        createArcadeFacetMaterial(theme, { color: '#b9482e', specStrength: 0.22, rimStrength: 0.2 }),
-      );
-      const stoneMat = addMat(
-        createArcadeFacetMaterial(theme, { color: '#dfd3bc', specStrength: 0.18, rimStrength: 0.2 }),
-      );
-      const cypressMat = addMat(
-        createArcadeFacetMaterial(theme, { color: '#225934', specStrength: 0.14, rimStrength: 0.2 }),
-      );
-
-      // Classic stone aqueduct arches curving behind the showcase
-      const aqGroup = new THREE.Group();
-      const [ax, , az] = placeArc(0, 26, -0.58);
-      aqGroup.position.set(ax, -0.58, az);
-      aqGroup.rotation.y = -backAz + Math.PI / 2;
-      const aqColGeo = addGeo(new THREE.BoxGeometry(1.4, 9.2, 1.6));
-      for (let i = -3; i <= 3; i++) {
-        const col = new THREE.Mesh(aqColGeo, stoneMat);
-        col.position.set(i * 4.8, 4.6, 0);
-        aqGroup.add(col);
-      }
-      const aqDeck = new THREE.Mesh(addGeo(new THREE.BoxGeometry(33, 1.5, 2.0)), stoneMat);
-      aqDeck.position.set(0, 9.6, 0);
-      aqGroup.add(aqDeck);
-      g.add(aqGroup);
-
-      // Terracotta villas on flanking hills (warm Tuscan stucco & cream facades)
-      const villaGeo = addGeo(new THREE.BoxGeometry(1, 1, 1));
-      const roofGeo = addGeo(new THREE.ConeGeometry(0.78, 0.36, 4));
-      roofGeo.rotateY(Math.PI / 4);
-      const villas: Array<[number, number, number, number, number, string]> = [
-        [-0.55, 36, 9, 8.5, 7, '#f2d9b1'],
-        [-0.85, 44, 11, 10, 8, '#e8be8c'],
-        [0.52, 38, 10, 9, 7.5, '#f5e2c4'],
-        [0.88, 46, 12, 11, 8, '#e5b887'],
-      ];
-      const villaInst = new THREE.InstancedMesh(villaGeo, villaMat, villas.length);
-      const col = new THREE.Color();
-      for (let i = 0; i < villas.length; i++) {
-        const [off, r, bw, bh, bd, hex] = villas[i];
-        const [x, , z] = placeArc(off, r, 0);
-        this.particleDummy.position.set(x, bh * 0.5 - 0.55, z);
-        this.particleDummy.rotation.set(0, -backAz - off, 0);
-        this.particleDummy.scale.set(bw, bh, bd);
-        this.particleDummy.updateMatrix();
-        villaInst.setMatrixAt(i, this.particleDummy.matrix);
-        villaInst.setColorAt(i, col.set(hex));
-        const rf = new THREE.Mesh(roofGeo, roofMat);
-        rf.position.set(x, bh - 0.5 + bh * 0.14, z);
-        rf.scale.set(bw * 1.06, bh * 0.55, bd * 1.06);
-        rf.rotation.y = -backAz - off;
-        g.add(rf);
-      }
-      villaInst.instanceMatrix.needsUpdate = true;
-      if (villaInst.instanceColor) villaInst.instanceColor.needsUpdate = true;
-      disp.push(villaInst);
-      g.add(villaInst);
-
-      // Slender Italian cypress trees
-      const cypGeo = addGeo(new THREE.ConeGeometry(1.05, 8.4, 6));
-      for (let i = 0; i < 16; i++) {
-        const off = -1.2 + (i / 15) * 2.4;
-        if (Math.abs(off) < 0.22) continue;
-        const r = 17 + rng() * 18;
-        const [x, , z] = placeArc(off, r, -0.58);
-        const c = new THREE.Mesh(cypGeo, cypressMat);
-        const sc = 0.8 + rng() * 0.55;
-        c.position.set(x, 4.0 * sc - 0.58, z);
-        c.scale.set(sc * 0.85, sc, sc * 0.85);
-        g.add(c);
-      }
-    } else if (theme.id === 'americana' || theme.id === 'outback') {
-      // Sculpted layered sandstone mesas & canyon buttes
-      const mesaMatA = addMat(
-        createArcadeFacetMaterial(theme, {
-          color: theme.id === 'outback' ? '#c85528' : '#b84f2b',
-          specStrength: 0.14,
-          rimStrength: 0.22,
-        }),
-      );
-      const mesaMatB = addMat(
-        createArcadeFacetMaterial(theme, {
-          color: theme.id === 'outback' ? '#e3843b' : '#d67c42',
-          specStrength: 0.16,
-          rimStrength: 0.24,
-        }),
-      );
-      const mesaGeo = addGeo(new THREE.CylinderGeometry(11, 18, 22, 7));
-      const mesaTopGeo = addGeo(new THREE.CylinderGeometry(9.2, 11.4, 6, 7));
-
-      const mesaSpots = [-1.35, -0.82, -0.34, 0.28, 0.78, 1.32, 2.25, -2.25];
-      for (let i = 0; i < mesaSpots.length; i++) {
-        const off = mesaSpots[i];
-        const dist = 54 + (i % 3) * 22 + rng() * 14;
-        const scX = 0.8 + rng() * 1.1;
-        const scY = 0.75 + rng() * 1.05;
-        const [x, , z] = placeArc(off, dist, 0);
-        const base = new THREE.Mesh(mesaGeo, i % 2 === 0 ? mesaMatA : mesaMatB);
-        base.position.set(x, scY * 10 - 1, z);
-        base.scale.set(scX, scY, scX * 0.85);
-        base.rotation.y = i * 1.1;
-        g.add(base);
-
-        const cap = new THREE.Mesh(mesaTopGeo, mesaMatB);
-        cap.position.set(x, scY * 22 - 1, z);
-        cap.scale.set(scX, scY * 0.75, scX * 0.85);
-        cap.rotation.y = i * 1.1;
-        g.add(cap);
-      }
-
-      if (theme.id === 'outback') {
-        // Spinning desert ridge wind-farm turbines silhouetted against the fiery sunset!
-        const turbMat = addMat(
-          createArcadeFacetMaterial(theme, { color: '#f8fafc', specStrength: 0.45, rimStrength: 0.32 }),
-        );
-        const mastGeo = addGeo(new THREE.CylinderGeometry(0.22, 0.45, 19, 6));
-        const bladeGeo = addGeo(new THREE.BoxGeometry(0.32, 5.8, 0.12));
-        bladeGeo.translate(0, 2.9, 0);
-        const turbAngles = [-0.52, -0.14, 0.24, 0.62];
-        for (let i = 0; i < turbAngles.length; i++) {
-          const [x, , z] = placeArc(turbAngles[i], 36 + (i % 2) * 10, -0.58);
-          const mast = new THREE.Mesh(mastGeo, turbMat);
-          mast.position.set(x, 9.0, z);
-          g.add(mast);
-
-          const hub = new THREE.Group();
-          hub.position.set(x, 18.2, z);
-          hub.rotation.y = -backAz + Math.PI / 2;
-          for (let b = 0; b < 3; b++) {
-            const bl = new THREE.Mesh(bladeGeo, turbMat);
-            bl.rotation.z = (b / 3) * Math.PI * 2;
-            hub.add(bl);
-          }
-          g.add(hub);
-          const phase = i * 1.3;
-          this.menuAnimatedUpdaters.push((t) => {
-            hub.rotation.z = t * 1.45 + phase;
-          });
-        }
-      } else {
-        // Americana iconic Golden-Gate-style red suspension tower silhouettes in the backdrop
-        const steelMat = addMat(
-          createArcadeFacetMaterial(theme, { color: '#d62828', specStrength: 0.45, rimStrength: 0.35 }),
-        );
-        const towerGrp = new THREE.Group();
-        const [tx, , tz] = placeArc(0.0, 32, -0.58);
-        towerGrp.position.set(tx, -0.58, tz);
-        towerGrp.rotation.y = -backAz + Math.PI / 2;
-        const legGeo = addGeo(new THREE.BoxGeometry(1.1, 18, 1.1));
-        const l1 = new THREE.Mesh(legGeo, steelMat);
-        l1.position.set(-7.5, 9, 0);
-        const l2 = new THREE.Mesh(legGeo, steelMat);
-        l2.position.set(7.5, 9, 0);
-        const bar1 = new THREE.Mesh(addGeo(new THREE.BoxGeometry(16, 1.0, 1.0)), steelMat);
-        bar1.position.set(0, 11.5, 0);
-        const bar2 = new THREE.Mesh(addGeo(new THREE.BoxGeometry(16, 1.1, 1.0)), steelMat);
-        bar2.position.set(0, 16.5, 0);
-        towerGrp.add(l1, l2, bar1, bar2);
-        g.add(towerGrp);
-      }
-    } else if (theme.id === 'frost') {
-      // Aurora crystalline glacier spires catching the northern lights
-      const iceMatA = addMat(
-        createArcadeFacetMaterial(theme, {
-          color: '#7ee8fa',
-          emissive: '#08324a',
-          specStrength: 0.92,
-          shininess: 84,
-          rimStrength: 0.65,
-          clearcoat: 0.9,
-        }),
-      );
-      const iceMatB = addMat(
-        createArcadeFacetMaterial(theme, {
-          color: '#b8f3ff',
-          emissive: '#0d445c',
-          specStrength: 0.85,
-          shininess: 72,
-          rimStrength: 0.55,
-          clearcoat: 0.8,
-        }),
-      );
-      const spireGeo = addGeo(new THREE.ConeGeometry(5.5, 28, 5));
-      const spireSpots = [-1.35, -0.92, -0.52, -0.18, 0.22, 0.58, 0.98, 1.38, 2.2, -2.2];
-      for (let i = 0; i < spireSpots.length; i++) {
-        const off = spireSpots[i];
-        const dist = 34 + (i % 3) * 16 + rng() * 14;
-        const scX = 0.75 + rng() * 1.1;
-        const scY = 0.7 + rng() * 1.15;
-        const [x, , z] = placeArc(off, dist, 0);
-        const spire = new THREE.Mesh(spireGeo, i % 2 === 0 ? iceMatA : iceMatB);
-        spire.position.set(x, scY * 12.5 - 1.5, z);
-        spire.scale.set(scX, scY, scX);
-        spire.rotation.z = (rng() - 0.5) * 0.22;
-        spire.rotation.y = i * 0.8;
-        g.add(spire);
-      }
-
-      // Glowing Nordic Aurora Beacon Arch behind podium
-      const archMat = addMat(new THREE.MeshBasicMaterial({ color: '#72efdd' }));
-      const archGeo = addGeo(new THREE.TorusGeometry(8.8, 0.18, 8, 36, Math.PI));
-      const arch = new THREE.Mesh(archGeo, archMat);
-      const [ax, , az] = placeArc(0, 15.5, -0.58);
-      arch.position.set(ax, -0.58, az);
-      arch.rotation.y = -backAz + Math.PI / 2;
-      g.add(arch);
-    } else {
-      // Fantasy: Glowing rotating cyber-rings + neon horizon towers
-      const towerMat = addMat(
-        createBuildingWindowMaterial(theme, {
-          style: 'neon-tower',
-          windowColorA: '#00f5d4',
-          windowColorB: '#ffea00',
-          floorHeight: 4.5,
-          windowSpacing: 3.0,
-        }),
-      );
-      const towerGeo = addGeo(new THREE.BoxGeometry(1, 1, 1));
-      const fantasyTowers: Array<[number, number, number, number]> = [];
-      for (let i = 0; i < 14; i++) {
-        const off = -1.4 + (i / 13) * 2.8;
-        if (Math.abs(off) < 0.2) continue;
-        fantasyTowers.push([off, 44 + (i % 3) * 18, 5.5 + rng() * 6.5, 22 + rng() * 38]);
-      }
-      const towerInst = new THREE.InstancedMesh(towerGeo, towerMat, fantasyTowers.length);
-      const fantasyCols = ['#26144a', '#311a63', '#1d103d'];
-      const col = new THREE.Color();
-      for (let i = 0; i < fantasyTowers.length; i++) {
-        const [off, dist, bw, bh] = fantasyTowers[i];
-        const [x, , z] = placeArc(off, dist, 0);
-        this.particleDummy.position.set(x, bh * 0.5 - 1.2, z);
-        this.particleDummy.rotation.set(0, -backAz - off, 0);
-        this.particleDummy.scale.set(bw, bh, bw);
-        this.particleDummy.updateMatrix();
-        towerInst.setMatrixAt(i, this.particleDummy.matrix);
-        towerInst.setColorAt(i, col.set(fantasyCols[i % fantasyCols.length]));
-      }
-      towerInst.instanceMatrix.needsUpdate = true;
-      if (towerInst.instanceColor) towerInst.instanceColor.needsUpdate = true;
-      disp.push(towerInst);
-      g.add(towerInst);
-
-      // Giant luminous rotating cyber-rings framing the skyway horizon
-      const ringMatA = addMat(new THREE.MeshBasicMaterial({ color: '#00f5d4' }));
-      const ringMatB = addMat(new THREE.MeshBasicMaterial({ color: '#ff007f' }));
-      const ringMatC = addMat(new THREE.MeshBasicMaterial({ color: '#ffea00' }));
-
-      const [cx, , cz] = placeArc(0, 26, 7.2);
-      const cyberHub = new THREE.Group();
-      cyberHub.position.set(cx, 7.2, cz);
-      cyberHub.rotation.y = -backAz + Math.PI / 2;
-
-      const r1 = new THREE.Mesh(addGeo(new THREE.TorusGeometry(11.5, 0.24, 8, 48)), ringMatA);
-      const r2 = new THREE.Mesh(addGeo(new THREE.TorusGeometry(8.6, 0.20, 8, 44)), ringMatB);
-      const r3 = new THREE.Mesh(addGeo(new THREE.TorusGeometry(14.5, 0.16, 6, 52)), ringMatC);
-      r2.rotation.x = 0.35;
-      r3.rotation.y = 0.45;
-      cyberHub.add(r1, r2, r3);
-      g.add(cyberHub);
-
-      this.menuAnimatedUpdaters.push((t) => {
-        r1.rotation.z = t * 0.35;
-        r2.rotation.y = -t * 0.55;
-        r2.rotation.x = 0.35 + Math.sin(t * 0.7) * 0.22;
-        r3.rotation.x = t * 0.22;
-      });
+      const cap = new THREE.Mesh(capGeo, grassCapMat);
+      cap.position.set(x, scY * 18.2 - 1.5, z);
+      cap.scale.set(scX * 0.9, scY * 0.55, scX * 0.75);
+      g.add(cap);
     }
+
+    // Mediterranean coastal resort buildings with crisp sunlit villa windows & warm plaster facades
+    const villaMat = addMat(
+      createBuildingWindowMaterial(theme, {
+        style: 'villa',
+        windowColorA: '#ffd98a',
+        windowColorB: '#74c6f7',
+        floorHeight: 3.1,
+        windowSpacing: 2.6,
+      }),
+    );
+    const roofMat = addMat(
+      createArcadeFacetMaterial(theme, { color: '#d95d39', specStrength: 0.2, rimStrength: 0.18 }),
+    );
+    const villaGeo = addGeo(new THREE.BoxGeometry(1, 1, 1));
+    const roofGeo = addGeo(new THREE.ConeGeometry(0.78, 0.35, 4));
+    roofGeo.rotateY(Math.PI / 4);
+    const villaSpots: Array<[number, number, number, number, number, string]> = [
+      [-0.58, 38, 9, 10, 7, '#f8efe0'],
+      [-0.42, 46, 11, 14, 8, '#f5d9b0'],
+      [0.48, 40, 10, 12, 7.5, '#f6ebe0'],
+      [0.64, 48, 8.5, 9, 7, '#f2cfa0'],
+      [-0.95, 52, 12, 11, 8, '#fae8cc'],
+    ];
+    const villaInst = new THREE.InstancedMesh(villaGeo, villaMat, villaSpots.length);
+    const col = new THREE.Color();
+    for (let i = 0; i < villaSpots.length; i++) {
+      const [off, r, bw, bh, bd, hex] = villaSpots[i];
+      const [x, , z] = placeArc(off, r, 0);
+      this.particleDummy.position.set(x, bh * 0.5 - 0.6, z);
+      this.particleDummy.rotation.set(0, -backAz - off, 0);
+      this.particleDummy.scale.set(bw, bh, bd);
+      this.particleDummy.updateMatrix();
+      villaInst.setMatrixAt(i, this.particleDummy.matrix);
+      villaInst.setColorAt(i, col.set(hex));
+      const rf = new THREE.Mesh(roofGeo, roofMat);
+      rf.position.set(x, bh - 0.5 + bh * 0.12, z);
+      rf.scale.set(bw * 1.04, bh * 0.6, bd * 1.04);
+      rf.rotation.y = -backAz - off;
+      g.add(rf);
+    }
+    villaInst.instanceMatrix.needsUpdate = true;
+    if (villaInst.instanceColor) villaInst.instanceColor.needsUpdate = true;
+    disp.push(villaInst);
+    g.add(villaInst);
+
+    // Iconic leaning OutRun palm trees along the promenade flanks
+    const trunkMat = addMat(
+      createArcadeFacetMaterial(theme, { color: '#9c6638', specStrength: 0.12, rimStrength: 0.14 }),
+    );
+    const frondMat = addMat(
+      createArcadeFacetMaterial(theme, {
+        color: '#22c55e',
+        specStrength: 0.25,
+        rimStrength: 0.3,
+        side: THREE.DoubleSide,
+      }),
+    );
+    const trunkGeo = addGeo(new THREE.CylinderGeometry(0.16, 0.3, 7.2, 6));
+    const frondGeo = addGeo(new THREE.ConeGeometry(0.72, 3.9, 4));
+    frondGeo.rotateX(Math.PI * 0.44);
+    frondGeo.translate(0, 0, 1.75);
+    const palmSpots: Array<[number, number, number]> = [
+      [-0.36, 28, 0.86],
+      [-0.58, 34, 0.82],
+      [-0.82, 31, 0.9],
+      [0.34, 29, 0.84],
+      [0.56, 35, 0.88],
+      [0.8, 32, 0.8],
+      [-0.18, 38, 0.92],
+      [0.2, 39, 0.85],
+    ];
+    for (const [off, r, sc] of palmSpots) {
+      const [x, , z] = placeArc(off, r, -0.58);
+      const palm = new THREE.Group();
+      palm.position.set(x, -0.58, z);
+      palm.scale.setScalar(sc);
+      const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+      trunk.position.y = 3.5;
+      trunk.rotation.z = (off < 0 ? -1 : 1) * 0.14;
+      palm.add(trunk);
+
+      const crown = new THREE.Group();
+      crown.position.set((off < 0 ? 1 : -1) * 0.48, 7.0, 0);
+      for (let f = 0; f < 6; f++) {
+        const frond = new THREE.Mesh(frondGeo, frondMat);
+        frond.rotation.y = (f / 6) * Math.PI * 2 + off;
+        frond.rotation.x = 0.18 + (f % 2) * 0.12;
+        crown.add(frond);
+      }
+      palm.add(crown);
+      g.add(palm);
+    }
+
+    // Crisp white sailboat gliding gently across the background bay
+    const sailMat = addMat(
+      createArcadeFacetMaterial(theme, { color: '#ffffff', specStrength: 0.35, rimStrength: 0.3 }),
+    );
+    const hullMat = addMat(
+      createArcadeFacetMaterial(theme, { color: '#ef4444', specStrength: 0.4, rimStrength: 0.2 }),
+    );
+    const boat = new THREE.Group();
+    const hull = new THREE.Mesh(addGeo(new THREE.BoxGeometry(1.6, 0.65, 4.4)), hullMat);
+    hull.position.y = 0.15;
+    const sail = new THREE.Mesh(addGeo(new THREE.ConeGeometry(1.8, 5.2, 3)), sailMat);
+    sail.position.set(0, 3.0, 0);
+    boat.add(hull, sail);
+    const [bx, , bz] = placeArc(0.06, 46, -0.55);
+    boat.position.set(bx, -0.55, bz);
+    boat.rotation.y = backAz + Math.PI * 0.5;
+    g.add(boat);
+    this.menuAnimatedUpdaters.push((t) => {
+      boat.position.y = -0.55 + Math.sin(t * 1.4) * 0.14;
+      boat.rotation.z = Math.sin(t * 1.1) * 0.05;
+    });
+  }
+
+  private buildMenuAlpineDiorama(dctx: MenuDioramaContext): void {
+    const { theme, g, rng, addGeo, addMat, placeArc } = dctx;
+    // Dramatic snow-capped Swiss/Dolomite Alpine peaks
+    const rockMat = addMat(
+      createArcadeFacetMaterial(theme, { color: '#5c6e85', specStrength: 0.16, rimStrength: 0.22 }),
+    );
+    const snowMat = addMat(
+      createArcadeFacetMaterial(theme, { color: '#f2f9ff', specStrength: 0.45, rimStrength: 0.35 }),
+    );
+    const peakGeo = addGeo(new THREE.ConeGeometry(22, 46, 5));
+    const snowGeo = addGeo(new THREE.ConeGeometry(10.5, 22, 5));
+    const peakOffsets = [-1.4, -0.95, -0.45, 0.02, 0.48, 0.98, 1.45, 2.35, -2.35];
+    for (let i = 0; i < peakOffsets.length; i++) {
+      const off = peakOffsets[i];
+      const dist = 68 + (i % 3) * 24;
+      const scX = 0.9 + rng() * 0.85;
+      const scY = 0.85 + rng() * 1.05;
+      const [x, , z] = placeArc(off, dist, 0);
+      const peak = new THREE.Mesh(peakGeo, rockMat);
+      peak.position.set(x, scY * 21 - 2, z);
+      peak.scale.set(scX, scY, scX);
+      peak.rotation.y = i * 0.9;
+      g.add(peak);
+
+      const cap = new THREE.Mesh(snowGeo, snowMat);
+      cap.position.set(x, scY * 33 - 1.5, z);
+      cap.scale.set(scX * 1.02, scY * 1.02, scX * 1.02);
+      cap.rotation.y = i * 0.9;
+      g.add(cap);
+    }
+
+    // Dense tiered alpine spruce pines flanking the showcase apron
+    const pineTrunkMat = addMat(
+      createArcadeFacetMaterial(theme, { color: '#5a3b28', specStrength: 0.08, rimStrength: 0.1 }),
+    );
+    const pineMatA = addMat(
+      createArcadeFacetMaterial(theme, { color: '#1b6e42', specStrength: 0.15, rimStrength: 0.2 }),
+    );
+    const pineMatB = addMat(
+      createArcadeFacetMaterial(theme, { color: '#248c52', specStrength: 0.15, rimStrength: 0.22 }),
+    );
+    const pTrunkGeo = addGeo(new THREE.CylinderGeometry(0.2, 0.32, 2.6, 5));
+    const tier1Geo = addGeo(new THREE.ConeGeometry(2.1, 4.2, 6));
+    const tier2Geo = addGeo(new THREE.ConeGeometry(1.55, 3.6, 6));
+    const tier3Geo = addGeo(new THREE.ConeGeometry(1.0, 2.8, 6));
+    for (let i = 0; i < 18; i++) {
+      const off = -1.25 + (i / 17) * 2.5;
+      if (Math.abs(off) < 0.16) continue;
+      const r = 17 + rng() * 20;
+      const sc = 0.85 + rng() * 0.7;
+      const [x, , z] = placeArc(off, r, -0.56);
+      const tree = new THREE.Group();
+      tree.position.set(x, -0.56, z);
+      tree.scale.setScalar(sc);
+      const tr = new THREE.Mesh(pTrunkGeo, pineTrunkMat);
+      tr.position.y = 1.2;
+      const fMat = i % 2 === 0 ? pineMatA : pineMatB;
+      const t1 = new THREE.Mesh(tier1Geo, fMat);
+      t1.position.y = 3.6;
+      const t2 = new THREE.Mesh(tier2Geo, fMat);
+      t2.position.y = 5.6;
+      const t3 = new THREE.Mesh(tier3Geo, fMat);
+      t3.position.y = 7.3;
+      tree.add(tr, t1, t2, t3);
+      g.add(tree);
+    }
+  }
+
+  private buildMenuNeoTokyoDiorama(dctx: MenuDioramaContext): void {
+    const { theme, g, disp, rng, backAz, addGeo, addMat, placeArc } = dctx;
+    // Towering lit-window Tokyo Bay skyscrapers (single instanced draw call with dark midnight facades!)
+    const towerMat = addMat(
+      createBuildingWindowMaterial(theme, {
+        style: 'neon-tower',
+        windowColorA: '#00f5ff',
+        windowColorB: '#ff47a3',
+        floorHeight: 4.2,
+        windowSpacing: 3.1,
+      }),
+    );
+    const towerGeo = addGeo(new THREE.BoxGeometry(1, 1, 1));
+    const beaconMatA = addMat(new THREE.MeshBasicMaterial({ color: '#ff2a85' }));
+    const beaconMatB = addMat(new THREE.MeshBasicMaterial({ color: '#00f5ff' }));
+    const beaconGeo = addGeo(new THREE.BoxGeometry(1.2, 0.5, 1.2));
+
+    const towerCount = 20;
+    const towerInst = new THREE.InstancedMesh(towerGeo, towerMat, towerCount);
+    const towerPalette = ['#181f3d', '#1d254a', '#151936', '#24224f'];
+    const col = new THREE.Color();
+
+    for (let i = 0; i < towerCount; i++) {
+      const off = -1.45 + (i / (towerCount - 1)) * 2.9;
+      const dist = 42 + (i % 3) * 18 + rng() * 14;
+      const bw = 6.5 + rng() * 8.5;
+      const bh = 22 + rng() * 44;
+      const bd = 6.5 + rng() * 8.0;
+      const [x, , z] = placeArc(off, dist, 0);
+      this.particleDummy.position.set(x, bh * 0.5 - 1.0, z);
+      this.particleDummy.rotation.set(0, -backAz - off, 0);
+      this.particleDummy.scale.set(bw, bh, bd);
+      this.particleDummy.updateMatrix();
+      towerInst.setMatrixAt(i, this.particleDummy.matrix);
+      towerInst.setColorAt(i, col.set(towerPalette[i % towerPalette.length]));
+
+      const roof = new THREE.Mesh(beaconGeo, i % 2 === 0 ? beaconMatA : beaconMatB);
+      roof.position.set(x, bh - 0.7, z);
+      roof.scale.set(bw * 0.72, 1.1, bd * 0.72);
+      roof.rotation.y = -backAz - off;
+      g.add(roof);
+    }
+    towerInst.instanceMatrix.needsUpdate = true;
+    if (towerInst.instanceColor) towerInst.instanceColor.needsUpdate = true;
+    disp.push(towerInst);
+    g.add(towerInst);
+
+    // Dramatic glowing Neo-Tokyo expressway neon gantry arch directly behind the turntable
+    const gantryFrameMat = addMat(
+      createArcadeFacetMaterial(theme, {
+        color: '#1b2240',
+        metallic: 0.7,
+        clearcoat: 0.6,
+        specStrength: 0.6,
+        rimStrength: 0.4,
+      }),
+    );
+    const gantry = new THREE.Group();
+    const [gx, , gz] = placeArc(0, 14.5, -0.58);
+    gantry.position.set(gx, -0.58, gz);
+    gantry.rotation.y = -backAz + Math.PI / 2;
+
+    const pillarGeo = addGeo(new THREE.BoxGeometry(0.9, 8.8, 0.9));
+    const pL = new THREE.Mesh(pillarGeo, gantryFrameMat);
+    pL.position.set(-6.4, 4.4, 0);
+    const pR = new THREE.Mesh(pillarGeo, gantryFrameMat);
+    pR.position.set(6.4, 4.4, 0);
+    const topBeam = new THREE.Mesh(addGeo(new THREE.BoxGeometry(14.2, 1.1, 1.1)), gantryFrameMat);
+    topBeam.position.set(0, 8.6, 0);
+    const neonBarTop = new THREE.Mesh(addGeo(new THREE.BoxGeometry(13.6, 0.24, 1.24)), beaconMatB);
+    neonBarTop.position.set(0, 8.95, 0);
+    const neonBarBot = new THREE.Mesh(addGeo(new THREE.BoxGeometry(12.2, 0.22, 1.24)), beaconMatA);
+    neonBarBot.position.set(0, 8.15, 0);
+    const neonVertL = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.18, 7.6, 1.02)), beaconMatA);
+    neonVertL.position.set(-6.4, 4.2, 0);
+    const neonVertR = new THREE.Mesh(addGeo(new THREE.BoxGeometry(0.18, 7.6, 1.02)), beaconMatB);
+    neonVertR.position.set(6.4, 4.2, 0);
+
+    gantry.add(pL, pR, topBeam, neonBarTop, neonBarBot, neonVertL, neonVertR);
+    g.add(gantry);
+  }
+
+  private buildMenuEuropeDiorama(dctx: MenuDioramaContext): void {
+    const { theme, g, disp, rng, backAz, addGeo, addMat, placeArc } = dctx;
+    // Golden-hour Tuscan hills, terracotta villas, cypress trees & stone heritage aqueduct
+    const villaMat = addMat(
+      createBuildingWindowMaterial(theme, {
+        style: 'villa',
+        windowColorA: '#ffd27f',
+        windowColorB: '#7ab8e8',
+        floorHeight: 3.0,
+        windowSpacing: 2.5,
+      }),
+    );
+    const roofMat = addMat(
+      createArcadeFacetMaterial(theme, { color: '#b9482e', specStrength: 0.22, rimStrength: 0.2 }),
+    );
+    const stoneMat = addMat(
+      createArcadeFacetMaterial(theme, { color: '#dfd3bc', specStrength: 0.18, rimStrength: 0.2 }),
+    );
+    const cypressMat = addMat(
+      createArcadeFacetMaterial(theme, { color: '#225934', specStrength: 0.14, rimStrength: 0.2 }),
+    );
+
+    const aqGroup = new THREE.Group();
+    const [ax, , az] = placeArc(0, 26, -0.58);
+    aqGroup.position.set(ax, -0.58, az);
+    aqGroup.rotation.y = -backAz + Math.PI / 2;
+    const aqColGeo = addGeo(new THREE.BoxGeometry(1.4, 9.2, 1.6));
+    for (let i = -3; i <= 3; i++) {
+      const colMesh = new THREE.Mesh(aqColGeo, stoneMat);
+      colMesh.position.set(i * 4.8, 4.6, 0);
+      aqGroup.add(colMesh);
+    }
+    const aqDeck = new THREE.Mesh(addGeo(new THREE.BoxGeometry(33, 1.5, 2.0)), stoneMat);
+    aqDeck.position.set(0, 9.6, 0);
+    aqGroup.add(aqDeck);
+    g.add(aqGroup);
+
+    const villaGeo = addGeo(new THREE.BoxGeometry(1, 1, 1));
+    const roofGeo = addGeo(new THREE.ConeGeometry(0.78, 0.36, 4));
+    roofGeo.rotateY(Math.PI / 4);
+    const villas: Array<[number, number, number, number, number, string]> = [
+      [-0.55, 36, 9, 8.5, 7, '#f2d9b1'],
+      [-0.85, 44, 11, 10, 8, '#e8be8c'],
+      [0.52, 38, 10, 9, 7.5, '#f5e2c4'],
+      [0.88, 46, 12, 11, 8, '#e5b887'],
+    ];
+    const villaInst = new THREE.InstancedMesh(villaGeo, villaMat, villas.length);
+    const col = new THREE.Color();
+    for (let i = 0; i < villas.length; i++) {
+      const [off, r, bw, bh, bd, hex] = villas[i];
+      const [x, , z] = placeArc(off, r, 0);
+      this.particleDummy.position.set(x, bh * 0.5 - 0.55, z);
+      this.particleDummy.rotation.set(0, -backAz - off, 0);
+      this.particleDummy.scale.set(bw, bh, bd);
+      this.particleDummy.updateMatrix();
+      villaInst.setMatrixAt(i, this.particleDummy.matrix);
+      villaInst.setColorAt(i, col.set(hex));
+      const rf = new THREE.Mesh(roofGeo, roofMat);
+      rf.position.set(x, bh - 0.5 + bh * 0.14, z);
+      rf.scale.set(bw * 1.06, bh * 0.55, bd * 1.06);
+      rf.rotation.y = -backAz - off;
+      g.add(rf);
+    }
+    villaInst.instanceMatrix.needsUpdate = true;
+    if (villaInst.instanceColor) villaInst.instanceColor.needsUpdate = true;
+    disp.push(villaInst);
+    g.add(villaInst);
+
+    const cypGeo = addGeo(new THREE.ConeGeometry(1.05, 8.4, 6));
+    for (let i = 0; i < 16; i++) {
+      const off = -1.2 + (i / 15) * 2.4;
+      if (Math.abs(off) < 0.22) continue;
+      const r = 17 + rng() * 18;
+      const [x, , z] = placeArc(off, r, -0.58);
+      const c = new THREE.Mesh(cypGeo, cypressMat);
+      const sc = 0.8 + rng() * 0.55;
+      c.position.set(x, 4.0 * sc - 0.58, z);
+      c.scale.set(sc * 0.85, sc, sc * 0.85);
+      g.add(c);
+    }
+  }
+
+  private buildMenuDesertDiorama(dctx: MenuDioramaContext): void {
+    const { theme, g, rng, backAz, addGeo, addMat, placeArc } = dctx;
+    // Sculpted layered sandstone mesas & canyon buttes
+    const mesaMatA = addMat(
+      createArcadeFacetMaterial(theme, {
+        color: theme.id === 'outback' ? '#c85528' : '#b84f2b',
+        specStrength: 0.14,
+        rimStrength: 0.22,
+      }),
+    );
+    const mesaMatB = addMat(
+      createArcadeFacetMaterial(theme, {
+        color: theme.id === 'outback' ? '#e3843b' : '#d67c42',
+        specStrength: 0.16,
+        rimStrength: 0.24,
+      }),
+    );
+    const mesaGeo = addGeo(new THREE.CylinderGeometry(11, 18, 22, 7));
+    const mesaTopGeo = addGeo(new THREE.CylinderGeometry(9.2, 11.4, 6, 7));
+
+    const mesaSpots = [-1.35, -0.82, -0.34, 0.28, 0.78, 1.32, 2.25, -2.25];
+    for (let i = 0; i < mesaSpots.length; i++) {
+      const off = mesaSpots[i];
+      const dist = 54 + (i % 3) * 22 + rng() * 14;
+      const scX = 0.8 + rng() * 1.1;
+      const scY = 0.75 + rng() * 1.05;
+      const [x, , z] = placeArc(off, dist, 0);
+      const base = new THREE.Mesh(mesaGeo, i % 2 === 0 ? mesaMatA : mesaMatB);
+      base.position.set(x, scY * 10 - 1, z);
+      base.scale.set(scX, scY, scX * 0.85);
+      base.rotation.y = i * 1.1;
+      g.add(base);
+
+      const cap = new THREE.Mesh(mesaTopGeo, mesaMatB);
+      cap.position.set(x, scY * 22 - 1, z);
+      cap.scale.set(scX, scY * 0.75, scX * 0.85);
+      cap.rotation.y = i * 1.1;
+      g.add(cap);
+    }
+
+    if (theme.id === 'outback') {
+      const turbMat = addMat(
+        createArcadeFacetMaterial(theme, {
+          color: '#f8fafc',
+          specStrength: 0.45,
+          rimStrength: 0.32,
+        }),
+      );
+      const mastGeo = addGeo(new THREE.CylinderGeometry(0.22, 0.45, 19, 6));
+      const bladeGeo = addGeo(new THREE.BoxGeometry(0.32, 5.8, 0.12));
+      bladeGeo.translate(0, 2.9, 0);
+      const turbAngles = [-0.52, -0.14, 0.24, 0.62];
+      for (let i = 0; i < turbAngles.length; i++) {
+        const [x, , z] = placeArc(turbAngles[i], 36 + (i % 2) * 10, -0.58);
+        const mast = new THREE.Mesh(mastGeo, turbMat);
+        mast.position.set(x, 9.0, z);
+        g.add(mast);
+
+        const hub = new THREE.Group();
+        hub.position.set(x, 18.2, z);
+        hub.rotation.y = -backAz + Math.PI / 2;
+        for (let b = 0; b < 3; b++) {
+          const bl = new THREE.Mesh(bladeGeo, turbMat);
+          bl.rotation.z = (b / 3) * Math.PI * 2;
+          hub.add(bl);
+        }
+        g.add(hub);
+        const phase = i * 1.3;
+        this.menuAnimatedUpdaters.push((t) => {
+          hub.rotation.z = t * 1.45 + phase;
+        });
+      }
+      return;
+    }
+
+    // Americana iconic Golden-Gate-style red suspension tower silhouettes in the backdrop
+    const steelMat = addMat(
+      createArcadeFacetMaterial(theme, { color: '#d62828', specStrength: 0.45, rimStrength: 0.35 }),
+    );
+    const towerGrp = new THREE.Group();
+    const [tx, , tz] = placeArc(0.0, 32, -0.58);
+    towerGrp.position.set(tx, -0.58, tz);
+    towerGrp.rotation.y = -backAz + Math.PI / 2;
+    const legGeo = addGeo(new THREE.BoxGeometry(1.1, 18, 1.1));
+    const l1 = new THREE.Mesh(legGeo, steelMat);
+    l1.position.set(-7.5, 9, 0);
+    const l2 = new THREE.Mesh(legGeo, steelMat);
+    l2.position.set(7.5, 9, 0);
+    const bar1 = new THREE.Mesh(addGeo(new THREE.BoxGeometry(16, 1.0, 1.0)), steelMat);
+    bar1.position.set(0, 11.5, 0);
+    const bar2 = new THREE.Mesh(addGeo(new THREE.BoxGeometry(16, 1.1, 1.0)), steelMat);
+    bar2.position.set(0, 16.5, 0);
+    towerGrp.add(l1, l2, bar1, bar2);
+    g.add(towerGrp);
+  }
+
+  private buildMenuFrostDiorama(dctx: MenuDioramaContext): void {
+    const { theme, g, rng, backAz, addGeo, addMat, placeArc } = dctx;
+    // Aurora crystalline glacier spires catching the northern lights
+    const iceMatA = addMat(
+      createArcadeFacetMaterial(theme, {
+        color: '#7ee8fa',
+        emissive: '#08324a',
+        specStrength: 0.92,
+        shininess: 84,
+        rimStrength: 0.65,
+        clearcoat: 0.9,
+      }),
+    );
+    const iceMatB = addMat(
+      createArcadeFacetMaterial(theme, {
+        color: '#b8f3ff',
+        emissive: '#0d445c',
+        specStrength: 0.85,
+        shininess: 72,
+        rimStrength: 0.55,
+        clearcoat: 0.8,
+      }),
+    );
+    const spireGeo = addGeo(new THREE.ConeGeometry(5.5, 28, 5));
+    const spireSpots = [-1.35, -0.92, -0.52, -0.18, 0.22, 0.58, 0.98, 1.38, 2.2, -2.2];
+    for (let i = 0; i < spireSpots.length; i++) {
+      const off = spireSpots[i];
+      const dist = 34 + (i % 3) * 16 + rng() * 14;
+      const scX = 0.75 + rng() * 1.1;
+      const scY = 0.7 + rng() * 1.15;
+      const [x, , z] = placeArc(off, dist, 0);
+      const spire = new THREE.Mesh(spireGeo, i % 2 === 0 ? iceMatA : iceMatB);
+      spire.position.set(x, scY * 12.5 - 1.5, z);
+      spire.scale.set(scX, scY, scX);
+      spire.rotation.z = (rng() - 0.5) * 0.22;
+      spire.rotation.y = i * 0.8;
+      g.add(spire);
+    }
+
+    const archMat = addMat(new THREE.MeshBasicMaterial({ color: '#72efdd' }));
+    const archGeo = addGeo(new THREE.TorusGeometry(8.8, 0.18, 8, 36, Math.PI));
+    const arch = new THREE.Mesh(archGeo, archMat);
+    const [ax, , az] = placeArc(0, 15.5, -0.58);
+    arch.position.set(ax, -0.58, az);
+    arch.rotation.y = -backAz + Math.PI / 2;
+    g.add(arch);
+  }
+
+  private buildMenuFantasyDiorama(dctx: MenuDioramaContext): void {
+    const { theme, g, disp, rng, backAz, addGeo, addMat, placeArc } = dctx;
+    // Fantasy: Glowing rotating cyber-rings + neon horizon towers
+    const towerMat = addMat(
+      createBuildingWindowMaterial(theme, {
+        style: 'neon-tower',
+        windowColorA: '#00f5d4',
+        windowColorB: '#ffea00',
+        floorHeight: 4.5,
+        windowSpacing: 3.0,
+      }),
+    );
+    const towerGeo = addGeo(new THREE.BoxGeometry(1, 1, 1));
+    const fantasyTowers: Array<[number, number, number, number]> = [];
+    for (let i = 0; i < 14; i++) {
+      const off = -1.4 + (i / 13) * 2.8;
+      if (Math.abs(off) < 0.2) continue;
+      fantasyTowers.push([off, 44 + (i % 3) * 18, 5.5 + rng() * 6.5, 22 + rng() * 38]);
+    }
+    const towerInst = new THREE.InstancedMesh(towerGeo, towerMat, fantasyTowers.length);
+    const fantasyCols = ['#26144a', '#311a63', '#1d103d'];
+    const col = new THREE.Color();
+    for (let i = 0; i < fantasyTowers.length; i++) {
+      const [off, dist, bw, bh] = fantasyTowers[i];
+      const [x, , z] = placeArc(off, dist, 0);
+      this.particleDummy.position.set(x, bh * 0.5 - 1.2, z);
+      this.particleDummy.rotation.set(0, -backAz - off, 0);
+      this.particleDummy.scale.set(bw, bh, bw);
+      this.particleDummy.updateMatrix();
+      towerInst.setMatrixAt(i, this.particleDummy.matrix);
+      towerInst.setColorAt(i, col.set(fantasyCols[i % fantasyCols.length]));
+    }
+    towerInst.instanceMatrix.needsUpdate = true;
+    if (towerInst.instanceColor) towerInst.instanceColor.needsUpdate = true;
+    disp.push(towerInst);
+    g.add(towerInst);
+
+    const ringMatA = addMat(new THREE.MeshBasicMaterial({ color: '#00f5d4' }));
+    const ringMatB = addMat(new THREE.MeshBasicMaterial({ color: '#ff007f' }));
+    const ringMatC = addMat(new THREE.MeshBasicMaterial({ color: '#ffea00' }));
+
+    const [cx, , cz] = placeArc(0, 26, 7.2);
+    const cyberHub = new THREE.Group();
+    cyberHub.position.set(cx, 7.2, cz);
+    cyberHub.rotation.y = -backAz + Math.PI / 2;
+
+    const r1 = new THREE.Mesh(addGeo(new THREE.TorusGeometry(11.5, 0.24, 8, 48)), ringMatA);
+    const r2 = new THREE.Mesh(addGeo(new THREE.TorusGeometry(8.6, 0.2, 8, 44)), ringMatB);
+    const r3 = new THREE.Mesh(addGeo(new THREE.TorusGeometry(14.5, 0.16, 6, 52)), ringMatC);
+    r2.rotation.x = 0.35;
+    r3.rotation.y = 0.45;
+    cyberHub.add(r1, r2, r3);
+    g.add(cyberHub);
+
+    this.menuAnimatedUpdaters.push((t) => {
+      r1.rotation.z = t * 0.35;
+      r2.rotation.y = -t * 0.55;
+      r2.rotation.x = 0.35 + Math.sin(t * 0.7) * 0.22;
+      r3.rotation.x = t * 0.22;
+    });
   }
 
   /**
@@ -1595,8 +1658,12 @@ export class ArcadeRenderer {
         .normalize();
       this.menuSkyMat.uniforms.uIsNight.value = theme.isNight ? 1.0 : 0.0;
       this.menuSkyMat.uniforms.uAurora.value = theme.hasAurora ? 1.0 : 0.0;
-      this.menuSkyMat.uniforms.uAuroraColorA.value.set(theme.id === 'fantasy' ? '#ff007f' : '#00ffaa');
-      this.menuSkyMat.uniforms.uAuroraColorB.value.set(theme.id === 'fantasy' ? '#00f5d4' : '#38bdf8');
+      this.menuSkyMat.uniforms.uAuroraColorA.value.set(
+        theme.id === 'fantasy' ? '#ff007f' : '#00ffaa',
+      );
+      this.menuSkyMat.uniforms.uAuroraColorB.value.set(
+        theme.id === 'fantasy' ? '#00f5d4' : '#38bdf8',
+      );
 
       for (const pMat of this.menuPodiumFacetMats) {
         syncFacetMaterialTheme(pMat, theme);
@@ -1889,7 +1956,11 @@ export class ArcadeRenderer {
 
     // Guard against transient WebGL context loss / incomplete readback returning blank alpha=0
     const midAlpha = this.thumbPixelBuf[(Math.floor(h / 2) * w + Math.floor(w / 2)) * 4 + 3];
-    if (this.renderer.getContext().isContextLost() || this.thumbPixelBuf[3] === 0 || midAlpha === 0) {
+    if (
+      this.renderer.getContext().isContextLost() ||
+      this.thumbPixelBuf[3] === 0 ||
+      midAlpha === 0
+    ) {
       return '';
     }
 
@@ -1947,7 +2018,7 @@ export class ArcadeRenderer {
       opacity: 0.78,
       depthWrite: false,
       specStrength: 0.14,
-      rimStrength: 0.30,
+      rimStrength: 0.3,
     });
     this.smokeMesh = new THREE.InstancedMesh(smokeGeo, smokeMat, MAX_SMOKE_PARTICLES);
     this.smokeMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -2187,22 +2258,19 @@ export class ArcadeRenderer {
     const count = this.weatherOffsets.length / 3;
     const fallSpeed =
       this.weatherKind === 'neon-rain' ? 38.0 : this.weatherKind === 'snow' ? 4.2 : 1.1;
-    const driftSpeed =
-      this.weatherKind === 'dust' ? 9.5 : this.weatherKind === 'snow' ? 2.6 : 1.5;
+    const driftSpeed = this.weatherKind === 'dust' ? 9.5 : this.weatherKind === 'snow' ? 2.6 : 1.5;
     const dummy = this.particleDummy;
     const boxXZ = 64;
     const boxY = 24;
-
-    const wrap = (v: number, span: number) => ((((v % span) + span) % span) - span * 0.5);
 
     for (let i = 0; i < count; i++) {
       const ox = this.weatherOffsets[i * 3];
       const oy = this.weatherOffsets[i * 3 + 1];
       const oz = this.weatherOffsets[i * 3 + 2];
 
-      const wx = anchor.x + wrap(ox + timeSec * driftSpeed - anchor.x, boxXZ);
+      const wx = anchor.x + wrapSignedSpan(ox + timeSec * driftSpeed - anchor.x, boxXZ);
       const wy = anchor.y - 2 + ((((oy - timeSec * fallSpeed) % boxY) + boxY) % boxY);
-      const wz = anchor.z + wrap(oz + Math.sin(timeSec + i) * 1.4 - anchor.z, boxXZ);
+      const wz = anchor.z + wrapSignedSpan(oz + Math.sin(timeSec + i) * 1.4 - anchor.z, boxXZ);
 
       dummy.position.set(wx, wy, wz);
       if (this.weatherKind === 'neon-rain') {
@@ -2381,58 +2449,432 @@ export class ArcadeRenderer {
     this.renderer.render(this.postScene, this.postCamera);
   }
 
-  renderRace(
-    sim: RaceSimulation,
-    dt: number,
-    nowMs: number,
-    settings: GameSettings,
-    extras?: {
-      playerCameraModes?: CameraMode[];
-      activeGhost?: GhostReplayData | null;
-      ghostDeltaMs?: number | null;
-    },
-  ): void {
-    const t = nowMs * 0.001;
-    const player = sim.playerCar;
-    const humanCount = sim.humanCars.length;
-    const inVR = this.webxr.isPresenting();
-    const cameraModes = extras?.playerCameraModes ?? [settings.cameraMode];
-    const isNight = this.activeRaceIsNight;
+  private updateTrackSceneFrame(sim: RaceSimulation, t: number): void {
+    if (!this.currentTrackScene) return;
+    this.currentTrackScene.skyMaterial.uniforms.uTime.value = t;
 
-    // 1. Update start gantry countdown lights & animated props
-    if (this.currentTrackScene) {
-      this.currentTrackScene.skyMaterial.uniforms.uTime.value = t;
-
-      const lights = this.currentTrackScene.startLightMats;
-      for (let i = 0; i < lights.length; i++) {
-        if (sim.phase === 'countdown') {
-          const litCount = Math.max(0, Math.min(5, Math.ceil((3.2 - sim.countdownSec) * 1.75)));
-          const on = i < litCount;
-          lights[i].uniforms.uColor.value.set(on ? '#ff2a2a' : '#2c1014');
-          lights[i].uniforms.uEmissive.value.set(on ? '#ff2020' : '#180507');
-        } else if (sim.raceTimeSec < 2.2) {
-          lights[i].uniforms.uColor.value.set('#22ff66');
-          lights[i].uniforms.uEmissive.value.set('#18dd55');
-        } else {
-          lights[i].uniforms.uColor.value.set('#18202c');
-          lights[i].uniforms.uEmissive.value.set('#05080f');
-        }
-      }
-
-      for (const prop of this.currentTrackScene.animatedProps) {
-        prop.update(t);
-      }
-      if (this.currentTrackScene.stuntController) {
-        this.currentTrackScene.stuntController.update(sim.raceTimeSec, t, sim.playerCar);
+    const lights = this.currentTrackScene.startLightMats;
+    for (let i = 0; i < lights.length; i++) {
+      if (sim.phase === 'countdown') {
+        const litCount = Math.max(0, Math.min(5, Math.ceil((3.2 - sim.countdownSec) * 1.75)));
+        const on = i < litCount;
+        lights[i].uniforms.uColor.value.set(on ? '#ff2a2a' : '#2c1014');
+        lights[i].uniforms.uEmissive.value.set(on ? '#ff2020' : '#180507');
+      } else if (sim.raceTimeSec < 2.2) {
+        lights[i].uniforms.uColor.value.set('#22ff66');
+        lights[i].uniforms.uEmissive.value.set('#18dd55');
+      } else {
+        lights[i].uniforms.uColor.value.set('#18202c');
+        lights[i].uniforms.uEmissive.value.set('#05080f');
       }
     }
 
-    // 2. Sync all 3D car rigs, persistent tire skidmarks, glowing ribbons, smoke & bloom sparks
-    const humanPoses = sim.humanCars.map((hc) => sim.getInterpolatedPose(hc));
+    for (const prop of this.currentTrackScene.animatedProps) {
+      prop.update(t);
+    }
+    if (this.currentTrackScene.stuntController) {
+      this.currentTrackScene.stuntController.update(sim.raceTimeSec, t, sim.playerCar);
+    }
+  }
+
+  private updateCarSkidmarks(
+    carIdx: number,
+    car: RaceSimulation['cars'][number],
+    pose: ReturnType<RaceSimulation['getInterpolatedPose']>,
+    simPhase: RaceSimulation['phase'],
+    nearPlayer: boolean,
+    speedMag: number,
+    dt: number,
+  ): boolean {
+    const tracker = this.skidTrackers[carIdx];
+    if (!tracker || dt <= 0) return false;
+
+    const grounded = car.yOffset < 0.08;
+    const shouldSkid =
+      simPhase !== 'countdown' &&
+      nearPlayer &&
+      grounded &&
+      speedMag > 8 &&
+      (car.isDrifting ||
+        car.tireSlip > 0.55 ||
+        car.spinFactor > 0.25 ||
+        (car.activeSurface !== 'asphalt' && speedMag > 26 && Math.abs(car.slipAngle) > 0.08));
+
+    if (!shouldSkid) {
+      tracker.active = false;
+      return false;
+    }
+
+    const lift = 0.036;
+    const rearDist = 1.32;
+    const halfTrack = 0.88;
+    const curL = this.tmpV1.set(
+      pose.pos.x - pose.forward.x * rearDist - pose.right.x * halfTrack + pose.up.x * lift,
+      pose.pos.y - pose.forward.y * rearDist - pose.right.y * halfTrack + pose.up.y * lift,
+      pose.pos.z - pose.forward.z * rearDist - pose.right.z * halfTrack + pose.up.z * lift,
+    );
+    const curR = this.tmpV2.set(
+      pose.pos.x - pose.forward.x * rearDist + pose.right.x * halfTrack + pose.up.x * lift,
+      pose.pos.y - pose.forward.y * rearDist + pose.right.y * halfTrack + pose.up.y * lift,
+      pose.pos.z - pose.forward.z * rearDist + pose.right.z * halfTrack + pose.up.z * lift,
+    );
+
+    if (!tracker.active) {
+      tracker.active = true;
+      tracker.prevLeft.copy(curL);
+      tracker.prevRight.copy(curR);
+      return false;
+    }
+
+    const stepSq = tracker.prevLeft.distanceToSquared(curL);
+    if (stepSq > 42.0) {
+      // Teleport / lap reset guard
+      tracker.prevLeft.copy(curL);
+      tracker.prevRight.copy(curR);
+      return false;
+    }
+    if (stepSq < 0.22) return false;
+
+    const intensity = Math.min(
+      1,
+      Math.max(
+        car.isDrifting ? 0.65 + Math.min(0.35, Math.abs(car.slipAngle) * 0.9) : 0,
+        (car.tireSlip - 0.45) * 1.4,
+        car.spinFactor * 1.15,
+        car.activeSurface !== 'asphalt' ? 0.55 : 0,
+      ),
+    );
+    const { r, g, b, a } = this.getSkidColor(car.activeSurface, intensity);
+    this.tmpUp.set(pose.up.x, pose.up.y, pose.up.z);
+    this.tmpRight.set(pose.right.x, pose.right.y, pose.right.z);
+    const halfW = car.activeSurface === 'asphalt' ? 0.165 : 0.21;
+    this.emitSkidQuad(tracker.prevLeft, curL, this.tmpUp, this.tmpRight, halfW, r, g, b, a);
+    this.emitSkidQuad(tracker.prevRight, curR, this.tmpUp, this.tmpRight, halfW, r, g, b, a);
+    tracker.prevLeft.copy(curL);
+    tracker.prevRight.copy(curR);
+    return true;
+  }
+
+  private updateCarRibbons(
+    carIdx: number,
+    rSlot: number,
+    car: RaceSimulation['cars'][number],
+    pose: ReturnType<RaceSimulation['getInterpolatedPose']>,
+    simPhase: RaceSimulation['phase'],
+    speedMag: number,
+    isNight: boolean,
+    dt: number,
+  ): void {
+    if (rSlot < 0 || !this.tailRibbons || !this.boostRibbons) return;
+
+    const tailAlpha =
+      simPhase === 'countdown'
+        ? car.braking
+          ? 0.55
+          : 0
+        : car.braking
+          ? 0.95
+          : car.isDrifting && speedMag > 30
+            ? 0.72
+            : isNight && speedMag > 24
+              ? 0.62
+              : 0;
+
+    // Tail lamp world anchor points (rear deck left & right)
+    this.tmpV1.set(
+      pose.pos.x - pose.forward.x * 1.98 - pose.right.x * 0.66 + pose.up.x * 0.56,
+      pose.pos.y - pose.forward.y * 1.98 - pose.right.y * 0.66 + pose.up.y * 0.56,
+      pose.pos.z - pose.forward.z * 1.98 - pose.right.z * 0.66 + pose.up.z * 0.56,
+    );
+    this.tmpV2.set(
+      pose.pos.x - pose.forward.x * 1.98 + pose.right.x * 0.66 + pose.up.x * 0.56,
+      pose.pos.y - pose.forward.y * 1.98 + pose.right.y * 0.66 + pose.up.y * 0.56,
+      pose.pos.z - pose.forward.z * 1.98 + pose.right.z * 0.66 + pose.up.z * 0.56,
+    );
+    // Diagonal cross-rib axes so ribbon stays bright and legible from chase, side, and banked angles
+    this.tmpV3
+      .set(
+        pose.up.x * 0.74 + pose.right.x * 0.67,
+        pose.up.y * 0.74 + pose.right.y * 0.67,
+        pose.up.z * 0.74 + pose.right.z * 0.67,
+      )
+      .normalize();
+    this.tmpV4
+      .set(
+        pose.up.x * 0.74 - pose.right.x * 0.67,
+        pose.up.y * 0.74 - pose.right.y * 0.67,
+        pose.up.z * 0.74 - pose.right.z * 0.67,
+      )
+      .normalize();
+    this.tailRibbons.updateSlot(
+      rSlot,
+      carIdx,
+      this.tmpV1,
+      this.tmpV2,
+      this.tmpV3,
+      this.tmpV4,
+      tailAlpha,
+      dt,
+    );
+
+    // Twin exhaust boost-flame ribbons (blazing cyan/gold when boostTimer > 0)
+    const boostAlpha = simPhase !== 'countdown' && car.boostTimer > 0 ? 1.0 : 0.0;
+    this.tmpV1.set(
+      pose.pos.x - pose.forward.x * 2.08 - pose.right.x * 0.36 + pose.up.x * 0.36,
+      pose.pos.y - pose.forward.y * 2.08 - pose.right.y * 0.36 + pose.up.y * 0.36,
+      pose.pos.z - pose.forward.z * 2.08 - pose.right.z * 0.36 + pose.up.z * 0.36,
+    );
+    this.tmpV2.set(
+      pose.pos.x - pose.forward.x * 2.08 + pose.right.x * 0.36 + pose.up.x * 0.36,
+      pose.pos.y - pose.forward.y * 2.08 + pose.right.y * 0.36 + pose.up.y * 0.36,
+      pose.pos.z - pose.forward.z * 2.08 + pose.right.z * 0.36 + pose.up.z * 0.36,
+    );
+    this.tmpV3
+      .set(
+        pose.right.x * 0.82 + pose.up.x * 0.57,
+        pose.right.y * 0.82 + pose.up.y * 0.57,
+        pose.right.z * 0.82 + pose.up.z * 0.57,
+      )
+      .normalize();
+    this.tmpV4
+      .set(
+        pose.right.x * 0.82 - pose.up.x * 0.57,
+        pose.right.y * 0.82 - pose.up.y * 0.57,
+        pose.right.z * 0.82 - pose.up.z * 0.57,
+      )
+      .normalize();
+    this.boostRibbons.updateSlot(
+      rSlot,
+      carIdx,
+      this.tmpV1,
+      this.tmpV2,
+      this.tmpV3,
+      this.tmpV4,
+      boostAlpha,
+      dt,
+    );
+  }
+
+  private emitCarTireSmoke(
+    car: RaceSimulation['cars'][number],
+    pose: ReturnType<RaceSimulation['getInterpolatedPose']>,
+    speedMag: number,
+    isNight: boolean,
+  ): void {
+    const spinning = car.spinFactor > 0.35;
+    const looseSurface = car.activeSurface !== 'asphalt' && speedMag > 18;
+    const smokingTires =
+      car.yOffset < 0.14 &&
+      (spinning ||
+        (car.isDrifting && Math.abs(car.slipAngle) > 0.13) ||
+        (car.tireSlip > 0.54 && speedMag > 18) ||
+        looseSurface);
+
+    const smokeProb = spinning
+      ? 0.94
+      : car.isPlayer
+        ? car.isDrifting || car.tireSlip > 0.52
+          ? 0.86
+          : looseSurface
+            ? 0.62
+            : 0.72
+        : looseSurface
+          ? 0.28
+          : 0.32;
+
+    if (!smokingTires || Math.random() >= smokeProb) return;
+
+    const kind: SmokeParticle['kind'] =
+      car.activeSurface === 'gravel' ? 'gravel' : car.activeSurface === 'ice' ? 'snow' : 'smoke';
+    const tireSide = Math.random() < 0.5 ? -0.88 : 0.88;
+    const offsetBack = spinning ? (Math.random() - 0.5) * 2.5 : -1.42;
+    const colorHex =
+      kind === 'gravel'
+        ? Math.random() < 0.5
+          ? '#d98c4e'
+          : '#b86430'
+        : kind === 'snow'
+          ? Math.random() < 0.5
+            ? '#e6f8ff'
+            : '#b6e8ff'
+          : isNight
+            ? '#c8daff'
+            : '#eef5ff';
+
+    this.spawnSmokeParticle(
+      pose.pos.x +
+        pose.forward.x * offsetBack +
+        pose.right.x * tireSide +
+        (Math.random() - 0.5) * 0.45,
+      pose.pos.y + 0.24,
+      pose.pos.z +
+        pose.forward.z * offsetBack +
+        pose.right.z * tireSide +
+        (Math.random() - 0.5) * 0.45,
+      -pose.forward.x * (kind === 'gravel' ? 5.5 : 2.8) +
+        (Math.random() - 0.5) * (spinning ? 5.2 : 3.2),
+      (kind === 'gravel' ? 3.2 : 1.9) + Math.random() * (looseSurface ? 3.0 : 2.1),
+      -pose.forward.z * (kind === 'gravel' ? 5.5 : 2.8) +
+        (Math.random() - 0.5) * (spinning ? 5.2 : 3.2),
+      spinning ? 0.62 : kind === 'smoke' ? 0.56 : 0.46,
+      (spinning ? 0.82 : looseSurface ? 0.6 : 0.54) + car.tireSlip * 0.26,
+      kind,
+      colorHex,
+    );
+  }
+
+  private emitCarImpactAndStuntVfx(
+    car: RaceSimulation['cars'][number],
+    pose: ReturnType<RaceSimulation['getInterpolatedPose']>,
+    speedMag: number,
+  ): void {
+    // Directional orange-gold barrier scrape sparks (bloom-hot!)
+    if (car.wallScraping > 0.25) {
+      const burst = car.isPlayer ? 3 : 1;
+      const wallSign = Math.sign(car.d) || 1;
+      for (let s = 0; s < burst; s++) {
+        if (Math.random() > 0.85) continue;
+        const sparkHex =
+          Math.random() < 0.45 ? '#fff2aa' : Math.random() < 0.72 ? '#ffdd66' : '#ff6611';
+        this.spawnSparkParticle(
+          pose.pos.x + pose.right.x * wallSign * 1.02 + (Math.random() - 0.5) * 0.4,
+          pose.pos.y + 0.42 + Math.random() * 0.25,
+          pose.pos.z + pose.right.z * wallSign * 1.02 + (Math.random() - 0.5) * 0.4,
+          -pose.forward.x * (12 + Math.random() * 9) -
+            pose.right.x * wallSign * (2.5 + Math.random() * 4),
+          3.4 + Math.random() * 5.2,
+          -pose.forward.z * (12 + Math.random() * 9) -
+            pose.right.z * wallSign * (2.5 + Math.random() * 4),
+          0.22 + Math.random() * 0.14,
+          0.34 + Math.random() * 0.16,
+          sparkHex,
+        );
+      }
+    }
+
+    // Stunt VFX: Smashable Shortcut Gate explosion debris + Hydroplane water spray + Boost Pad cyan sparks!
+    if (car.smashImpulse > 0.78) {
+      const count = car.isPlayer ? 14 : 6;
+      for (let k = 0; k < count; k++) {
+        const hex = k % 3 === 0 ? '#00f5ff' : k % 3 === 1 ? '#ffea00' : '#ff5400';
+        this.spawnSparkParticle(
+          pose.pos.x + pose.forward.x * 1.4 + (Math.random() - 0.5) * 2.4,
+          pose.pos.y + 0.9 + Math.random() * 1.2,
+          pose.pos.z + pose.forward.z * 1.4 + (Math.random() - 0.5) * 2.4,
+          pose.forward.x * (8 + Math.random() * 14) + (Math.random() - 0.5) * 14,
+          4.5 + Math.random() * 8.5,
+          pose.forward.z * (8 + Math.random() * 14) + (Math.random() - 0.5) * 14,
+          0.42 + Math.random() * 0.28,
+          0.46 + Math.random() * 0.28,
+          hex,
+        );
+      }
+    }
+    if (car.inPuddle && speedMag > 16 && Math.random() < (car.isPlayer ? 0.92 : 0.4)) {
+      const side = Math.random() < 0.5 ? -0.95 : 0.95;
+      this.spawnSmokeParticle(
+        pose.pos.x + pose.right.x * side,
+        pose.pos.y + 0.3,
+        pose.pos.z + pose.right.z * side,
+        -pose.forward.x * 4.5 + pose.right.x * side * (4.5 + Math.random() * 3.5),
+        3.8 + Math.random() * 3.6,
+        -pose.forward.z * 4.5 + pose.right.z * side * (4.5 + Math.random() * 3.5),
+        0.44,
+        0.68,
+        'snow',
+        '#7ce8ff',
+      );
+    }
+    if (car.padBoostTimer > 0 && Math.random() < (car.isPlayer ? 0.82 : 0.25)) {
+      this.spawnSparkParticle(
+        pose.pos.x - pose.forward.x * 1.9 + (Math.random() - 0.5) * 0.9,
+        pose.pos.y + 0.35 + Math.random() * 0.25,
+        pose.pos.z - pose.forward.z * 1.9 + (Math.random() - 0.5) * 0.9,
+        -pose.forward.x * (16 + Math.random() * 10) + (Math.random() - 0.5) * 3.0,
+        1.4 + Math.random() * 2.2,
+        -pose.forward.z * (16 + Math.random() * 10) + (Math.random() - 0.5) * 3.0,
+        0.22,
+        0.36,
+        Math.random() < 0.65 ? '#00f5ff' : '#ffea00',
+      );
+    }
+  }
+
+  private emitCarCollisionAndBoostSparks(
+    car: RaceSimulation['cars'][number],
+    pose: ReturnType<RaceSimulation['getInterpolatedPose']>,
+  ): void {
+    // Door-to-door collision spark burst!
+    if (car.collisionImpulse > 0.16) {
+      const burst = car.isPlayer ? 5 : 2;
+      for (let s = 0; s < burst; s++) {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = 7 + Math.random() * 11;
+        const sparkHex = Math.random() < 0.5 ? '#ffdd66' : '#ff6611';
+        this.spawnSparkParticle(
+          pose.pos.x + (Math.random() - 0.5) * 1.2,
+          pose.pos.y + 0.52,
+          pose.pos.z + (Math.random() - 0.5) * 1.6,
+          Math.cos(ang) * spd - pose.forward.x * 5,
+          4.2 + Math.random() * 5.5,
+          Math.sin(ang) * spd - pose.forward.z * 5,
+          0.24 + Math.random() * 0.14,
+          0.38 + Math.random() * 0.18,
+          sparkHex,
+        );
+      }
+    }
+
+    // Active drift-boost electric cyan/gold exhaust embers + deep tarmac drift skidplate sparks
+    if (car.boostTimer > 0 && Math.random() < (car.isPlayer ? 0.72 : 0.22)) {
+      const pipeSide = Math.random() < 0.5 ? -0.36 : 0.36;
+      this.spawnSparkParticle(
+        pose.pos.x - pose.forward.x * 2.08 + pose.right.x * pipeSide,
+        pose.pos.y + 0.36,
+        pose.pos.z - pose.forward.z * 2.08 + pose.right.z * pipeSide,
+        -pose.forward.x * (14 + Math.random() * 10) + (Math.random() - 0.5) * 3.5,
+        1.4 + Math.random() * 2.4,
+        -pose.forward.z * (14 + Math.random() * 10) + (Math.random() - 0.5) * 3.5,
+        0.18 + Math.random() * 0.1,
+        0.3,
+        Math.random() < 0.55 ? '#00f5ff' : '#ffd43b',
+      );
+    } else if (
+      car.isPlayer &&
+      car.isDrifting &&
+      car.driftTime > 0.55 &&
+      car.activeSurface === 'asphalt' &&
+      car.yOffset < 0.08 &&
+      Math.random() < 0.34
+    ) {
+      this.spawnSparkParticle(
+        pose.pos.x - pose.forward.x * 1.65 + (Math.random() - 0.5) * 1.1,
+        pose.pos.y + 0.14,
+        pose.pos.z - pose.forward.z * 1.65 + (Math.random() - 0.5) * 1.1,
+        -pose.forward.x * (9 + Math.random() * 6) + (Math.random() - 0.5) * 3,
+        1.6 + Math.random() * 2.4,
+        -pose.forward.z * (9 + Math.random() * 6) + (Math.random() - 0.5) * 3,
+        0.16 + Math.random() * 0.08,
+        0.22,
+        '#ffdd66',
+      );
+    }
+  }
+
+  private syncRaceCarsAndVfx(
+    sim: RaceSimulation,
+    dt: number,
+    nowMs: number,
+    t: number,
+    settings: GameSettings,
+    humanPoses: Array<ReturnType<RaceSimulation['getInterpolatedPose']>>,
+    cameraModes: CameraMode[],
+    inVR: boolean,
+    isNight: boolean,
+  ): void {
+    const humanCount = sim.humanCars.length;
     const pPose0 = humanPoses[0];
     let skidEmitted = false;
-
-    // Determine which cars get glowing tail/boost ribbon slots (all humans + nearest rivals within 95m)
     const ribbonSlots = this.assignRibbonSlots(sim, humanPoses);
 
     // Subtle electric cyan-gold shimmer on boost-flame ribbons
@@ -2459,330 +2901,18 @@ export class ArcadeRenderer {
       const dxP = pose.pos.x - pPose0.pos.x;
       const dyP = pose.pos.y - pPose0.pos.y;
       const dzP = pose.pos.z - pPose0.pos.z;
-      const distSqToPlayer = dxP * dxP + dyP * dyP + dzP * dzP;
-      const nearPlayer = car.isPlayer || distSqToPlayer < 85 * 85;
+      const nearPlayer = car.isPlayer || dxP * dxP + dyP * dyP + dzP * dzP < 85 * 85;
       const speedMag = Math.hypot(car.vLong, car.vLat);
 
-      // 2a. Persistent Tire Skidmarks (grounded drift / heavy slip / spinout)
-      const tracker = this.skidTrackers[i];
-      if (tracker && dt > 0) {
-        const grounded = car.yOffset < 0.08;
-        const shouldSkid =
-          sim.phase !== 'countdown' &&
-          nearPlayer &&
-          grounded &&
-          speedMag > 8 &&
-          (car.isDrifting ||
-            car.tireSlip > 0.55 ||
-            car.spinFactor > 0.25 ||
-            (car.activeSurface !== 'asphalt' && speedMag > 26 && Math.abs(car.slipAngle) > 0.08));
-
-        if (shouldSkid) {
-          const lift = 0.036;
-          const rearDist = 1.32;
-          const halfTrack = 0.88;
-          const curL = this.tmpV1.set(
-            pose.pos.x - pose.forward.x * rearDist - pose.right.x * halfTrack + pose.up.x * lift,
-            pose.pos.y - pose.forward.y * rearDist - pose.right.y * halfTrack + pose.up.y * lift,
-            pose.pos.z - pose.forward.z * rearDist - pose.right.z * halfTrack + pose.up.z * lift,
-          );
-          const curR = this.tmpV2.set(
-            pose.pos.x - pose.forward.x * rearDist + pose.right.x * halfTrack + pose.up.x * lift,
-            pose.pos.y - pose.forward.y * rearDist + pose.right.y * halfTrack + pose.up.y * lift,
-            pose.pos.z - pose.forward.z * rearDist + pose.right.z * halfTrack + pose.up.z * lift,
-          );
-
-          if (tracker.active) {
-            const stepSq = tracker.prevLeft.distanceToSquared(curL);
-            if (stepSq > 42.0) {
-              // Teleport / lap reset guard
-              tracker.prevLeft.copy(curL);
-              tracker.prevRight.copy(curR);
-            } else if (stepSq >= 0.22) {
-              const intensity = Math.min(
-                1,
-                Math.max(
-                  car.isDrifting ? 0.65 + Math.min(0.35, Math.abs(car.slipAngle) * 0.9) : 0,
-                  (car.tireSlip - 0.45) * 1.4,
-                  car.spinFactor * 1.15,
-                  car.activeSurface !== 'asphalt' ? 0.55 : 0,
-                ),
-              );
-              const { r, g, b, a } = this.getSkidColor(car.activeSurface, intensity);
-              this.tmpUp.set(pose.up.x, pose.up.y, pose.up.z);
-              this.tmpRight.set(pose.right.x, pose.right.y, pose.right.z);
-              const halfW = car.activeSurface === 'asphalt' ? 0.165 : 0.21;
-              this.emitSkidQuad(tracker.prevLeft, curL, this.tmpUp, this.tmpRight, halfW, r, g, b, a);
-              this.emitSkidQuad(tracker.prevRight, curR, this.tmpUp, this.tmpRight, halfW, r, g, b, a);
-              tracker.prevLeft.copy(curL);
-              tracker.prevRight.copy(curR);
-              skidEmitted = true;
-            }
-          } else {
-            tracker.active = true;
-            tracker.prevLeft.copy(curL);
-            tracker.prevRight.copy(curR);
-          }
-        } else {
-          tracker.active = false;
-        }
+      if (this.updateCarSkidmarks(i, car, pose, sim.phase, nearPlayer, speedMag, dt)) {
+        skidEmitted = true;
       }
+      this.updateCarRibbons(i, ribbonSlots[i], car, pose, sim.phase, speedMag, isNight, dt);
 
-      // 2b. Glowing Tail-Light & Boost-Flame Ribbons
-      const rSlot = ribbonSlots[i];
-      if (rSlot >= 0 && this.tailRibbons && this.boostRibbons) {
-        const tailAlpha =
-          sim.phase === 'countdown'
-            ? car.braking
-              ? 0.55
-              : 0
-            : car.braking
-              ? 0.95
-              : car.isDrifting && speedMag > 30
-                ? 0.72
-                : isNight && speedMag > 24
-                  ? 0.62
-                  : 0;
-
-        // Tail lamp world anchor points (rear deck left & right)
-        this.tmpV1.set(
-          pose.pos.x - pose.forward.x * 1.98 - pose.right.x * 0.66 + pose.up.x * 0.56,
-          pose.pos.y - pose.forward.y * 1.98 - pose.right.y * 0.66 + pose.up.y * 0.56,
-          pose.pos.z - pose.forward.z * 1.98 - pose.right.z * 0.66 + pose.up.z * 0.56,
-        );
-        this.tmpV2.set(
-          pose.pos.x - pose.forward.x * 1.98 + pose.right.x * 0.66 + pose.up.x * 0.56,
-          pose.pos.y - pose.forward.y * 1.98 + pose.right.y * 0.66 + pose.up.y * 0.56,
-          pose.pos.z - pose.forward.z * 1.98 + pose.right.z * 0.66 + pose.up.z * 0.56,
-        );
-        // Diagonal cross-rib axes so ribbon stays bright and legible from chase, side, and banked angles
-        this.tmpV3
-          .set(
-            pose.up.x * 0.74 + pose.right.x * 0.67,
-            pose.up.y * 0.74 + pose.right.y * 0.67,
-            pose.up.z * 0.74 + pose.right.z * 0.67,
-          )
-          .normalize();
-        this.tmpV4
-          .set(
-            pose.up.x * 0.74 - pose.right.x * 0.67,
-            pose.up.y * 0.74 - pose.right.y * 0.67,
-            pose.up.z * 0.74 - pose.right.z * 0.67,
-          )
-          .normalize();
-        this.tailRibbons.updateSlot(rSlot, i, this.tmpV1, this.tmpV2, this.tmpV3, this.tmpV4, tailAlpha, dt);
-
-        // Twin exhaust boost-flame ribbons (blazing cyan/gold when boostTimer > 0)
-        const boostAlpha = sim.phase !== 'countdown' && car.boostTimer > 0 ? 1.0 : 0.0;
-        this.tmpV1.set(
-          pose.pos.x - pose.forward.x * 2.08 - pose.right.x * 0.36 + pose.up.x * 0.36,
-          pose.pos.y - pose.forward.y * 2.08 - pose.right.y * 0.36 + pose.up.y * 0.36,
-          pose.pos.z - pose.forward.z * 2.08 - pose.right.z * 0.36 + pose.up.z * 0.36,
-        );
-        this.tmpV2.set(
-          pose.pos.x - pose.forward.x * 2.08 + pose.right.x * 0.36 + pose.up.x * 0.36,
-          pose.pos.y - pose.forward.y * 2.08 + pose.right.y * 0.36 + pose.up.y * 0.36,
-          pose.pos.z - pose.forward.z * 2.08 + pose.right.z * 0.36 + pose.up.z * 0.36,
-        );
-        this.tmpV3
-          .set(
-            pose.right.x * 0.82 + pose.up.x * 0.57,
-            pose.right.y * 0.82 + pose.up.y * 0.57,
-            pose.right.z * 0.82 + pose.up.z * 0.57,
-          )
-          .normalize();
-        this.tmpV4
-          .set(
-            pose.right.x * 0.82 - pose.up.x * 0.57,
-            pose.right.y * 0.82 - pose.up.y * 0.57,
-            pose.right.z * 0.82 - pose.up.z * 0.57,
-          )
-          .normalize();
-        this.boostRibbons.updateSlot(rSlot, i, this.tmpV1, this.tmpV2, this.tmpV3, this.tmpV4, boostAlpha, dt);
-      }
-
-      // 2c. Volumetric Smoke / Gravel Roost / Snow Spray & Directional Bloom Sparks
       if (sim.phase !== 'countdown' && dt > 0 && nearPlayer) {
-        const spinning = car.spinFactor > 0.35;
-        const looseSurface = car.activeSurface !== 'asphalt' && speedMag > 18;
-        const smokingTires =
-          car.yOffset < 0.14 &&
-          (spinning ||
-            (car.isDrifting && Math.abs(car.slipAngle) > 0.13) ||
-            (car.tireSlip > 0.54 && speedMag > 18) ||
-            looseSurface);
-
-        const smokeProb = spinning
-          ? 0.94
-          : car.isPlayer
-            ? car.isDrifting || car.tireSlip > 0.52
-              ? 0.86
-              : looseSurface
-                ? 0.62
-                : 0.72
-            : looseSurface
-              ? 0.28
-              : 0.32;
-
-        if (smokingTires && Math.random() < smokeProb) {
-          const kind: SmokeParticle['kind'] =
-            car.activeSurface === 'gravel'
-              ? 'gravel'
-              : car.activeSurface === 'ice'
-                ? 'snow'
-                : 'smoke';
-          const tireSide = Math.random() < 0.5 ? -0.88 : 0.88;
-          const offsetBack = spinning ? (Math.random() - 0.5) * 2.5 : -1.42;
-          const colorHex =
-            kind === 'gravel'
-              ? Math.random() < 0.5
-                ? '#d98c4e'
-                : '#b86430'
-              : kind === 'snow'
-                ? Math.random() < 0.5
-                  ? '#e6f8ff'
-                  : '#b6e8ff'
-                : isNight
-                  ? '#c8daff'
-                  : '#eef5ff';
-
-          this.spawnSmokeParticle(
-            pose.pos.x + pose.forward.x * offsetBack + pose.right.x * tireSide + (Math.random() - 0.5) * 0.45,
-            pose.pos.y + 0.24,
-            pose.pos.z + pose.forward.z * offsetBack + pose.right.z * tireSide + (Math.random() - 0.5) * 0.45,
-            -pose.forward.x * (kind === 'gravel' ? 5.5 : 2.8) + (Math.random() - 0.5) * (spinning ? 5.2 : 3.2),
-            (kind === 'gravel' ? 3.2 : 1.9) + Math.random() * (looseSurface ? 3.0 : 2.1),
-            -pose.forward.z * (kind === 'gravel' ? 5.5 : 2.8) + (Math.random() - 0.5) * (spinning ? 5.2 : 3.2),
-            spinning ? 0.62 : kind === 'smoke' ? 0.56 : 0.46,
-            (spinning ? 0.82 : looseSurface ? 0.60 : 0.54) + car.tireSlip * 0.26,
-            kind,
-            colorHex,
-          );
-        }
-
-        // Directional orange-gold barrier scrape sparks (bloom-hot!)
-        if (car.wallScraping > 0.25) {
-          const burst = car.isPlayer ? 3 : 1;
-          const wallSign = Math.sign(car.d) || 1;
-          for (let s = 0; s < burst; s++) {
-            if (Math.random() > 0.85) continue;
-            const sparkHex = Math.random() < 0.45 ? '#fff2aa' : Math.random() < 0.72 ? '#ffdd66' : '#ff6611';
-            this.spawnSparkParticle(
-              pose.pos.x + pose.right.x * wallSign * 1.02 + (Math.random() - 0.5) * 0.4,
-              pose.pos.y + 0.42 + Math.random() * 0.25,
-              pose.pos.z + pose.right.z * wallSign * 1.02 + (Math.random() - 0.5) * 0.4,
-              -pose.forward.x * (12 + Math.random() * 9) - pose.right.x * wallSign * (2.5 + Math.random() * 4),
-              3.4 + Math.random() * 5.2,
-              -pose.forward.z * (12 + Math.random() * 9) - pose.right.z * wallSign * (2.5 + Math.random() * 4),
-              0.22 + Math.random() * 0.14,
-              0.34 + Math.random() * 0.16,
-              sparkHex,
-            );
-          }
-        }
-
-        // Stunt VFX: Smashable Shortcut Gate explosion debris + Hydroplane water spray + Boost Pad cyan sparks!
-        if (car.smashImpulse > 0.78) {
-          const count = car.isPlayer ? 14 : 6;
-          for (let k = 0; k < count; k++) {
-            const hex = k % 3 === 0 ? '#00f5ff' : k % 3 === 1 ? '#ffea00' : '#ff5400';
-            this.spawnSparkParticle(
-              pose.pos.x + pose.forward.x * 1.4 + (Math.random() - 0.5) * 2.4,
-              pose.pos.y + 0.9 + Math.random() * 1.2,
-              pose.pos.z + pose.forward.z * 1.4 + (Math.random() - 0.5) * 2.4,
-              pose.forward.x * (8 + Math.random() * 14) + (Math.random() - 0.5) * 14,
-              4.5 + Math.random() * 8.5,
-              pose.forward.z * (8 + Math.random() * 14) + (Math.random() - 0.5) * 14,
-              0.42 + Math.random() * 0.28,
-              0.46 + Math.random() * 0.28,
-              hex,
-            );
-          }
-        }
-        if (car.inPuddle && speedMag > 16 && Math.random() < (car.isPlayer ? 0.92 : 0.4)) {
-          const side = Math.random() < 0.5 ? -0.95 : 0.95;
-          this.spawnSmokeParticle(
-            pose.pos.x + pose.right.x * side,
-            pose.pos.y + 0.3,
-            pose.pos.z + pose.right.z * side,
-            -pose.forward.x * 4.5 + pose.right.x * side * (4.5 + Math.random() * 3.5),
-            3.8 + Math.random() * 3.6,
-            -pose.forward.z * 4.5 + pose.right.z * side * (4.5 + Math.random() * 3.5),
-            0.44,
-            0.68,
-            'snow',
-            '#7ce8ff',
-          );
-        }
-        if (car.padBoostTimer > 0 && Math.random() < (car.isPlayer ? 0.82 : 0.25)) {
-          this.spawnSparkParticle(
-            pose.pos.x - pose.forward.x * 1.9 + (Math.random() - 0.5) * 0.9,
-            pose.pos.y + 0.35 + Math.random() * 0.25,
-            pose.pos.z - pose.forward.z * 1.9 + (Math.random() - 0.5) * 0.9,
-            -pose.forward.x * (16 + Math.random() * 10) + (Math.random() - 0.5) * 3.0,
-            1.4 + Math.random() * 2.2,
-            -pose.forward.z * (16 + Math.random() * 10) + (Math.random() - 0.5) * 3.0,
-            0.22,
-            0.36,
-            Math.random() < 0.65 ? '#00f5ff' : '#ffea00',
-          );
-        }
-
-        // Door-to-door collision spark burst!
-        if (car.collisionImpulse > 0.16) {
-          const burst = car.isPlayer ? 5 : 2;
-          for (let s = 0; s < burst; s++) {
-            const ang = Math.random() * Math.PI * 2;
-            const spd = 7 + Math.random() * 11;
-            const sparkHex = Math.random() < 0.5 ? '#ffdd66' : '#ff6611';
-            this.spawnSparkParticle(
-              pose.pos.x + (Math.random() - 0.5) * 1.2,
-              pose.pos.y + 0.52,
-              pose.pos.z + (Math.random() - 0.5) * 1.6,
-              Math.cos(ang) * spd - pose.forward.x * 5,
-              4.2 + Math.random() * 5.5,
-              Math.sin(ang) * spd - pose.forward.z * 5,
-              0.24 + Math.random() * 0.14,
-              0.38 + Math.random() * 0.18,
-              sparkHex,
-            );
-          }
-        }
-
-        // Active drift-boost electric cyan/gold exhaust embers + deep tarmac drift skidplate sparks
-        if (car.boostTimer > 0 && Math.random() < (car.isPlayer ? 0.72 : 0.22)) {
-          const pipeSide = Math.random() < 0.5 ? -0.36 : 0.36;
-          this.spawnSparkParticle(
-            pose.pos.x - pose.forward.x * 2.08 + pose.right.x * pipeSide,
-            pose.pos.y + 0.36,
-            pose.pos.z - pose.forward.z * 2.08 + pose.right.z * pipeSide,
-            -pose.forward.x * (14 + Math.random() * 10) + (Math.random() - 0.5) * 3.5,
-            1.4 + Math.random() * 2.4,
-            -pose.forward.z * (14 + Math.random() * 10) + (Math.random() - 0.5) * 3.5,
-            0.18 + Math.random() * 0.1,
-            0.30,
-            Math.random() < 0.55 ? '#00f5ff' : '#ffd43b',
-          );
-        } else if (
-          car.isPlayer &&
-          car.isDrifting &&
-          car.driftTime > 0.55 &&
-          car.activeSurface === 'asphalt' &&
-          car.yOffset < 0.08 &&
-          Math.random() < 0.34
-        ) {
-          this.spawnSparkParticle(
-            pose.pos.x - pose.forward.x * 1.65 + (Math.random() - 0.5) * 1.1,
-            pose.pos.y + 0.14,
-            pose.pos.z - pose.forward.z * 1.65 + (Math.random() - 0.5) * 1.1,
-            -pose.forward.x * (9 + Math.random() * 6) + (Math.random() - 0.5) * 3,
-            1.6 + Math.random() * 2.4,
-            -pose.forward.z * (9 + Math.random() * 6) + (Math.random() - 0.5) * 3,
-            0.16 + Math.random() * 0.08,
-            0.22,
-            '#ffdd66',
-          );
-        }
+        this.emitCarTireSmoke(car, pose, speedMag, isNight);
+        this.emitCarImpactAndStuntVfx(car, pose, speedMag);
+        this.emitCarCollisionAndBoostSparks(car, pose);
       }
     }
 
@@ -2790,45 +2920,34 @@ export class ArcadeRenderer {
     this.stepSkidmarks(dt, skidEmitted);
     this.tailRibbons?.flush();
     this.boostRibbons?.flush();
+  }
 
-    // 2d. Sync Time Attack Ghost Car rig using exact sub-millisecond interpolated lap clock
-    const activeGhost = extras?.activeGhost ?? null;
-    if (this.ghostRig && activeGhost) {
-      const ghostElapsedMs =
-        sim.phase === 'countdown' || player.lap < 1
-          ? 0
-          : Math.max(0, (sim.raceTimeSec + sim.accumulator - player.lapStartTime) * 1000);
-      const ghostVisible = sim.phase !== 'countdown' && player.lap >= 1;
-      this.ghostRig.root.visible = ghostVisible;
-      if (ghostVisible) {
-        const gPose = sampleGhostAtTime(activeGhost, sim.spline, ghostElapsedMs);
-        updateGhostVisualRig(this.ghostRig, gPose);
-      }
+  private syncTimeAttackGhost(sim: RaceSimulation, activeGhost: GhostReplayData | null): void {
+    if (!this.ghostRig || !activeGhost) return;
+    const player = sim.playerCar;
+    const ghostElapsedMs =
+      sim.phase === 'countdown' || player.lap < 1
+        ? 0
+        : Math.max(0, (sim.raceTimeSec + sim.accumulator - player.lapStartTime) * 1000);
+    const ghostVisible = sim.phase !== 'countdown' && player.lap >= 1;
+    this.ghostRig.root.visible = ghostVisible;
+    if (ghostVisible) {
+      const gPose = sampleGhostAtTime(activeGhost, sim.spline, ghostElapsedMs);
+      updateGhostVisualRig(this.ghostRig, gPose);
     }
+  }
 
-    this.stepParticles(dt);
-
-    // 3a. Stereoscopic WebXR VR Cockpit rendering path
-    if (inVR) {
-      this.webxr.updateRig(
-        player,
-        humanPoses[0],
-        sim.cars.length,
-        sim.config.timeAttack ? 9999 : sim.config.laps,
-        extras?.ghostDeltaMs ?? null,
-        settings,
-        nowMs,
-      );
-      if (this.currentTrackScene) {
-        this.currentTrackScene.skyMesh.position.copy(this.webxr.rig.position);
-      }
-      this.updateWeatherParticles(this.webxr.rig.position, t);
-      this.renderer.setRenderTarget(null);
-      this.renderer.render(this.raceScene, this.camera);
-      return;
-    }
-
-    // 3b. Standard 1P or 2P/4P Multi-Viewport Split-Screen rendering into MSAA target + Kawase Bloom post-process
+  private renderRaceViewportsAndPost(
+    sim: RaceSimulation,
+    humanPoses: Array<ReturnType<RaceSimulation['getInterpolatedPose']>>,
+    cameraModes: CameraMode[],
+    settings: GameSettings,
+    dt: number,
+    t: number,
+    isNight: boolean,
+  ): void {
+    const player = sim.playerCar;
+    const humanCount = sim.humanCars.length;
     const logW = this.lastLogicalW;
     const logH = this.lastLogicalH;
     const viewports = computeSplitViewports(humanCount, settings.splitLayout, logW, logH);
@@ -2864,7 +2983,6 @@ export class ArcadeRenderer {
         settings.cameraShake && !this.reducedMotion,
       );
 
-      // In split-screen, toggle Cockpit visibility ONLY for the car currently being rendered in Cockpit mode!
       if (humanCount > 1) {
         for (let k = 0; k < sim.humanCars.length; k++) {
           const rig = this.carRigs[sim.humanCars[k].index];
@@ -2900,8 +3018,7 @@ export class ArcadeRenderer {
     // 4. Multi-Pass Kawase Bloom + Composite Post-Process (Sharp Arcade or Retro '94 CRT)
     this.runBloomPass(this.renderTarget.texture, isNight);
 
-    const speedNorm =
-      humanCount > 1 ? 0 : Math.max(0, Math.min(1, (player.speed - 52) / 36));
+    const speedNorm = humanCount > 1 ? 0 : Math.max(0, Math.min(1, (player.speed - 52) / 36));
     this.postMaterial.uniforms.uTime.value = t;
     this.postMaterial.uniforms.uSpeedFactor.value = speedNorm;
     this.postMaterial.uniforms.uBoostFactor.value =
@@ -2916,6 +3033,59 @@ export class ArcadeRenderer {
     this.renderer.setRenderTarget(null);
     this.renderer.setViewport(0, 0, logW, logH);
     this.renderer.render(this.postScene, this.postCamera);
+  }
+
+  renderRace(
+    sim: RaceSimulation,
+    dt: number,
+    nowMs: number,
+    settings: GameSettings,
+    extras?: {
+      playerCameraModes?: CameraMode[];
+      activeGhost?: GhostReplayData | null;
+      ghostDeltaMs?: number | null;
+    },
+  ): void {
+    const t = nowMs * 0.001;
+    const player = sim.playerCar;
+    const inVR = this.webxr.isPresenting();
+    const cameraModes = extras?.playerCameraModes ?? [settings.cameraMode];
+    const isNight = this.activeRaceIsNight;
+
+    // 1. Update start gantry countdown lights & animated props
+    this.updateTrackSceneFrame(sim, t);
+
+    // 2. Sync all 3D car rigs, persistent tire skidmarks, glowing ribbons, smoke & bloom sparks
+    const humanPoses = sim.humanCars.map((hc) => sim.getInterpolatedPose(hc));
+    this.syncRaceCarsAndVfx(sim, dt, nowMs, t, settings, humanPoses, cameraModes, inVR, isNight);
+
+    // 2d. Sync Time Attack Ghost Car rig using exact sub-millisecond interpolated lap clock
+    this.syncTimeAttackGhost(sim, extras?.activeGhost ?? null);
+
+    this.stepParticles(dt);
+
+    // 3a. Stereoscopic WebXR VR Cockpit rendering path
+    if (inVR) {
+      this.webxr.updateRig(
+        player,
+        humanPoses[0],
+        sim.cars.length,
+        sim.config.timeAttack ? 9999 : sim.config.laps,
+        extras?.ghostDeltaMs ?? null,
+        settings,
+        nowMs,
+      );
+      if (this.currentTrackScene) {
+        this.currentTrackScene.skyMesh.position.copy(this.webxr.rig.position);
+      }
+      this.updateWeatherParticles(this.webxr.rig.position, t);
+      this.renderer.setRenderTarget(null);
+      this.renderer.render(this.raceScene, this.camera);
+      return;
+    }
+
+    // 3b & 4. Standard 1P or 2P/4P Multi-Viewport Split-Screen rendering into MSAA target + Kawase Bloom post-process
+    this.renderRaceViewportsAndPost(sim, humanPoses, cameraModes, settings, dt, t, isNight);
   }
 
   /**
@@ -2991,7 +3161,7 @@ export class ArcadeRenderer {
     if (surface === 'ice') {
       return { r: 0.78, g: 0.93, b: 1.0, a: 0.46 + intensity * 0.36 };
     }
-    return { r: 0.06, g: 0.07, b: 0.10, a: 0.42 + intensity * 0.36 };
+    return { r: 0.06, g: 0.07, b: 0.1, a: 0.42 + intensity * 0.36 };
   }
 
   private updateCamera(
@@ -3007,7 +3177,11 @@ export class ArcadeRenderer {
     const cam = slot.camera;
     const pos = this.tmpPos.set(pose.pos.x, pose.pos.y, pose.pos.z);
     const fwd = this.tmpFwd.set(pose.forward.x, pose.forward.y, pose.forward.z);
-    const travelFwd = this.tmpTravelFwd.set(pose.travelForward.x, pose.travelForward.y, pose.travelForward.z);
+    const travelFwd = this.tmpTravelFwd.set(
+      pose.travelForward.x,
+      pose.travelForward.y,
+      pose.travelForward.z,
+    );
     const up = this.tmpUp.set(pose.up.x, pose.up.y, pose.up.z);
     const right = this.tmpRight.set(pose.right.x, pose.right.y, pose.right.z);
 
@@ -3092,12 +3266,11 @@ export class ArcadeRenderer {
 
     // Smoothly track steep 76° wall-rides AND upside-down 360° vertical loops with zero gimbal collapse!
     // (All 48 classic tracks keep up.y >= 0.82 -> exact unchanged 0.46 blend!)
-    const extremeBankBlend =
-      car.onLoop
-        ? 1.0
-        : up.y < 0.78
-          ? THREE.MathUtils.clamp(0.46 + (0.78 - up.y) * 0.95, 0.46, 1.0)
-          : 0.46;
+    const extremeBankBlend = car.onLoop
+      ? 1.0
+      : up.y < 0.78
+        ? THREE.MathUtils.clamp(0.46 + (0.78 - up.y) * 0.95, 0.46, 1.0)
+        : 0.46;
 
     if (!slot.camInitialized) {
       slot.camSmoothFwd.copy(travelFwd);

@@ -16,21 +16,48 @@ export const GAME_ACTIONS: ReadonlyArray<{
   desc: string;
   analogFriendly?: boolean;
 }> = [
-  { id: 'throttle', label: 'ACCELERATE / GAS', desc: 'Analog trigger, stick axis, or digital button', analogFriendly: true },
-  { id: 'brake', label: 'BRAKE / REVERSE', desc: 'Analog trigger, stick axis, or digital button', analogFriendly: true },
-  { id: 'steerLeft', label: 'STEER LEFT', desc: 'Analog stick left or digital button / D-Pad', analogFriendly: true },
-  { id: 'steerRight', label: 'STEER RIGHT', desc: 'Analog stick right or digital button / D-Pad', analogFriendly: true },
-  { id: 'drift', label: 'DRIFT / HANDBRAKE', desc: 'Hold into corners to power-slide & charge boost' },
+  {
+    id: 'throttle',
+    label: 'ACCELERATE / GAS',
+    desc: 'Analog trigger, stick axis, or digital button',
+    analogFriendly: true,
+  },
+  {
+    id: 'brake',
+    label: 'BRAKE / REVERSE',
+    desc: 'Analog trigger, stick axis, or digital button',
+    analogFriendly: true,
+  },
+  {
+    id: 'steerLeft',
+    label: 'STEER LEFT',
+    desc: 'Analog stick left or digital button / D-Pad',
+    analogFriendly: true,
+  },
+  {
+    id: 'steerRight',
+    label: 'STEER RIGHT',
+    desc: 'Analog stick right or digital button / D-Pad',
+    analogFriendly: true,
+  },
+  {
+    id: 'drift',
+    label: 'DRIFT / HANDBRAKE',
+    desc: 'Hold into corners to power-slide & charge boost',
+  },
   { id: 'shiftUp', label: 'SHIFT UP (MANUAL)', desc: 'Next gear when Manual Gears is enabled' },
-  { id: 'shiftDown', label: 'SHIFT DOWN (MANUAL)', desc: 'Previous gear when Manual Gears is enabled' },
+  {
+    id: 'shiftDown',
+    label: 'SHIFT DOWN (MANUAL)',
+    desc: 'Previous gear when Manual Gears is enabled',
+  },
   { id: 'camera', label: 'CYCLE CAMERA', desc: 'Switch Chase Far / Close / Hood / Cockpit' },
   { id: 'pause', label: 'PAUSE / UNPAUSE', desc: 'Open or resume the Pause menu anytime' },
   { id: 'restart', label: 'QUICK RESTART', desc: 'Instant restart from standing grid' },
 ];
 
 export type GamepadBinding =
-  | { kind: 'button'; index: number }
-  | { kind: 'axis'; index: number; dir: 1 | -1 };
+  { kind: 'button'; index: number } | { kind: 'axis'; index: number; dir: 1 | -1 };
 
 export type ButtonPromptStyle = 'auto' | 'playstation' | 'xbox' | 'nintendo' | 'generic';
 
@@ -38,9 +65,9 @@ export interface ControlBindings {
   version: 1;
   keyboard: Record<GameAction, string[]>;
   gamepad: Record<GameAction, GamepadBinding[]>;
-  gamepadDeadzone: number;     // 0.04..0.35
+  gamepadDeadzone: number; // 0.04..0.35
   steeringSensitivity: number; // 0.6..1.8
-  autoAccelerate: boolean;     // Accessibility: automatic gas so you can drive 1-handed!
+  autoAccelerate: boolean; // Accessibility: automatic gas so you can drive 1-handed!
   invertSteer: boolean;
   buttonPromptStyle: ButtonPromptStyle;
 }
@@ -70,22 +97,22 @@ export function createDefaultBindings(): ControlBindings {
       ],
       steerLeft: [
         { kind: 'axis', index: 0, dir: -1 }, // Left Stick Left
-        { kind: 'button', index: 14 },       // D-Pad Left
+        { kind: 'button', index: 14 }, // D-Pad Left
       ],
       steerRight: [
         { kind: 'axis', index: 0, dir: 1 }, // Left Stick Right
-        { kind: 'button', index: 15 },      // D-Pad Right
+        { kind: 'button', index: 15 }, // D-Pad Right
       ],
       drift: [
         { kind: 'button', index: 4 }, // L1 / LB
         { kind: 'button', index: 0 }, // Cross / A (GTA-style alt handbrake)
         { kind: 'button', index: 1 }, // Circle / B
       ],
-      shiftUp: [{ kind: 'button', index: 5 }],   // R1 / RB
+      shiftUp: [{ kind: 'button', index: 5 }], // R1 / RB
       shiftDown: [{ kind: 'button', index: 4 }], // L1 / LB
-      camera: [{ kind: 'button', index: 3 }],    // Triangle / Y
+      camera: [{ kind: 'button', index: 3 }], // Triangle / Y
       pause: [
-        { kind: 'button', index: 9 },  // Options / Start
+        { kind: 'button', index: 9 }, // Options / Start
         { kind: 'button', index: 17 }, // PS5 DualSense Touchpad Click
       ],
       restart: [{ kind: 'button', index: 8 }], // Share / Create / Select
@@ -99,14 +126,15 @@ export function createDefaultBindings(): ControlBindings {
 }
 
 export type GamepadPresetId =
-  | 'arcade-triggers'
-  | 'classic-face'
-  | 'one-handed-left'
-  | 'one-handed-right';
+  'arcade-triggers' | 'classic-face' | 'one-handed-left' | 'one-handed-right';
 
 export type KeyboardPresetId = 'dual-wasd-arrows' | 'one-handed-wasd' | 'one-handed-arrows';
 
-export const GAMEPAD_PRESETS: ReadonlyArray<{ id: GamepadPresetId; label: string; summary: string }> = [
+export const GAMEPAD_PRESETS: ReadonlyArray<{
+  id: GamepadPresetId;
+  label: string;
+  summary: string;
+}> = [
   {
     id: 'arcade-triggers',
     label: 'ARCADE TRIGGERS (DEFAULT)',
@@ -129,13 +157,32 @@ export const GAMEPAD_PRESETS: ReadonlyArray<{ id: GamepadPresetId; label: string
   },
 ];
 
-export const KEYBOARD_PRESETS: ReadonlyArray<{ id: KeyboardPresetId; label: string; summary: string }> = [
-  { id: 'dual-wasd-arrows', label: 'WASD + ARROWS (DEFAULT)', summary: 'Both WASD and Arrow keys drive P1' },
-  { id: 'one-handed-wasd', label: 'ONE-HANDED LEFT (WASD)', summary: 'W/A/S/D + Space Drift + E/Q Shift + C Cam + R Restart + Tab Pause' },
-  { id: 'one-handed-arrows', label: 'ONE-HANDED RIGHT (ARROWS)', summary: 'Arrows + RShift Drift + Enter Cam + Backspace Restart + Esc Pause' },
+export const KEYBOARD_PRESETS: ReadonlyArray<{
+  id: KeyboardPresetId;
+  label: string;
+  summary: string;
+}> = [
+  {
+    id: 'dual-wasd-arrows',
+    label: 'WASD + ARROWS (DEFAULT)',
+    summary: 'Both WASD and Arrow keys drive P1',
+  },
+  {
+    id: 'one-handed-wasd',
+    label: 'ONE-HANDED LEFT (WASD)',
+    summary: 'W/A/S/D + Space Drift + E/Q Shift + C Cam + R Restart + Tab Pause',
+  },
+  {
+    id: 'one-handed-arrows',
+    label: 'ONE-HANDED RIGHT (ARROWS)',
+    summary: 'Arrows + RShift Drift + Enter Cam + Backspace Restart + Esc Pause',
+  },
 ];
 
-export function applyGamepadPreset(current: ControlBindings, presetId: GamepadPresetId): ControlBindings {
+export function applyGamepadPreset(
+  current: ControlBindings,
+  presetId: GamepadPresetId,
+): ControlBindings {
   const base = createDefaultBindings();
   const next: ControlBindings = {
     ...current,
@@ -149,9 +196,18 @@ export function applyGamepadPreset(current: ControlBindings, presetId: GamepadPr
     next.autoAccelerate = false;
     next.gamepad = {
       ...base.gamepad,
-      throttle: [{ kind: 'button', index: 0 }, { kind: 'button', index: 7 }],
-      brake: [{ kind: 'button', index: 2 }, { kind: 'button', index: 6 }],
-      drift: [{ kind: 'button', index: 1 }, { kind: 'button', index: 4 }],
+      throttle: [
+        { kind: 'button', index: 0 },
+        { kind: 'button', index: 7 },
+      ],
+      brake: [
+        { kind: 'button', index: 2 },
+        { kind: 'button', index: 6 },
+      ],
+      drift: [
+        { kind: 'button', index: 1 },
+        { kind: 'button', index: 4 },
+      ],
     };
     return next;
   }
@@ -160,12 +216,25 @@ export function applyGamepadPreset(current: ControlBindings, presetId: GamepadPr
     next.gamepad = {
       ...base.gamepad,
       throttle: [{ kind: 'button', index: 12 }], // D-Pad Up manual boost/override
-      brake: [{ kind: 'button', index: 6 }, { kind: 'button', index: 13 }], // L2 / D-Pad Down
-      steerLeft: [{ kind: 'axis', index: 0, dir: -1 }, { kind: 'button', index: 14 }],
-      steerRight: [{ kind: 'axis', index: 0, dir: 1 }, { kind: 'button', index: 15 }],
+      brake: [
+        { kind: 'button', index: 6 },
+        { kind: 'button', index: 13 },
+      ], // L2 / D-Pad Down
+      steerLeft: [
+        { kind: 'axis', index: 0, dir: -1 },
+        { kind: 'button', index: 14 },
+      ],
+      steerRight: [
+        { kind: 'axis', index: 0, dir: 1 },
+        { kind: 'button', index: 15 },
+      ],
       drift: [{ kind: 'button', index: 4 }], // L1
       camera: [{ kind: 'button', index: 10 }], // L3
-      pause: [{ kind: 'button', index: 17 }, { kind: 'button', index: 8 }, { kind: 'button', index: 9 }],
+      pause: [
+        { kind: 'button', index: 17 },
+        { kind: 'button', index: 8 },
+        { kind: 'button', index: 9 },
+      ],
       restart: [{ kind: 'button', index: 8 }],
     };
     return next;
@@ -175,20 +244,32 @@ export function applyGamepadPreset(current: ControlBindings, presetId: GamepadPr
   next.gamepad = {
     ...base.gamepad,
     throttle: [{ kind: 'button', index: 7 }], // R2
-    brake: [{ kind: 'button', index: 5 }, { kind: 'button', index: 2 }], // R1 / Square
-    steerLeft: [{ kind: 'axis', index: 2, dir: -1 }],  // Right Stick Left
-    steerRight: [{ kind: 'axis', index: 2, dir: 1 }],  // Right Stick Right
-    drift: [{ kind: 'button', index: 0 }, { kind: 'button', index: 1 }],
+    brake: [
+      { kind: 'button', index: 5 },
+      { kind: 'button', index: 2 },
+    ], // R1 / Square
+    steerLeft: [{ kind: 'axis', index: 2, dir: -1 }], // Right Stick Left
+    steerRight: [{ kind: 'axis', index: 2, dir: 1 }], // Right Stick Right
+    drift: [
+      { kind: 'button', index: 0 },
+      { kind: 'button', index: 1 },
+    ],
     camera: [{ kind: 'button', index: 3 }],
     shiftUp: [{ kind: 'button', index: 11 }], // R3
     shiftDown: [{ kind: 'button', index: 2 }],
-    pause: [{ kind: 'button', index: 9 }, { kind: 'button', index: 17 }],
+    pause: [
+      { kind: 'button', index: 9 },
+      { kind: 'button', index: 17 },
+    ],
     restart: [{ kind: 'button', index: 11 }],
   };
   return next;
 }
 
-export function applyKeyboardPreset(current: ControlBindings, presetId: KeyboardPresetId): ControlBindings {
+export function applyKeyboardPreset(
+  current: ControlBindings,
+  presetId: KeyboardPresetId,
+): ControlBindings {
   const base = createDefaultBindings();
   if (presetId === 'dual-wasd-arrows') {
     return { ...current, keyboard: { ...base.keyboard } };
@@ -236,7 +317,10 @@ function isValidGamepadBinding(x: unknown): x is GamepadBinding {
   if (!x || typeof x !== 'object') return false;
   const o = x as Record<string, unknown>;
   if (o.kind === 'button') return typeof o.index === 'number' && o.index >= 0 && o.index <= 31;
-  if (o.kind === 'axis') return typeof o.index === 'number' && o.index >= 0 && o.index <= 15 && (o.dir === 1 || o.dir === -1);
+  if (o.kind === 'axis')
+    return (
+      typeof o.index === 'number' && o.index >= 0 && o.index <= 15 && (o.dir === 1 || o.dir === -1)
+    );
   return false;
 }
 
@@ -252,7 +336,9 @@ export function loadControlBindings(): ControlBindings {
       for (const act of GAME_ACTIONS) {
         const list = parsed.keyboard[act.id];
         if (Array.isArray(list)) {
-          merged.keyboard[act.id] = list.filter((k): k is string => typeof k === 'string' && k.length > 0).slice(0, 3);
+          merged.keyboard[act.id] = list
+            .filter((k): k is string => typeof k === 'string' && k.length > 0)
+            .slice(0, 3);
         }
       }
     }
@@ -267,7 +353,10 @@ export function loadControlBindings(): ControlBindings {
     if (typeof parsed.gamepadDeadzone === 'number' && Number.isFinite(parsed.gamepadDeadzone)) {
       merged.gamepadDeadzone = Math.max(0.03, Math.min(0.4, parsed.gamepadDeadzone));
     }
-    if (typeof parsed.steeringSensitivity === 'number' && Number.isFinite(parsed.steeringSensitivity)) {
+    if (
+      typeof parsed.steeringSensitivity === 'number' &&
+      Number.isFinite(parsed.steeringSensitivity)
+    ) {
       merged.steeringSensitivity = Math.max(0.5, Math.min(2.0, parsed.steeringSensitivity));
     }
     if (typeof parsed.autoAccelerate === 'boolean') merged.autoAccelerate = parsed.autoAccelerate;
@@ -301,9 +390,10 @@ export type ResolvedPromptFamily = 'playstation' | 'xbox' | 'nintendo' | 'generi
 export function detectGamepadFamily(padId?: string | null): ResolvedPromptFamily {
   if (!padId) return 'playstation';
   const id = padId.toLowerCase();
-  if (/dualsense|dualshock|054c|playstation|ps5|ps4|wireless controller/.test(id)) return 'playstation';
   if (/nintendo|switch|pro controller|joy-con|057e/.test(id)) return 'nintendo';
   if (/xbox|xinput|045e|microsoft/.test(id)) return 'xbox';
+  if (/dualsense|dualshock|054c|playstation|ps5|ps4|wireless controller/.test(id))
+    return 'playstation';
   return 'generic';
 }
 
@@ -315,7 +405,10 @@ export function resolvePromptFamily(
   return activePadId ? detectGamepadFamily(activePadId) : 'playstation';
 }
 
-export function formatGamepadBinding(binding: GamepadBinding, family: ResolvedPromptFamily): string {
+export function formatGamepadBinding(
+  binding: GamepadBinding,
+  family: ResolvedPromptFamily,
+): string {
   if (binding.kind === 'axis') {
     const axisNames: Record<number, [string, string]> = {
       0: ['L-STICK ←', 'L-STICK →'],
@@ -389,12 +482,22 @@ export function formatGamepadBinding(binding: GamepadBinding, family: ResolvedPr
     16: 'HOME',
     17: 'CAPTURE',
   };
-  const map = family === 'playstation' ? psNames : family === 'xbox' ? xboxNames : family === 'nintendo' ? ninNames : null;
+  const map =
+    family === 'playstation'
+      ? psNames
+      : family === 'xbox'
+        ? xboxNames
+        : family === 'nintendo'
+          ? ninNames
+          : null;
   if (map && map[idx]) return map[idx];
   return `BTN ${idx}`;
 }
 
-export function formatGamepadBindingShort(binding: GamepadBinding, family: ResolvedPromptFamily): string {
+export function formatGamepadBindingShort(
+  binding: GamepadBinding,
+  family: ResolvedPromptFamily,
+): string {
   const full = formatGamepadBinding(binding, family);
   return full
     .replace(' CROSS', '')

@@ -1,16 +1,18 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
 
-const CHROME_PATH =
-  process.env.CHROME_PATH ||
-  '/home/mike10010100/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome';
+const LOCAL_CHROME = '/home/mike10010100/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome';
+const CHROME_PATH = process.env.CHROME_PATH || (fs.existsSync(LOCAL_CHROME) ? LOCAL_CHROME : undefined);
 const PORT = 4186;
 const BASE_URL = `http://127.0.0.1:${PORT}/`;
+const LOCAL_OUT_DIR =
+  '/home/mike10010100/.gemini/antigravity-cli/brain/98e066fe-a9a8-43b3-a713-45fd74410270/scratch';
 const OUT_DIR =
   process.env.MOBILE_SHOTS_DIR ||
-  '/home/mike10010100/.gemini/antigravity-cli/brain/98e066fe-a9a8-43b3-a713-45fd74410270/scratch';
+  (fs.existsSync(LOCAL_OUT_DIR) ? LOCAL_OUT_DIR : path.join(os.tmpdir(), 'bsc-mobile-shots'));
 
 interface Rect {
   left: number;

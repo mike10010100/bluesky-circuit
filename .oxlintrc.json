@@ -1,0 +1,30 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "import", "oxc", "vitest"],
+  "env": {
+    "browser": true,
+    "es2024": true,
+    "worker": true
+  },
+  "ignorePatterns": ["dist/**", "public/**", "node_modules/**", "coverage/**"],
+  "categories": {
+    "correctness": "error",
+    "suspicious": "warn",
+    "perf": "warn"
+  },
+  "rules": {
+    "typescript/no-base-to-string": "error",
+    "typescript/no-meaningless-void-operator": "error",
+    "typescript/no-unsafe-type-assertion": "off",
+    "typescript/no-floating-promises": "warn",
+    "unicorn/no-useless-fallback-in-spread": "error",
+    "unicorn/require-post-message-target-origin": "off",
+    "unicorn/no-new-array": "off",
+    "unicorn/no-array-sort": "off",
+    "import/no-unassigned-import": "off",
+    "eslint/no-await-in-loop": "off",
+    "eslint/no-underscore-dangle": "off",
+    "eslint/no-control-regex": "off",
+    "oxc/no-accumulating-spread": "warn"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "src/main.ts",
+    "src/sim/replayVerifyWorker.ts",
+    "referee-worker/src/index.ts",
+    "scripts/verify-*.ts",
+    "tests/**/*.test.ts"
+  ],
+  "project": [
+    "src/**/*.ts",
+    "referee-worker/src/**/*.ts",
+    "scripts/**/*.{ts,mjs}",
+    "tests/**/*.ts"
+  ],
+  "ignoreDependencies": ["@biomejs/biome"],
+  "rules": {
+    "exports": "warn",
+    "types": "warn"
+  }
+}

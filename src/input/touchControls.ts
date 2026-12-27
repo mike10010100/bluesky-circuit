@@ -1,17 +1,25 @@
 export interface TouchDriverState {
-  steer: number;    // -1 (right) .. +1 (left)
+  steer: number; // -1 (right) .. +1 (left)
   throttle: number; // 0..1
-  brake: number;    // 0..1
+  brake: number; // 0..1
   drift: boolean;
   active: boolean;
 }
 
-export function isCoarsePointerDevice(): boolean {
-  if (typeof window === 'undefined') return false;
-  return (
-    window.matchMedia?.('(pointer: coarse)').matches === true ||
-    (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0)
-  );
+function bindHoldBtn(el: HTMLElement, set: Set<number>): void {
+  el.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    set.add(e.pointerId);
+    el.setPointerCapture?.(e.pointerId);
+    el.classList.add('active');
+  });
+  const release = (e: PointerEvent) => {
+    set.delete(e.pointerId);
+    if (set.size === 0) el.classList.remove('active');
+  };
+  el.addEventListener('pointerup', release);
+  el.addEventListener('pointercancel', release);
+  el.addEventListener('lostpointercapture', release);
 }
 
 /**
@@ -84,7 +92,8 @@ export class TouchControlsOverlay {
       const norm = ((clientX - rect.left) / rect.width) * 2 - 1; // -1 left .. +1 right
       const clamped = Math.max(-1, Math.min(1, norm));
       // Engine convention: +1 = left, -1 = right
-      this.steerVal = Math.abs(clamped) < 0.08 ? 0 : -Math.sign(clamped) * Math.pow(Math.abs(clamped), 1.15);
+      this.steerVal =
+        Math.abs(clamped) < 0.08 ? 0 : -Math.sign(clamped) * Math.pow(Math.abs(clamped), 1.15);
       const knobW = this.steerKnobEl.offsetWidth || 50;
       const maxTravel = Math.max(22, (rect.width - knobW) * 0.5 - 8);
       this.steerKnobEl.style.transform = `translateX(${(clamped * maxTravel).toFixed(1)}px)`;
@@ -120,22 +129,6 @@ export class TouchControlsOverlay {
     this.steerPadEl.addEventListener('lostpointercapture', (e) => {
       if (e.pointerId === this.steerPointerId) releaseSteer();
     });
-
-    const bindHoldBtn = (el: HTMLElement, set: Set<number>) => {
-      el.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
-        set.add(e.pointerId);
-        el.setPointerCapture?.(e.pointerId);
-        el.classList.add('active');
-      });
-      const release = (e: PointerEvent) => {
-        set.delete(e.pointerId);
-        if (set.size === 0) el.classList.remove('active');
-      };
-      el.addEventListener('pointerup', release);
-      el.addEventListener('pointercancel', release);
-      el.addEventListener('lostpointercapture', release);
-    };
 
     bindHoldBtn(this.gasBtnEl, this.gasPointers);
     bindHoldBtn(this.driftBtnEl, this.driftPointers);

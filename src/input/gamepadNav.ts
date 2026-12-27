@@ -30,6 +30,11 @@ const FOCUSABLE_SELECTOR = [
 const REPEAT_INITIAL_MS = 340;
 const REPEAT_RATE_MS = 115;
 
+function isPadButtonPressed(pad: Gamepad, index: number): boolean {
+  const btn: GamepadButton | undefined = pad.buttons[index];
+  return btn ? btn.pressed : false;
+}
+
 function isElementVisible(el: HTMLElement): boolean {
   if (el.closest('.hidden') || el.hasAttribute('hidden')) return false;
   if (typeof el.checkVisibility === 'function') {
@@ -202,7 +207,10 @@ export class GamepadUiNavigator {
   private promoteHintBarAboveDialog(): void {
     const bar = this.hintBarEl;
     if (!bar || !this.active) return;
-    if (typeof (bar as HTMLElement & { showPopover?: () => void; hidePopover?: () => void }).showPopover === 'function') {
+    if (
+      typeof (bar as HTMLElement & { showPopover?: () => void; hidePopover?: () => void })
+        .showPopover === 'function'
+    ) {
       try {
         if (bar.matches(':popover-open')) {
           (bar as HTMLElement & { hidePopover: () => void }).hidePopover();
@@ -234,11 +242,11 @@ export class GamepadUiNavigator {
       return;
     }
     const b = this.callbacks.getBindings();
-    this.prevConfirm = Boolean(pad.buttons[0]?.pressed);
-    this.prevBack = Boolean(pad.buttons[1]?.pressed);
+    this.prevConfirm = isPadButtonPressed(pad, 0);
+    this.prevBack = isPadButtonPressed(pad, 1);
     this.prevPause = isGamepadActionPressed(pad, b.gamepad.pause, b.gamepadDeadzone);
-    this.prevL1 = Boolean(pad.buttons[4]?.pressed);
-    this.prevR1 = Boolean(pad.buttons[5]?.pressed);
+    this.prevL1 = isPadButtonPressed(pad, 4);
+    this.prevR1 = isPadButtonPressed(pad, 5);
     this.heldDir = this.readDirection(pad);
     this.nextRepeatMs = performance.now() + REPEAT_INITIAL_MS;
   }
@@ -252,16 +260,17 @@ export class GamepadUiNavigator {
   }
 
   private getPrimaryPad(): Gamepad | null {
-    if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return null;
+    if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function')
+      return null;
     const pads = Array.from(navigator.getGamepads());
     return pads.find((g): g is Gamepad => g !== null && g.connected) ?? null;
   }
 
   private readDirection(pad: Gamepad): NavDir | null {
-    const up = Boolean(pad.buttons[12]?.pressed);
-    const down = Boolean(pad.buttons[13]?.pressed);
-    const left = Boolean(pad.buttons[14]?.pressed);
-    const right = Boolean(pad.buttons[15]?.pressed);
+    const up = isPadButtonPressed(pad, 12);
+    const down = isPadButtonPressed(pad, 13);
+    const left = isPadButtonPressed(pad, 14);
+    const right = isPadButtonPressed(pad, 15);
     if (up && !down) return 'up';
     if (down && !up) return 'down';
     if (left && !right) return 'left';
@@ -290,7 +299,8 @@ export class GamepadUiNavigator {
     const okLbl = fam === 'playstation' ? '✕' : fam === 'nintendo' ? 'B' : 'A';
     const backLbl = fam === 'playstation' ? '○' : fam === 'nintendo' ? 'A' : 'B';
     const tabLbl = fam === 'playstation' ? 'L1 / R1' : fam === 'nintendo' ? 'L / R' : 'LB / RB';
-    const pauseLbl = fam === 'playstation' ? 'OPTIONS / TOUCHPAD' : fam === 'nintendo' ? '+' : 'MENU';
+    const pauseLbl =
+      fam === 'playstation' ? 'OPTIONS / TOUCHPAD' : fam === 'nintendo' ? '+' : 'MENU';
 
     const focused = document.activeElement as HTMLElement | null;
     const isAdjustable =
@@ -343,7 +353,9 @@ export class GamepadUiNavigator {
       '.mode-tabs button:not(:disabled)',
     ];
     for (const sel of selectors) {
-      const list = Array.from(scope.querySelectorAll<HTMLButtonElement>(sel)).filter(isElementVisible);
+      const list = Array.from(scope.querySelectorAll<HTMLButtonElement>(sel)).filter(
+        isElementVisible,
+      );
       if (list.length >= 2) return list;
     }
     return null;
@@ -428,7 +440,10 @@ export class GamepadUiNavigator {
     if (!current) return;
 
     // Left / Right directly adjusts range sliders and cycles <select> dropdowns!
-    if ((dir === 'left' || dir === 'right') && this.adjustFocusedControl(current, dir === 'right' ? 1 : -1)) {
+    if (
+      (dir === 'left' || dir === 'right') &&
+      this.adjustFocusedControl(current, dir === 'right' ? 1 : -1)
+    ) {
       return;
     }
 
@@ -443,8 +458,9 @@ export class GamepadUiNavigator {
 
     // Boundary fallback: smoothly scroll an inner scrollable panel if any exists (e.g. long dialog body)
     const scroller =
-      current.closest<HTMLElement>('.picker-body, .settings-body, .controls-body, .ghost-body, .p2p-body') ??
-      scope;
+      current.closest<HTMLElement>(
+        '.picker-body, .settings-body, .controls-body, .ghost-body, .p2p-body',
+      ) ?? scope;
     if (dir === 'down' || dir === 'up') {
       scroller.scrollBy({ top: dir === 'down' ? 140 : -140, behavior: 'smooth' });
     }
@@ -466,11 +482,11 @@ export class GamepadUiNavigator {
       if (pad) {
         // Keep button edge trackers synced while racing so transitioning into Pause/Finish never double-triggers
         const b = this.callbacks.getBindings();
-        this.prevConfirm = Boolean(pad.buttons[0]?.pressed);
-        this.prevBack = Boolean(pad.buttons[1]?.pressed);
+        this.prevConfirm = isPadButtonPressed(pad, 0);
+        this.prevBack = isPadButtonPressed(pad, 1);
         this.prevPause = isGamepadActionPressed(pad, b.gamepad.pause, b.gamepadDeadzone);
-        this.prevL1 = Boolean(pad.buttons[4]?.pressed);
-        this.prevR1 = Boolean(pad.buttons[5]?.pressed);
+        this.prevL1 = isPadButtonPressed(pad, 4);
+        this.prevR1 = isPadButtonPressed(pad, 5);
       }
       return;
     }
@@ -485,11 +501,11 @@ export class GamepadUiNavigator {
     }
 
     const b = this.callbacks.getBindings();
-    const curConfirm = Boolean(pad.buttons[0]?.pressed);
-    const curBack = Boolean(pad.buttons[1]?.pressed);
+    const curConfirm = isPadButtonPressed(pad, 0);
+    const curBack = isPadButtonPressed(pad, 1);
     const curPause = isGamepadActionPressed(pad, b.gamepad.pause, b.gamepadDeadzone);
-    const curL1 = Boolean(pad.buttons[4]?.pressed);
-    const curR1 = Boolean(pad.buttons[5]?.pressed);
+    const curL1 = isPadButtonPressed(pad, 4);
+    const curR1 = isPadButtonPressed(pad, 5);
     const dir = this.readDirection(pad);
 
     const anyPressed = Boolean(dir || curConfirm || curBack || curPause || curL1 || curR1);

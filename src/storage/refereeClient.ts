@@ -35,7 +35,7 @@ export interface RefereeStampPayload {
   tasSuspect: boolean;
 }
 
-export interface RefereePubKeyDoc {
+interface RefereePubKeyDoc {
   iss: string;
   kid: string;
   alg: 'Ed25519';
@@ -111,7 +111,10 @@ export function parseRefereeStamp(stamp: string): {
   }
 }
 
-async function loadRefereePublicKey(issOrigin: string, expectedKid: string): Promise<CryptoKey | null> {
+async function loadRefereePublicKey(
+  issOrigin: string,
+  expectedKid: string,
+): Promise<CryptoKey | null> {
   if (typeof crypto === 'undefined' || !crypto.subtle) return null;
   const cleanOrigin = issOrigin.replace(/\/+$/, '');
   const cacheKey = `${cleanOrigin}|${expectedKid}`;
@@ -125,7 +128,9 @@ async function loadRefereePublicKey(issOrigin: string, expectedKid: string): Pro
         if (!res.ok) return null;
         const doc = (await res.json()) as RefereePubKeyDoc;
         if (!doc.jwk || doc.alg !== 'Ed25519' || doc.kid !== expectedKid) return null;
-        return await crypto.subtle.importKey('jwk', doc.jwk, { name: 'Ed25519' }, false, ['verify']);
+        return await crypto.subtle.importKey('jwk', doc.jwk, { name: 'Ed25519' }, false, [
+          'verify',
+        ]);
       } catch {
         return null;
       }

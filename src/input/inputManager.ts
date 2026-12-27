@@ -115,7 +115,14 @@ export class InputManager {
     if (!list) return false;
     for (let i = 0; i < list.length; i++) {
       const k = list[i];
-      if (excludeArrows && (k === 'ArrowUp' || k === 'ArrowDown' || k === 'ArrowLeft' || k === 'ArrowRight' || k === 'ShiftRight')) {
+      if (
+        excludeArrows &&
+        (k === 'ArrowUp' ||
+          k === 'ArrowDown' ||
+          k === 'ArrowLeft' ||
+          k === 'ArrowRight' ||
+          k === 'ShiftRight')
+      ) {
         continue;
       }
       if (this.keys.has(k)) return true;
@@ -126,7 +133,10 @@ export class InputManager {
   private handleKeyDown = (e: KeyboardEvent): void => {
     if (this.suspendedForRemap) return;
     const target = e.target as HTMLElement | null;
-    if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) {
+    if (
+      target &&
+      (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')
+    ) {
       return;
     }
     const code = e.code;
@@ -194,6 +204,122 @@ export class InputManager {
     return this.pollAll(dt, 1)[0];
   }
 
+  private readSlotKeyboardInput(
+    slot: number,
+    isSplit: boolean,
+  ): { throttle: number; brake: number; left: number; right: number; drift: boolean } {
+    if (slot === 0) {
+      return {
+        throttle: this.isAnyKeyDown('throttle', isSplit) ? 1 : 0,
+        brake: this.isAnyKeyDown('brake', isSplit) ? 1 : 0,
+        left: this.isAnyKeyDown('steerLeft', isSplit) ? 1 : 0,
+        right: this.isAnyKeyDown('steerRight', isSplit) ? 1 : 0,
+        drift: this.isAnyKeyDown('drift', isSplit),
+      };
+    }
+    if (slot === 1) {
+      return {
+        throttle: this.keys.has('ArrowUp') ? 1 : 0,
+        brake: this.keys.has('ArrowDown') ? 1 : 0,
+        left: this.keys.has('ArrowLeft') ? 1 : 0,
+        right: this.keys.has('ArrowRight') ? 1 : 0,
+        drift: this.keys.has('ShiftRight') || this.keys.has('Enter'),
+      };
+    }
+    if (slot === 2) {
+      return {
+        throttle: this.keys.has('KeyI') ? 1 : 0,
+        brake: this.keys.has('KeyK') ? 1 : 0,
+        left: this.keys.has('KeyJ') ? 1 : 0,
+        right: this.keys.has('KeyL') ? 1 : 0,
+        drift: this.keys.has('KeyN'),
+      };
+    }
+    if (slot === 3) {
+      return {
+        throttle: this.keys.has('Numpad8') ? 1 : 0,
+        brake: this.keys.has('Numpad5') ? 1 : 0,
+        left: this.keys.has('Numpad4') ? 1 : 0,
+        right: this.keys.has('Numpad6') ? 1 : 0,
+        drift: this.keys.has('Numpad0'),
+      };
+    }
+    return { throttle: 0, brake: 0, left: 0, right: 0, drift: false };
+  }
+
+  private applyGamepadToSlot(
+    slot: number,
+    pad: Gamepad,
+    inGuard: boolean,
+    state: DriverInput,
+  ): void {
+    const b = this.bindings;
+    const dz = b.gamepadDeadzone;
+    const sens = b.steeringSensitivity;
+
+    const gpSteerLeft = readGamepadActionAnalog(pad, b.gamepad.steerLeft, dz, sens);
+    const gpSteerRight = readGamepadActionAnalog(pad, b.gamepad.steerRight, dz, sens);
+    const gpSteerNet = gpSteerLeft - gpSteerRight;
+    if (Math.abs(gpSteerNet) > 0.005) {
+      state.steer = gpSteerNet;
+    }
+
+    const gpThrottle = readGamepadActionAnalog(pad, b.gamepad.throttle, dz, 1.0);
+    const gpBrake = readGamepadActionAnalog(pad, b.gamepad.brake, dz, 1.0);
+    state.throttle = Math.max(state.throttle, gpThrottle);
+    state.brake = Math.max(state.brake, gpBrake);
+
+    if (!inGuard && isGamepadActionPressed(pad, b.gamepad.drift, dz)) {
+      state.drift = true;
+    }
+
+    const prev = this.prevActionState[slot] ?? {};
+    const curCam = isGamepadActionPressed(pad, b.gamepad.camera, dz);
+    const curPause = isGamepadActionPressed(pad, b.gamepad.pause, dz);
+    const curRestart = isGamepadActionPressed(pad, b.gamepad.restart, dz);
+    const curShiftUp = isGamepadActionPressed(pad, b.gamepad.shiftUp, dz);
+    const curShiftDown = isGamepadActionPressed(pad, b.gamepad.shiftDown, dz);
+
+    if (!inGuard) {
+      if (curCam && !prev.camera) this.callbacks.onCycleCamera(slot);
+      if (curPause && !prev.pause && slot === 0) this.callbacks.onTogglePause(false);
+      if (curRestart && !prev.restart && slot === 0) this.callbacks.onRestart();
+      if (curShiftUp && !prev.shiftUp) state.shiftUp = true;
+      if (curShiftDown && !prev.shiftDown) state.shiftDown = true;
+    }
+
+    this.prevActionState[slot] = {
+      camera: curCam,
+      pause: curPause,
+      restart: curRestart,
+      shiftUp: curShiftUp,
+      shiftDown: curShiftDown,
+    };
+  }
+
+  private applyP1AccessibilityAndTouch(state: DriverInput, touchInput?: TouchDriverState): void {
+    const b = this.bindings;
+    // Accessibility: Auto-Accelerate holds full throttle unless actively braking!
+    if (b.autoAccelerate && state.brake < 0.15) {
+      state.throttle = Math.max(state.throttle, 1.0);
+    }
+
+    // Accessibility: Invert Steering toggle
+    if (b.invertSteer) {
+      state.steer = -state.steer;
+    }
+
+    // Blend multi-touch mobile controls cleanly for P1
+    if (touchInput?.active) {
+      if (Math.abs(touchInput.steer) > 0.01) {
+        state.steer = touchInput.steer;
+      }
+      state.throttle = Math.max(state.throttle, touchInput.throttle);
+      state.brake = Math.max(state.brake, touchInput.brake);
+      if (touchInput.drift) state.drift = true;
+    }
+  }
+
   pollAll(dt: number, humanCount: number, touchInput?: TouchDriverState): DriverInput[] {
     const count = Math.max(1, Math.min(4, humanCount));
     const isSplit = count > 1;
@@ -202,123 +328,41 @@ export class InputManager {
     this.gamepadConnected = connectedPads.length > 0;
 
     if (this.suspendedForRemap) {
-      return Array.from({ length: count }, () => ({ throttle: 0, brake: 0, steer: 0, drift: false }));
+      return Array.from({ length: count }, () => ({
+        throttle: 0,
+        brake: 0,
+        steer: 0,
+        drift: false,
+      }));
     }
 
-    const nowMs = performance.now();
-    const inGuard = nowMs < this.raceLaunchGuardUntilMs;
-    const b = this.bindings;
-    const dz = b.gamepadDeadzone;
-    const sens = b.steeringSensitivity;
-
+    const inGuard = performance.now() < this.raceLaunchGuardUntilMs;
     const results: DriverInput[] = [];
 
     for (let slot = 0; slot < count; slot++) {
-      let keyThrottle = 0;
-      let keyBrake = 0;
-      let keyLeft = 0;
-      let keyRight = 0;
-      let keyDrift = false;
-
-      if (slot === 0) {
-        keyThrottle = this.isAnyKeyDown('throttle', isSplit) ? 1 : 0;
-        keyBrake = this.isAnyKeyDown('brake', isSplit) ? 1 : 0;
-        keyLeft = this.isAnyKeyDown('steerLeft', isSplit) ? 1 : 0;
-        keyRight = this.isAnyKeyDown('steerRight', isSplit) ? 1 : 0;
-        keyDrift = this.isAnyKeyDown('drift', isSplit);
-      } else if (slot === 1) {
-        keyThrottle = this.keys.has('ArrowUp') ? 1 : 0;
-        keyBrake = this.keys.has('ArrowDown') ? 1 : 0;
-        keyLeft = this.keys.has('ArrowLeft') ? 1 : 0;
-        keyRight = this.keys.has('ArrowRight') ? 1 : 0;
-        keyDrift = this.keys.has('ShiftRight') || this.keys.has('Enter');
-      } else if (slot === 2) {
-        keyThrottle = this.keys.has('KeyI') ? 1 : 0;
-        keyBrake = this.keys.has('KeyK') ? 1 : 0;
-        keyLeft = this.keys.has('KeyJ') ? 1 : 0;
-        keyRight = this.keys.has('KeyL') ? 1 : 0;
-        keyDrift = this.keys.has('KeyN');
-      } else if (slot === 3) {
-        keyThrottle = this.keys.has('Numpad8') ? 1 : 0;
-        keyBrake = this.keys.has('Numpad5') ? 1 : 0;
-        keyLeft = this.keys.has('Numpad4') ? 1 : 0;
-        keyRight = this.keys.has('Numpad6') ? 1 : 0;
-        keyDrift = this.keys.has('Numpad0');
-      }
-
-      let throttle = keyThrottle;
-      let brake = keyBrake;
-      let steer = this.updateSmoothSteer(slot, keyLeft - keyRight, dt);
-      let drift = keyDrift;
-      let shiftUp = this.shiftUpPending[slot];
-      let shiftDown = this.shiftDownPending[slot];
+      const kb = this.readSlotKeyboardInput(slot, isSplit);
+      const state: DriverInput = {
+        throttle: kb.throttle,
+        brake: kb.brake,
+        steer: this.updateSmoothSteer(slot, kb.left - kb.right, dt),
+        drift: kb.drift,
+        shiftUp: this.shiftUpPending[slot],
+        shiftDown: this.shiftDownPending[slot],
+      };
       this.shiftUpPending[slot] = false;
       this.shiftDownPending[slot] = false;
 
       // Map Gamepad `slot` to human player `slot` using custom ControlBindings!
       const pad = connectedPads[slot];
       if (pad) {
-        const gpSteerLeft = readGamepadActionAnalog(pad, b.gamepad.steerLeft, dz, sens);
-        const gpSteerRight = readGamepadActionAnalog(pad, b.gamepad.steerRight, dz, sens);
-        const gpSteerNet = gpSteerLeft - gpSteerRight;
-        if (Math.abs(gpSteerNet) > 0.005) {
-          steer = gpSteerNet;
-        }
-
-        const gpThrottle = readGamepadActionAnalog(pad, b.gamepad.throttle, dz, 1.0);
-        const gpBrake = readGamepadActionAnalog(pad, b.gamepad.brake, dz, 1.0);
-        throttle = Math.max(throttle, gpThrottle);
-        brake = Math.max(brake, gpBrake);
-
-        if (!inGuard && isGamepadActionPressed(pad, b.gamepad.drift, dz)) {
-          drift = true;
-        }
-
-        const prev = this.prevActionState[slot] ?? {};
-        const curCam = isGamepadActionPressed(pad, b.gamepad.camera, dz);
-        const curPause = isGamepadActionPressed(pad, b.gamepad.pause, dz);
-        const curRestart = isGamepadActionPressed(pad, b.gamepad.restart, dz);
-        const curShiftUp = isGamepadActionPressed(pad, b.gamepad.shiftUp, dz);
-        const curShiftDown = isGamepadActionPressed(pad, b.gamepad.shiftDown, dz);
-
-        if (!inGuard) {
-          if (curCam && !prev.camera) this.callbacks.onCycleCamera(slot);
-          if (curPause && !prev.pause && slot === 0) this.callbacks.onTogglePause(false);
-          if (curRestart && !prev.restart && slot === 0) this.callbacks.onRestart();
-          if (curShiftUp && !prev.shiftUp) shiftUp = true;
-          if (curShiftDown && !prev.shiftDown) shiftDown = true;
-        }
-
-        this.prevActionState[slot] = {
-          camera: curCam,
-          pause: curPause,
-          restart: curRestart,
-          shiftUp: curShiftUp,
-          shiftDown: curShiftDown,
-        };
+        this.applyGamepadToSlot(slot, pad, inGuard, state);
       }
 
-      // Accessibility: Auto-Accelerate holds full throttle unless actively braking!
-      if (slot === 0 && b.autoAccelerate && brake < 0.15) {
-        throttle = Math.max(throttle, 1.0);
+      if (slot === 0) {
+        this.applyP1AccessibilityAndTouch(state, touchInput);
       }
 
-      // Accessibility: Invert Steering toggle
-      if (slot === 0 && b.invertSteer) {
-        steer = -steer;
-      }
-
-      // Blend multi-touch mobile controls cleanly for P1
-      if (slot === 0 && touchInput?.active) {
-        if (Math.abs(touchInput.steer) > 0.01) {
-          steer = touchInput.steer;
-        }
-        throttle = Math.max(throttle, touchInput.throttle);
-        brake = Math.max(brake, touchInput.brake);
-        if (touchInput.drift) drift = true;
-      }
-
-      results.push({ throttle, brake, steer, drift, shiftUp, shiftDown });
+      results.push(state);
     }
 
     return results;

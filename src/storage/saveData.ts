@@ -4,7 +4,7 @@ const SAVE_KEY = 'bsc_save_v1';
 
 export const CHAMPIONSHIP_POINTS = [10, 6, 4, 3, 2, 1];
 
-export interface CupStanding {
+interface CupStanding {
   id: string;
   name: string;
   isPlayer: boolean;
@@ -40,7 +40,10 @@ export function evaluateParMedal(lapMs: number, par: TrackDefinition['parTimesMs
   return 'none';
 }
 
-export function createDefaultSaveData(tracks: TrackDefinition[], cars: CarSpec[]): SaveProgressData {
+export function createDefaultSaveData(
+  tracks: TrackDefinition[],
+  cars: CarSpec[],
+): SaveProgressData {
   // Championship starts with Circuit 1 and 4 distinct starter builds (1 per style: Aero, Drift, Rally, Agile)
   // so every player immediately has a competitive tarmac, drift, offroad & hairpin machine!
   const firstTrack = tracks[0]?.id ? [tracks[0].id] : [];
@@ -86,9 +89,14 @@ export function deserializeSaveData(
       version: 1,
       unlockedTrackIds,
       unlockedCarIds,
-      trackMedals: parsed.trackMedals && typeof parsed.trackMedals === 'object' ? { ...parsed.trackMedals } : {},
-      cupResults: parsed.cupResults && typeof parsed.cupResults === 'object' ? { ...parsed.cupResults } : {},
-      totalRacesCompleted: typeof parsed.totalRacesCompleted === 'number' ? parsed.totalRacesCompleted : 0,
+      trackMedals:
+        parsed.trackMedals && typeof parsed.trackMedals === 'object'
+          ? { ...parsed.trackMedals }
+          : {},
+      cupResults:
+        parsed.cupResults && typeof parsed.cupResults === 'object' ? { ...parsed.cupResults } : {},
+      totalRacesCompleted:
+        typeof parsed.totalRacesCompleted === 'number' ? parsed.totalRacesCompleted : 0,
       totalWins: typeof parsed.totalWins === 'number' ? parsed.totalWins : 0,
     };
   } catch {
@@ -222,7 +230,13 @@ export function createChampionshipSession(
 
 export function recordChampionshipRound(
   session: ChampionshipSession,
-  finishers: Array<{ id: string; name: string; isPlayer: boolean; carId: string; position: number }>,
+  finishers: Array<{
+    id: string;
+    name: string;
+    isPlayer: boolean;
+    carId: string;
+    position: number;
+  }>,
 ): ChampionshipSession {
   const byKey = new Map<string, CupStanding>();
   for (const row of session.standings) {
@@ -273,6 +287,7 @@ export function finalizeChampionshipCup(
     finalRank === 1 ? 'gold' : finalRank === 2 ? 'silver' : finalRank === 3 ? 'bronze' : 'none';
 
   const existing = prev.cupResults[session.cupId];
+  const existingMedal: ParMedal = existing?.medal ?? 'none';
   const next: SaveProgressData = {
     ...prev,
     cupResults: {
@@ -281,10 +296,7 @@ export function finalizeChampionshipCup(
         cupId: session.cupId,
         bestPoints: Math.max(existing?.bestPoints ?? 0, playerPts),
         bestPosition: existing ? Math.min(existing.bestPosition, finalRank) : finalRank,
-        medal:
-          medalRank(cupMedal) >= medalRank(existing?.medal ?? 'none')
-            ? cupMedal
-            : existing!.medal,
+        medal: medalRank(cupMedal) >= medalRank(existingMedal) ? cupMedal : existingMedal,
         completedAt: new Date().toISOString(),
       },
     },

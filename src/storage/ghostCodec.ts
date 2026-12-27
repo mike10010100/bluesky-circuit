@@ -1,3 +1,10 @@
+import {
+  crc32,
+  deflateRaw,
+  fromBase64Url,
+  inflateRawBounded,
+  toBase64Url,
+} from '../sim/codecUtils';
 import { TrackSpline } from '../sim/spline';
 import {
   SIM_VERSION,
@@ -7,6 +14,7 @@ import {
   type ParMedal,
 } from '../sim/types';
 
+export { crc32 };
 export const GHOST_CODE_PREFIX = 'BSC1:';
 export const GHOST_SAMPLE_HZ = 20;
 const BYTES_PER_SAMPLE = 8;
@@ -21,121 +29,12 @@ function wrapAngle(a: number): number {
   return ((((a + Math.PI) % twoPi) + twoPi) % twoPi) - Math.PI;
 }
 
-// Standard IEEE 802.3 CRC32 table
-const CRC32_TABLE = (() => {
-  const tbl = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) {
-      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    tbl[i] = c >>> 0;
-  }
-  return tbl;
-})();
-
-export function crc32(bytes: Uint8Array): number {
-  let crc = 0xffffffff;
-  for (let i = 0; i < bytes.length; i++) {
-    crc = CRC32_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function toBase64Url(bytes: Uint8Array): string {
-  let bin = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
-
-function fromBase64Url(str: string): Uint8Array {
-  const cleaned = str.replace(/\s+/g, '');
-  if (!/^[A-Za-z0-9_-]+$/.test(cleaned)) {
-    throw new Error('Ghost code contains invalid Base64URL characters');
-  }
-  const padLen = (4 - (cleaned.length % 4)) % 4;
-  const b64 = cleaned.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat(padLen);
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    out[i] = bin.charCodeAt(i);
-  }
-  return out;
-}
-
-async function deflateRaw(input: Uint8Array): Promise<{ bytes: Uint8Array; compressed: boolean }> {
-  if (typeof CompressionStream === 'undefined') {
-    return { bytes: input, compressed: false };
-  }
-  try {
-    const cs = new CompressionStream('deflate-raw');
-    const writer = cs.writable.getWriter();
-    const copy = new Uint8Array(input.byteLength);
-    copy.set(input);
-    const writePromise = writer.write(copy).then(() => writer.close());
-    const reader = cs.readable.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value) {
-        chunks.push(value);
-        total += value.byteLength;
-      }
-    }
-    await writePromise;
-    const out = new Uint8Array(total);
-    let offset = 0;
-    for (const c of chunks) {
-      out.set(c, offset);
-      offset += c.byteLength;
-    }
-    return { bytes: out, compressed: true };
-  } catch {
-    return { bytes: input, compressed: false };
-  }
-}
-
 async function inflateRaw(input: Uint8Array): Promise<Uint8Array> {
-  if (typeof DecompressionStream === 'undefined') {
-    throw new Error('Browser lacks DecompressionStream support for compressed ghost codes');
-  }
-  const ds = new DecompressionStream('deflate-raw');
-  const writer = ds.writable.getWriter();
-  const copy = new Uint8Array(input.byteLength);
-  copy.set(input);
-  const writePromise = writer.write(copy).then(() => writer.close()).catch(() => {});
-  const reader = ds.readable.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value) {
-        total += value.byteLength;
-        if (total > MAX_DECOMPRESSED_BYTES) {
-          throw new Error('Ghost payload exceeds maximum allowed size');
-        }
-        chunks.push(value);
-      }
-    }
-    await writePromise;
-  } finally {
-    await reader.cancel().catch(() => {});
-    await writer.abort().catch(() => {});
-  }
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const c of chunks) {
-    out.set(c, offset);
-    offset += c.byteLength;
-  }
-  return out;
+  return inflateRawBounded(
+    input,
+    MAX_DECOMPRESSED_BYTES,
+    'Ghost payload exceeds maximum allowed size',
+  );
 }
 
 /**
@@ -225,15 +124,15 @@ function unpackSamples(bytes: Uint8Array, expectedCount: number): GhostSample[] 
 
 interface GhostEnvelopeHeader {
   v: 1;
-  t: string;       // trackId
-  c: string;       // carId
-  l: number;       // lapMs
-  sec: number[];   // sectorMs
-  h: string;       // handle
-  sv: string;      // simVersion
-  hz: number;      // sample Hz
-  n: number;       // sample count
-  z: 0 | 1;        // 1 = deflate-raw compressed samples, 0 = raw
+  t: string; // trackId
+  c: string; // carId
+  l: number; // lapMs
+  sec: number[]; // sectorMs
+  h: string; // handle
+  sv: string; // simVersion
+  hz: number; // sample Hz
+  n: number; // sample count
+  z: 0 | 1; // 1 = deflate-raw compressed samples, 0 = raw
 }
 
 /**
@@ -336,7 +235,9 @@ export async function decodeGhostCode(rawInput: string): Promise<GhostReplayData
   const sectorMs = Array.isArray(header.sec)
     ? header.sec
         .slice(0, 10)
-        .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 600_000)
+        .filter(
+          (v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 600_000,
+        )
         .map((v) => Math.round(v))
     : [];
 
@@ -397,12 +298,16 @@ export function extractGhostTargetFromHash(hash: string): GhostHashTarget | null
 }
 
 export function buildGhostShareUrl(ghostCode: string, baseHref?: string): string {
-  const base = (baseHref ?? (typeof window !== 'undefined' ? window.location.href : 'http://localhost:5173/')).split('#')[0];
+  const base = (
+    baseHref ?? (typeof window !== 'undefined' ? window.location.href : 'http://localhost:5173/')
+  ).split('#')[0];
   return `${base}#ghost=${ghostCode}`;
 }
 
 export function buildAtUriGhostShareUrl(atUri: string, baseHref?: string): string {
-  const base = (baseHref ?? (typeof window !== 'undefined' ? window.location.href : 'http://localhost:5173/')).split('#')[0];
+  const base = (
+    baseHref ?? (typeof window !== 'undefined' ? window.location.href : 'http://localhost:5173/')
+  ).split('#')[0];
   return `${base}#ghost=${atUri}`;
 }
 
@@ -492,6 +397,17 @@ export class GhostRecorder {
       if (car.finished) {
         this.finishedCaptured = true;
       }
+    } else if (lapAdvanced) {
+      // Lap incremented with too few samples or missing lastLapMs: advance activeLap cleanly
+      // so subsequent ticks on the new lap never emit a bogus mid-lap ghost.
+      this.activeLap = car.lap;
+      this.samples = [];
+      this.accumSec = this.sampleInterval;
+      if (car.finished) {
+        this.finishedCaptured = true;
+      }
+    } else if (raceJustFinished) {
+      this.finishedCaptured = true;
     } else if (this.activeLap === 0 && car.lap >= 1) {
       this.activeLap = car.lap;
       this.finishedCaptured = false;
@@ -561,7 +477,8 @@ export function sampleGhostAtTime(
   // which may be a shorter partial step (< 1/hz) after `samples[maxIdx - 1]`.
   const lastRegularIdx = Math.max(0, maxIdx - 1);
   const lastRegularSec = lastRegularIdx / ghost.hz;
-  const inClosingTail = lastRegularIdx >= 1 && loopedSec >= lastRegularSec && lapSec > lastRegularSec;
+  const inClosingTail =
+    lastRegularIdx >= 1 && loopedSec >= lastRegularSec && lapSec > lastRegularSec;
 
   let i1: number;
   let i2: number;

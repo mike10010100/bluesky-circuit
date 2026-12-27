@@ -1,18 +1,16 @@
 import './styles/main.css';
 
-import { ArcadeSoundEngine } from './audio/soundEngine';
+import type { ArcadeSoundEngine } from './audio/soundEngine';
 import { ALL_CARS, PROGRESS_CARS, resolveCarSpecById } from './content/cars';
 import { ALL_TRACKS, getTracksForCup, TRACK_CUPS } from './content/tracks';
+import type { DualSenseStatus } from './input/dualsenseTriggers';
 import { GamepadUiNavigator } from './input/gamepadNav';
-import { GamepadHapticsEngine } from './input/haptics';
+import type { GamepadHapticsEngine } from './input/haptics';
 import { InputManager } from './input/inputManager';
-import { isCoarsePointerDevice, TouchControlsOverlay } from './input/touchControls';
-import { P2PRaceSession } from './net/p2pSession';
-import {
-  extractRaceInviteFromHash,
-  type P2PRaceStartPayload,
-} from './net/protocol';
-import { RemoteCarInterpolator } from './net/remoteInterpolator';
+import type { TouchControlsOverlay } from './input/touchControls';
+import type { P2PRaceSession, P2PSessionSnapshot } from './net/p2pSession';
+import type { P2PRaceStartPayload } from './net/protocol';
+import type { RemoteCarInterpolator } from './net/remoteInterpolator';
 import { ArcadeRenderer } from './render/renderer';
 import { getCachedTrackThumbnail, renderTrackThumbnail } from './render/trackThumbnails';
 import {
@@ -45,11 +43,8 @@ import {
   type ClientAtprotoOptions,
 } from './storage/atprotoLeaderboard';
 import { CommunityTrackHub } from './storage/atprotoTracks';
-import {
-  CUSTOM_TRACK_CUP_ID,
-  extractTrackTargetFromHash,
-} from './storage/customTracks';
-import { loadTodayDailyChallenge, type DailyChallengeInfo } from './storage/drandDaily';
+import { CUSTOM_TRACK_CUP_ID, extractTrackTargetFromHash } from './storage/customTracks';
+import type { DailyChallengeInfo } from './storage/drandDaily';
 import {
   computeGhostDeltaMs,
   decodeGhostCode,
@@ -79,9 +74,9 @@ import {
   saveSettings,
 } from './storage/settings';
 import { ClientErrorTelemetry } from './storage/telemetry';
-import { ControlsDialogController, type ControlsDialogTab } from './ui/controlsDialog';
+import type { ControlsDialogController, ControlsDialogTab } from './ui/controlsDialog';
 import { formatLapTime, RaceHud, type ReplayInspectHudState } from './ui/hud';
-import { TrackForgeStudio } from './ui/trackForge';
+import type { TrackForgeStudio } from './ui/trackForge';
 import {
   installCopyCommandHandlers,
   renderAuthDialog,
@@ -97,6 +92,44 @@ import {
 type AppMode = 'menu' | 'race';
 
 const CAMERA_CYCLE: CameraMode[] = ['chase-far', 'chase-close', 'hood', 'cockpit'];
+
+const lightDismissBoundDialogs = new WeakSet<HTMLDialogElement>();
+
+function isPointerOutsideDialog(e: PointerEvent, dlg: HTMLDialogElement): boolean {
+  const r = dlg.getBoundingClientRect();
+  return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+}
+
+function bindDialogLightDismiss(dlg: HTMLDialogElement): void {
+  if (lightDismissBoundDialogs.has(dlg)) return;
+  lightDismissBoundDialogs.add(dlg);
+  let downOut = false;
+  dlg.addEventListener('pointerdown', (e) => {
+    downOut = isPointerOutsideDialog(e, dlg);
+  });
+  dlg.addEventListener('pointerup', (e) => {
+    if (downOut && isPointerOutsideDialog(e, dlg) && dlg.open) dlg.close();
+    downOut = false;
+  });
+}
+
+function isCoarsePointerDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) ||
+    (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0)
+  );
+}
+
+function isDualSenseGamepadConnected(): boolean {
+  if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return false;
+  return Array.from(navigator.getGamepads()).some(
+    (g) =>
+      g !== null &&
+      g.connected &&
+      /dualsense|054c.*0ce6|054c.*0df2|ps5|wireless controller/i.test(g.id),
+  );
+}
 
 declare global {
   interface Window {
@@ -183,16 +216,21 @@ class BlueSkyCircuitApp {
   private trackForgeBody = document.getElementById('track-forge-body')!;
 
   private renderer!: ArcadeRenderer;
-  private sound = new ArcadeSoundEngine();
-  private haptics = new GamepadHapticsEngine();
+  private sound: ArcadeSoundEngine | null = null;
+  private soundLoadPromise: Promise<ArcadeSoundEngine> | null = null;
+  private haptics: GamepadHapticsEngine | null = null;
+  private hapticsLoadPromise: Promise<GamepadHapticsEngine> | null = null;
   private input!: InputManager;
   private gamepadNav!: GamepadUiNavigator;
-  private controlsCtrl!: ControlsDialogController;
+  private controlsCtrl: ControlsDialogController | null = null;
+  private controlsLoadPromise: Promise<ControlsDialogController> | null = null;
   private trackHub!: CommunityTrackHub;
-  private trackForge!: TrackForgeStudio;
+  private trackForge: TrackForgeStudio | null = null;
+  private trackForgeLoadPromise: Promise<TrackForgeStudio> | null = null;
   private controlsReturnTo: 'none' | 'pause' | 'settings' = 'none';
   private lastPauseToggleMs = -1000;
-  private touchControls!: TouchControlsOverlay;
+  private touchControls: TouchControlsOverlay | null = null;
+  private touchControlsLoadPromise: Promise<TouchControlsOverlay> | null = null;
   private hud!: RaceHud;
 
   private settings: GameSettings = loadSettings();
@@ -200,13 +238,16 @@ class BlueSkyCircuitApp {
   private telemetry: ClientErrorTelemetry;
   private leaderboard: AtprotoLeaderboardProvider;
   private leaderboardScope: LeaderboardScope = 'global';
-  private p2p: P2PRaceSession;
-  private remoteInterpolator = new RemoteCarInterpolator();
+  private injectedEndpoints?: ClientAtprotoOptions & { drandBaseUrl?: string; refereeUrl?: string };
+  private p2p: P2PRaceSession | null = null;
+  private p2pLoadPromise: Promise<P2PRaceSession> | null = null;
+  private remoteInterpolator: RemoteCarInterpolator | null = null;
   private p2pAiCount = 8;
   private p2pLaps = 3;
   private p2pNoContact = false;
   private p2pTelemetryAccumSec = 0;
   private p2pTelemetryRxCount = 0;
+  private lastP2PLobbyRenderKey = '';
   private p2pFinishSent = false;
   private pendingRaceAtUri: string | null = null;
 
@@ -216,14 +257,10 @@ class BlueSkyCircuitApp {
   private selectedCupId = TRACK_CUPS[0].id;
   private trackSurfaceFilter: TrackSurfaceKind | 'ALL' = 'ALL';
   private selectedTrackId = ALL_TRACKS[0].id;
-  private selectedCarId = PROGRESS_CARS.find((c) => c.id === 'vectra-f94')?.id ?? PROGRESS_CARS[0].id;
+  private selectedCarId =
+    PROGRESS_CARS.find((c) => c.id === 'vectra-f94')?.id ?? PROGRESS_CARS[0].id;
   private carClassFilter: CarClass | 'ALL' = 'ALL';
-  private splitCarIds: string[] = [
-    'vectra-f94',
-    'corsa-stratos',
-    'banzai-rspec',
-    'rallye-delta',
-  ];
+  private splitCarIds: string[] = ['vectra-f94', 'corsa-stratos', 'banzai-rspec', 'rallye-delta'];
   private splitAiCount = 10;
   private ghostTarget: GhostTargetKind = 'gold';
   private importedGhost: GhostReplayData | null = null;
@@ -287,19 +324,8 @@ class BlueSkyCircuitApp {
     installCopyCommandHandlers();
     // Progressive light-dismiss fallback for browsers lacking native <dialog closedby="any"> (Safari)
     if (typeof HTMLDialogElement !== 'undefined' && !('closedBy' in HTMLDialogElement.prototype)) {
-      const outside = (e: PointerEvent, dlg: HTMLDialogElement) => {
-        const r = dlg.getBoundingClientRect();
-        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-      };
       document.querySelectorAll<HTMLDialogElement>('dialog[closedby="any"]').forEach((dlg) => {
-        let downOut = false;
-        dlg.addEventListener('pointerdown', (e) => {
-          downOut = outside(e, dlg);
-        });
-        dlg.addEventListener('pointerup', (e) => {
-          if (downOut && outside(e, dlg) && dlg.open) dlg.close();
-          downOut = false;
-        });
+        bindDialogLightDismiss(dlg);
       });
     }
     // Only honor test endpoint injection on local loopback (never allow production hijacking)
@@ -307,6 +333,7 @@ class BlueSkyCircuitApp {
       typeof window !== 'undefined' &&
       (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost');
     const injectedEndpoints = allowInjected ? window.__BSC_ATPROTO_ENDPOINTS__ : undefined;
+    this.injectedEndpoints = injectedEndpoints;
     this.auth = new AtprotoAuthManager({
       publicAppViewUrl: injectedEndpoints?.publicAppViewUrl,
     });
@@ -342,44 +369,6 @@ class BlueSkyCircuitApp {
       plcDirectoryUrl: injectedEndpoints?.plcDirectoryUrl,
       pdsOverrideUrl: injectedEndpoints?.pdsOverrideUrl,
     });
-    this.trackForge = new TrackForgeStudio(this.trackForgeBody, {
-      isSignedIn: () => this.auth.isSignedIn(),
-      getAuthorHandle: () => this.auth.getSession()?.handle,
-      getCurrentTrack: () => this.resolveTrackById(this.selectedTrackId),
-      onTestDrive: (track) => {
-        this.selectedTrackId = track.id;
-        this.selectedCupId = CUSTOM_TRACK_CUP_ID;
-        this.leaderboardTrackFilter = track.id;
-        if (this.trackForgeDialog.open) this.trackForgeDialog.close();
-        if (this.gameMode === 'championship') this.gameMode = 'quick-race';
-        this.paused = false;
-        void this.launchRaceForCurrentSelection();
-      },
-      onSaveLocal: (track) => {
-        this.trackHub.saveLocalTrack(track);
-        this.selectedTrackId = track.id;
-        this.selectedCupId = CUSTOM_TRACK_CUP_ID;
-        if (this.mode === 'menu') this.refreshMenu();
-      },
-      onPublishToPds: async (track) => {
-        const res = await this.trackHub.publishTrackToPds(track);
-        this.selectedTrackId = res.track.id;
-        this.selectedCupId = CUSTOM_TRACK_CUP_ID;
-        if (this.mode === 'menu') this.refreshMenu();
-        return { uri: res.uri, track: res.track };
-      },
-      onPostToBluesky: async (track, shareUrl) => {
-        const res = await this.auth.postCustomTrackToBluesky({
-          trackName: track.name,
-          tagline: track.tagline,
-          shareUrl,
-        });
-        return { bskyUrl: res.bskyUrl };
-      },
-      onRequireSignIn: () => {
-        this.openAuthDialog();
-      },
-    });
 
     this.trackPickerDialog.addEventListener('close', () => {
       if (this.trackThumbQueueRaf) {
@@ -414,44 +403,6 @@ class BlueSkyCircuitApp {
       }
     });
 
-    this.p2p = new P2PRaceSession(
-      this.auth,
-      {
-        onStateChange: () => {
-          if (this.p2pDialog.open) this.refreshP2PDialog();
-          if (this.mode === 'menu') this.refreshMenu();
-        },
-        onRaceStart: (payload, localSlot) => {
-          void this.launchOnlineP2PRace(payload, localSlot);
-        },
-        onTelemetry: (packet) => {
-          this.p2pTelemetryRxCount++;
-          this.remoteInterpolator.pushPacket(packet, performance.now());
-        },
-        onBump: (evt) => {
-          this.sim?.applyRemoteBump(evt.fromSlot, evt.dVa, evt.dVr, evt.dYaw, evt.hitMag);
-        },
-        onFinishReport: (slot, finishTimeMs, bestLapMs) => {
-          this.sim?.applyRemoteFinish(slot, finishTimeMs, bestLapMs);
-        },
-        onPeerDisconnected: (peer) => {
-          this.remoteInterpolator.removeSlot(peer.slot);
-          if (this.sim && this.mode === 'race') {
-            this.sim.handOffRemotePeerToAi(peer.slot);
-            this.setLapToast(`@${peer.handle} DISCONNECTED · AI TOOK OVER`, 'info', 5500);
-          }
-        },
-        onReturnLobby: () => {
-          if (this.mode === 'race') this.returnToMenu();
-          this.openP2PDialog();
-        },
-      },
-      {
-        endpoints: injectedEndpoints,
-        iceServers: injectedEndpoints?.iceServers,
-      },
-    );
-
     try {
       this.renderer = new ArcadeRenderer(this.canvas, {
         onSessionStart: () => {
@@ -478,51 +429,12 @@ class BlueSkyCircuitApp {
         if (this.mode === 'race' && !this.paused) this.restartCurrentRace();
       },
     });
-    this.controlsCtrl = new ControlsDialogController(
-      this.controlsBody,
-      this.input.getBindings(),
-      this.settings,
-      this.haptics.getDualSenseStatus(),
-      {
-        onChangeBindings: (next) => {
-          this.input.setBindings(next);
-          this.hud.setControlHints(next, this.input.getPrimaryGamepad());
-        },
-        onUpdateSettings: (patch) => this.updateSettings(patch),
-        onCaptureStateChange: (capturing) => {
-          this.input.setSuspendedForRemap(capturing);
-          this.gamepadNav.setSuspended(capturing);
-        },
-        onConnectDualSense: () => void this.handleConnectDualSense(),
-        onPlayHapticDemo: (cue) => this.haptics.playDemoCue(cue, this.settings),
-      },
-    );
     this.gamepadNav = new GamepadUiNavigator({
       getActiveScope: () => this.getActiveUiScope(),
       getBindings: () => this.input.getBindings(),
       onBack: () => this.handleGamepadBack(),
-      onPauseToggle: () => {
-        if (this.mode === 'race') {
-          this.togglePause(false);
-        } else if (this.controlsDialog.open) {
-          this.controlsDialog.close();
-        } else if (this.settingsDialog.open) {
-          this.settingsDialog.close();
-        } else if (this.trackPickerDialog.open) {
-          this.trackPickerDialog.close();
-        } else if (this.carPickerDialog.open) {
-          this.carPickerDialog.close();
-        } else if (this.ghostDialog.open) {
-          this.ghostDialog.close();
-        } else if (this.authDialog.open) {
-          this.authDialog.close();
-        } else if (this.p2pDialog.open) {
-          this.p2pDialog.close();
-        } else {
-          this.openSettings();
-        }
-      },
-      onFeedback: (kind) => this.haptics.pulseUiTick(kind, this.settings),
+      onPauseToggle: () => this.handleGamepadPauseToggle(),
+      onFeedback: (kind) => this.haptics?.pulseUiTick(kind, this.settings),
     });
     this.hud = new RaceHud(this.hudLayer, {
       onPause: () => this.openPause(),
@@ -543,47 +455,32 @@ class BlueSkyCircuitApp {
       },
       onExitReplayInspect: () => this.returnToMenu(),
     });
-    this.touchControls = new TouchControlsOverlay(this.hudLayer);
 
     this.setupDialogs();
     this.applyAspectPreset();
     window.addEventListener('resize', () => this.applyAspectPreset());
     window.addEventListener('hashchange', () => void this.checkUrlHash());
     window.addEventListener('beforeunload', () => {
-      this.haptics.stopAll();
-      if (this.p2p.isActive()) void this.p2p.leave();
+      this.haptics?.stopAll();
+      if (this.p2p?.isActive()) void this.p2p.leave();
     });
-    this.haptics.init();
-    this.haptics.dualsense.onTouchpadClick(() => {
-      if (this.controlsCtrl.isCapturing()) return;
-      if (this.mode === 'race') {
-        this.togglePause(false);
-      } else if (this.controlsDialog.open) {
-        this.controlsDialog.close();
-      } else if (this.settingsDialog.open) {
-        this.settingsDialog.close();
-      }
-    });
-    this.haptics.onDualSenseStatusChange(() => {
-      if (this.mode === 'menu') this.refreshMenu();
-      if (this.settingsDialog.open) this.refreshSettingsDialog();
-      if (this.controlsDialog.open) {
-        this.controlsCtrl.setData(this.input.getBindings(), this.settings, this.haptics.getDualSenseStatus());
-      }
-    });
+    this.maybeWarmHapticsOnBoot();
     window.addEventListener('gamepadconnected', () => {
+      void this.ensureHaptics();
       if (this.mode === 'menu') this.refreshMenu();
       if (this.settingsDialog.open) this.refreshSettingsDialog();
-      if (this.mode === 'race') this.hud.setControlHints(this.input.getBindings(), this.input.getPrimaryGamepad());
+      if (this.mode === 'race')
+        this.hud.setControlHints(this.input.getBindings(), this.input.getPrimaryGamepad());
     });
     window.addEventListener('gamepaddisconnected', () => {
       if (this.mode === 'menu') this.refreshMenu();
       if (this.settingsDialog.open) this.refreshSettingsDialog();
-      if (this.mode === 'race') this.hud.setControlHints(this.input.getBindings(), this.input.getPrimaryGamepad());
+      if (this.mode === 'race')
+        this.hud.setControlHints(this.input.getBindings(), this.input.getPrimaryGamepad());
     });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
-        this.haptics.stopAll();
+        this.haptics?.stopAll();
         // Do not auto-pause live online P2P races on tab focus loss so remote peers stay synced
         if (
           this.mode === 'race' &&
@@ -602,10 +499,14 @@ class BlueSkyCircuitApp {
     });
 
     // Load today's League of Entropy `drand` time-anchored Daily Circuit Challenge (zero server!)
-    void loadTodayDailyChallenge({ drandBaseUrl: this.injectedDrandBaseUrl }).then((daily) => {
-      this.dailyChallenge = daily;
-      if (this.mode === 'menu') this.refreshMenu();
-    });
+    void import('./storage/drandDaily')
+      .then(({ loadTodayDailyChallenge }) =>
+        loadTodayDailyChallenge({ drandBaseUrl: this.injectedDrandBaseUrl }),
+      )
+      .then((daily) => {
+        this.dailyChallenge = daily;
+        if (this.mode === 'menu') this.refreshMenu();
+      });
 
     // Initialize zero-custody ATProto auth & connect browser-direct Jetstream
     void this.initAtprotoServices();
@@ -614,6 +515,312 @@ class BlueSkyCircuitApp {
     this.installDebugSnapshot();
     void this.checkUrlHash();
     requestAnimationFrame(this.loop);
+  }
+
+  private maybeWarmHapticsOnBoot(): void {
+    const hasPad =
+      typeof navigator !== 'undefined' &&
+      typeof navigator.getGamepads === 'function' &&
+      Array.from(navigator.getGamepads()).some((g) => g !== null && g.connected);
+    if (hasPad) {
+      void this.ensureHaptics();
+      return;
+    }
+    const hid = (navigator as unknown as { hid?: { getDevices?: () => Promise<unknown[]> } }).hid;
+    if (hid?.getDevices) {
+      void hid
+        .getDevices()
+        .then((devices) => {
+          if (devices.length > 0) void this.ensureHaptics();
+        })
+        .catch(() => {});
+    }
+  }
+
+  private getDualSenseStatus(): DualSenseStatus {
+    if (this.haptics) return this.haptics.getDualSenseStatus();
+    return {
+      webHidSupported: typeof navigator !== 'undefined' && 'hid' in navigator,
+      connected: false,
+      transport: null,
+      productName: null,
+      dualsenseGamepadDetected: isDualSenseGamepadConnected(),
+      lastError: null,
+    };
+  }
+
+  private getP2PSnapshot(): P2PSessionSnapshot {
+    if (this.p2p) return this.p2p.getSnapshot();
+    return {
+      role: 'idle',
+      roomId: '',
+      config: {
+        roomId: '',
+        trackId: this.selectedTrackId,
+        laps: this.p2pLaps,
+        aiCount: this.p2pAiCount,
+        difficulty: this.settings.difficulty,
+        raceCc: this.settings.raceCc,
+        maxPlayers: 8,
+        noContact: this.p2pNoContact,
+      },
+      localSlot: 0,
+      peers: [],
+      lobbyUri: null,
+      inviteUrl: null,
+      manualOfferCode: null,
+      manualAnswerCode: null,
+      signalingState: 'Ready to host or join a live P2P race',
+      iceWarning: null,
+      connectedPeerCount: 0,
+      averageRttMs: 0,
+    };
+  }
+
+  private ensureSoundEngine(): Promise<ArcadeSoundEngine> {
+    if (this.sound) return Promise.resolve(this.sound);
+    if (!this.soundLoadPromise) {
+      this.soundLoadPromise = import('./audio/soundEngine')
+        .then(({ ArcadeSoundEngine }) => {
+          const eng = new ArcadeSoundEngine();
+          eng.applySettings(this.settings);
+          this.sound = eng;
+          return eng;
+        })
+        .catch((err) => {
+          this.soundLoadPromise = null;
+          throw err;
+        });
+    }
+    return this.soundLoadPromise;
+  }
+
+  private ensureHaptics(): Promise<GamepadHapticsEngine> {
+    if (this.haptics) return Promise.resolve(this.haptics);
+    if (!this.hapticsLoadPromise) {
+      this.hapticsLoadPromise = import('./input/haptics')
+        .then(({ GamepadHapticsEngine }) => {
+          const engine = new GamepadHapticsEngine();
+          this.haptics = engine;
+          engine.init();
+          engine.dualsense.onTouchpadClick(() => {
+            if (this.controlsCtrl?.isCapturing()) return;
+            if (this.mode === 'race') {
+              this.togglePause(false);
+            } else if (this.controlsDialog.open) {
+              this.controlsDialog.close();
+            } else if (this.settingsDialog.open) {
+              this.settingsDialog.close();
+            }
+          });
+          engine.onDualSenseStatusChange(() => {
+            if (this.mode === 'menu') this.refreshMenu();
+            if (this.settingsDialog.open) this.refreshSettingsDialog();
+            if (this.controlsDialog.open && this.controlsCtrl) {
+              this.controlsCtrl.setData(
+                this.input.getBindings(),
+                this.settings,
+                engine.getDualSenseStatus(),
+              );
+            }
+          });
+          return engine;
+        })
+        .catch((err) => {
+          this.hapticsLoadPromise = null;
+          throw err;
+        });
+    }
+    return this.hapticsLoadPromise;
+  }
+
+  private ensureTouchControls(): Promise<TouchControlsOverlay> {
+    if (this.touchControls) return Promise.resolve(this.touchControls);
+    if (!this.touchControlsLoadPromise) {
+      this.touchControlsLoadPromise = import('./input/touchControls')
+        .then(({ TouchControlsOverlay }) => {
+          const overlay = new TouchControlsOverlay(this.hudLayer);
+          this.touchControls = overlay;
+          return overlay;
+        })
+        .catch((err) => {
+          this.touchControlsLoadPromise = null;
+          throw err;
+        });
+    }
+    return this.touchControlsLoadPromise;
+  }
+
+  private ensureTrackForge(): Promise<TrackForgeStudio> {
+    if (this.trackForge) return Promise.resolve(this.trackForge);
+    if (!this.trackForgeLoadPromise) {
+      this.trackForgeLoadPromise = import('./ui/trackForge')
+        .then(({ TrackForgeStudio }) => {
+          const studio = new TrackForgeStudio(this.trackForgeBody, {
+            isSignedIn: () => this.auth.isSignedIn(),
+            getAuthorHandle: () => this.auth.getSession()?.handle,
+            getCurrentTrack: () => this.resolveTrackById(this.selectedTrackId),
+            onTestDrive: (track) => {
+              this.selectedTrackId = track.id;
+              this.selectedCupId = CUSTOM_TRACK_CUP_ID;
+              this.leaderboardTrackFilter = track.id;
+              if (this.trackForgeDialog.open) this.trackForgeDialog.close();
+              if (this.gameMode === 'championship') this.gameMode = 'quick-race';
+              this.paused = false;
+              void this.launchRaceForCurrentSelection();
+            },
+            onSaveLocal: (track) => {
+              this.trackHub.saveLocalTrack(track);
+              this.selectedTrackId = track.id;
+              this.selectedCupId = CUSTOM_TRACK_CUP_ID;
+              if (this.mode === 'menu') this.refreshMenu();
+            },
+            onPublishToPds: async (track) => {
+              const res = await this.trackHub.publishTrackToPds(track);
+              this.selectedTrackId = res.track.id;
+              this.selectedCupId = CUSTOM_TRACK_CUP_ID;
+              if (this.mode === 'menu') this.refreshMenu();
+              return { uri: res.uri, track: res.track };
+            },
+            onPostToBluesky: async (track, shareUrl) => {
+              const res = await this.auth.postCustomTrackToBluesky({
+                trackName: track.name,
+                tagline: track.tagline,
+                shareUrl,
+              });
+              return { bskyUrl: res.bskyUrl };
+            },
+            onRequireSignIn: () => {
+              this.openAuthDialog();
+            },
+          });
+          this.trackForge = studio;
+          return studio;
+        })
+        .catch((err) => {
+          this.trackForgeLoadPromise = null;
+          throw err;
+        });
+    }
+    return this.trackForgeLoadPromise;
+  }
+
+  private ensureControlsCtrl(): Promise<ControlsDialogController> {
+    if (this.controlsCtrl) return Promise.resolve(this.controlsCtrl);
+    if (!this.controlsLoadPromise) {
+      this.controlsLoadPromise = import('./ui/controlsDialog')
+        .then(({ ControlsDialogController }) => {
+          const ctrl = new ControlsDialogController(
+            this.controlsBody,
+            this.input.getBindings(),
+            this.settings,
+            this.getDualSenseStatus(),
+            {
+              onChangeBindings: (next) => {
+                this.input.setBindings(next);
+                this.hud.setControlHints(next, this.input.getPrimaryGamepad());
+              },
+              onUpdateSettings: (patch) => this.updateSettings(patch),
+              onCaptureStateChange: (capturing) => {
+                this.input.setSuspendedForRemap(capturing);
+                this.gamepadNav.setSuspended(capturing);
+              },
+              onConnectDualSense: () => void this.handleConnectDualSense(),
+              onPlayHapticDemo: (cue) => {
+                void this.ensureHaptics().then((h) => h.playDemoCue(cue, this.settings));
+              },
+            },
+          );
+          this.controlsCtrl = ctrl;
+          return ctrl;
+        })
+        .catch((err) => {
+          this.controlsLoadPromise = null;
+          throw err;
+        });
+    }
+    return this.controlsLoadPromise;
+  }
+
+  private ensureP2PSession(): Promise<P2PRaceSession> {
+    if (this.p2p) return Promise.resolve(this.p2p);
+    if (!this.p2pLoadPromise) {
+      this.p2pLoadPromise = Promise.all([
+        import('./net/p2pSession'),
+        import('./net/remoteInterpolator'),
+      ])
+        .then(([{ P2PRaceSession }, { RemoteCarInterpolator }]) => {
+          this.remoteInterpolator = new RemoteCarInterpolator();
+          const session = new P2PRaceSession(
+            this.auth,
+            {
+              onStateChange: () => {
+                if (this.p2pDialog.open) {
+                  this.refreshP2PDialog();
+                } else if (this.mode === 'menu') {
+                  this.refreshMenu();
+                }
+              },
+              onRaceStart: (payload, localSlot) => {
+                void this.launchOnlineP2PRace(payload, localSlot);
+              },
+              onTelemetry: (packet) => {
+                this.p2pTelemetryRxCount++;
+                this.remoteInterpolator?.pushPacket(packet, performance.now());
+              },
+              onBump: (evt) => {
+                this.sim?.applyRemoteBump(evt.fromSlot, evt.dVa, evt.dVr, evt.dYaw, evt.hitMag);
+              },
+              onFinishReport: (slot, finishTimeMs, bestLapMs) => {
+                this.sim?.applyRemoteFinish(slot, finishTimeMs, bestLapMs);
+              },
+              onPeerDisconnected: (peer) => {
+                this.remoteInterpolator?.removeSlot(peer.slot);
+                if (this.sim && this.mode === 'race') {
+                  this.sim.handOffRemotePeerToAi(peer.slot);
+                  this.setLapToast(`@${peer.handle} DISCONNECTED · AI TOOK OVER`, 'info', 5500);
+                }
+              },
+              onReturnLobby: () => {
+                if (this.mode === 'race') this.returnToMenu();
+                this.openP2PDialog();
+              },
+            },
+            {
+              endpoints: this.injectedEndpoints,
+              iceServers: this.injectedEndpoints?.iceServers,
+            },
+          );
+          this.p2p = session;
+          return session;
+        })
+        .catch((err) => {
+          this.p2pLoadPromise = null;
+          throw err;
+        });
+    }
+    return this.p2pLoadPromise;
+  }
+
+  private handleGamepadPauseToggle(): void {
+    if (this.mode === 'race') {
+      this.togglePause(false);
+      return;
+    }
+    const openDialog = [
+      this.controlsDialog,
+      this.settingsDialog,
+      this.trackPickerDialog,
+      this.carPickerDialog,
+      this.ghostDialog,
+      this.authDialog,
+      this.p2pDialog,
+    ].find((d) => d.open);
+    if (openDialog) {
+      openDialog.close();
+    } else {
+      this.openSettings();
+    }
   }
 
   private async initAtprotoServices(): Promise<void> {
@@ -659,24 +866,11 @@ class BlueSkyCircuitApp {
 
   private setupDialogs(): void {
     // Fallback click-outside dismissal for browsers without native closedby="any"
-    if (!('closedBy' in HTMLDialogElement.prototype)) {
-      const bindOutside = (dlg: HTMLDialogElement) => {
-        const outside = (e: PointerEvent) => {
-          const r = dlg.getBoundingClientRect();
-          return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-        };
-        let pressedOutside = false;
-        dlg.addEventListener('pointerdown', (e) => {
-          pressedOutside = outside(e);
-        });
-        dlg.addEventListener('pointerup', (e) => {
-          if (pressedOutside && outside(e)) dlg.close();
-        });
-      };
-      bindOutside(this.settingsDialog);
-      bindOutside(this.controlsDialog);
-      bindOutside(this.ghostDialog);
-      bindOutside(this.authDialog);
+    if (typeof HTMLDialogElement !== 'undefined' && !('closedBy' in HTMLDialogElement.prototype)) {
+      bindDialogLightDismiss(this.settingsDialog);
+      bindDialogLightDismiss(this.controlsDialog);
+      bindDialogLightDismiss(this.ghostDialog);
+      bindDialogLightDismiss(this.authDialog);
     }
 
     this.pauseDialog.addEventListener('close', () => {
@@ -688,9 +882,9 @@ class BlueSkyCircuitApp {
         this.restartCurrentRace();
       } else if (choice === 'forge') {
         const activeTr = this.sim?.config.track;
-        this.openTrackForge(activeTr?.isCustom ? activeTr : undefined);
+        void this.openTrackForge(activeTr?.isCustom ? activeTr : undefined);
       } else if (choice === 'controls') {
-        this.openControls('gamepad', 'pause');
+        void this.openControls('gamepad', 'pause');
       } else if (choice === 'settings') {
         this.openSettings();
       } else if (choice === 'menu') {
@@ -705,7 +899,7 @@ class BlueSkyCircuitApp {
 
     this.controlsDialog.addEventListener('close', () => {
       this.controlsDialog.returnValue = '';
-      this.controlsCtrl.close();
+      this.controlsCtrl?.close();
       const ret = this.controlsReturnTo;
       this.controlsReturnTo = 'none';
       if (ret === 'settings') {
@@ -744,49 +938,71 @@ class BlueSkyCircuitApp {
   }
 
   private async checkUrlHash(): Promise<void> {
-    const trackTarget = extractTrackTargetFromHash(window.location.hash);
+    const hash = window.location.hash;
+    const trackTarget = extractTrackTargetFromHash(hash);
     if (trackTarget) {
-      try {
-        const importedTrack = await this.trackHub.importTrackFromInput(window.location.hash);
-        this.selectedTrackId = importedTrack.id;
-        this.selectedCupId = CUSTOM_TRACK_CUP_ID;
-        this.leaderboardTrackFilter = importedTrack.id;
-        if (this.gameMode === 'championship') this.gameMode = 'quick-race';
-        this.statusBanner = `🛠️ Loaded custom forged circuit "${importedTrack.name}"${
-          importedTrack.authorHandle ? ` by @${importedTrack.authorHandle}` : ''
-        } — hit START RACE!`;
-        this.refreshMenu();
-      } catch (err) {
-        this.statusBanner = `Could not load shared track: ${err instanceof Error ? err.message : String(err)}`;
-        this.refreshMenu();
-      }
+      await this.handleTrackUrlHash(hash);
       return;
     }
 
-    const raceInvite = extractRaceInviteFromHash(window.location.hash);
-    if (raceInvite) {
-      this.gameMode = 'online-p2p';
-      if (raceInvite.kind === 'aturi' && !this.auth.isSignedIn()) {
-        this.pendingRaceAtUri = raceInvite.value;
-        try {
-          sessionStorage.setItem('bsc_pending_race_uri_v1', raceInvite.value);
-        } catch {
-          // ignore
-        }
-        this.statusBanner = 'Sign in with Bluesky to auto-join the live #race=at://... P2P lobby!';
-        this.refreshMenu();
+    if (/(?:^|[#&])race=/.test(hash)) {
+      const { extractRaceInviteFromHash } = await import('./net/protocol');
+      const raceInvite = extractRaceInviteFromHash(hash);
+      if (raceInvite) {
+        await this.handleRaceInviteUrlHash(raceInvite);
         return;
       }
-      const res = await this.joinP2PInput(raceInvite.value);
-      if (!res.ok) {
-        this.statusBanner = `Live race invite failed: ${res.message}`;
-        this.refreshMenu();
-      }
-      return;
     }
 
-    const target = extractGhostTargetFromHash(window.location.hash);
+    const target = extractGhostTargetFromHash(hash);
     if (!target) return;
+    await this.handleGhostUrlHash(target);
+  }
+
+  private async handleTrackUrlHash(hash: string): Promise<void> {
+    try {
+      const importedTrack = await this.trackHub.importTrackFromInput(hash);
+      this.selectedTrackId = importedTrack.id;
+      this.selectedCupId = CUSTOM_TRACK_CUP_ID;
+      this.leaderboardTrackFilter = importedTrack.id;
+      if (this.gameMode === 'championship') this.gameMode = 'quick-race';
+      this.statusBanner = `🛠️ Loaded custom forged circuit "${importedTrack.name}"${
+        importedTrack.authorHandle ? ` by @${importedTrack.authorHandle}` : ''
+      } — hit START RACE!`;
+      this.refreshMenu();
+    } catch (err) {
+      this.statusBanner = `Could not load shared track: ${err instanceof Error ? err.message : String(err)}`;
+      this.refreshMenu();
+    }
+  }
+
+  private async handleRaceInviteUrlHash(raceInvite: {
+    kind: 'aturi' | 'code';
+    value: string;
+  }): Promise<void> {
+    this.gameMode = 'online-p2p';
+    if (raceInvite.kind === 'aturi' && !this.auth.isSignedIn()) {
+      this.pendingRaceAtUri = raceInvite.value;
+      try {
+        sessionStorage.setItem('bsc_pending_race_uri_v1', raceInvite.value);
+      } catch {
+        // ignore
+      }
+      this.statusBanner = 'Sign in with Bluesky to auto-join the live #race=at://... P2P lobby!';
+      this.refreshMenu();
+      return;
+    }
+    const res = await this.joinP2PInput(raceInvite.value);
+    if (!res.ok) {
+      this.statusBanner = `Live race invite failed: ${res.message}`;
+      this.refreshMenu();
+    }
+  }
+
+  private async handleGhostUrlHash(target: {
+    kind: 'aturi' | 'proof' | 'code';
+    value: string;
+  }): Promise<void> {
     try {
       const imported =
         target.kind === 'aturi'
@@ -816,8 +1032,8 @@ class BlueSkyCircuitApp {
             : 'SHARED GHOST';
       this.statusBanner = `LOADED ${sourceLabel}: ${ghost.handle} (${formatLapTime(ghost.lapMs)}) · READY IN TIME ATTACK!`;
       if (this.mode === 'race') {
-        this.sound.stopRaceAudio();
-        this.haptics.stopAll();
+        this.sound?.stopRaceAudio();
+        this.haptics?.stopAll();
         this.mode = 'menu';
         this.paused = false;
         this.sim = null;
@@ -861,15 +1077,16 @@ class BlueSkyCircuitApp {
   private updateSettings(patch: Partial<GameSettings>): void {
     this.settings = { ...this.settings, ...patch };
     saveSettings(this.settings);
-    this.sound.applySettings(this.settings);
+    this.sound?.applySettings(this.settings);
     if (
       ('hapticsEnabled' in patch && !this.settings.hapticsEnabled) ||
-      ('triggerResistanceIntensity' in patch && (this.settings.triggerResistanceIntensity ?? 0.55) <= 0.01)
+      ('triggerResistanceIntensity' in patch &&
+        (this.settings.triggerResistanceIntensity ?? 0.55) <= 0.01)
     ) {
       if (!this.settings.hapticsEnabled) {
-        this.haptics.stopAll();
+        this.haptics?.stopAll();
       } else {
-        void this.haptics.dualsense.releaseTriggers();
+        void this.haptics?.dualsense.releaseTriggers();
       }
     }
     if ('atprotoRelayUrl' in patch) {
@@ -889,7 +1106,7 @@ class BlueSkyCircuitApp {
     if ('touchControls' in patch) {
       this.syncTouchControlsVisibility();
     }
-    if ('raceCc' in patch && this.p2p.getRole() === 'host') {
+    if ('raceCc' in patch && this.p2p?.getRole() === 'host') {
       this.p2p.updateLobbyConfig({ raceCc: this.settings.raceCc });
     }
     if (this.mode === 'menu') {
@@ -925,7 +1142,18 @@ class BlueSkyCircuitApp {
   }
 
   private syncTouchControlsVisibility(): void {
-    this.touchControls.setVisible(this.shouldShowTouchControls() && !this.paused);
+    const visible = this.shouldShowTouchControls() && !this.paused;
+    if (!visible) {
+      this.touchControls?.setVisible(false);
+      return;
+    }
+    if (this.touchControls) {
+      this.touchControls.setVisible(true);
+    } else {
+      void this.ensureTouchControls().then((overlay) => {
+        overlay.setVisible(this.shouldShowTouchControls() && !this.paused);
+      });
+    }
   }
 
   private ensureValidChampSelection(): void {
@@ -956,9 +1184,12 @@ class BlueSkyCircuitApp {
     );
   }
 
-  private openTrackForge(track?: ReturnType<BlueSkyCircuitApp['resolveTrackById']>): void {
+  private async openTrackForge(
+    track?: ReturnType<BlueSkyCircuitApp['resolveTrackById']>,
+  ): Promise<void> {
     if (this.trackPickerDialog.open) this.trackPickerDialog.close();
-    this.trackForge.openWithTrack(track ?? null);
+    const studio = await this.ensureTrackForge();
+    studio.openWithTrack(track ?? null);
     if (!this.trackForgeDialog.open) this.trackForgeDialog.showModal();
   }
 
@@ -988,10 +1219,10 @@ class BlueSkyCircuitApp {
         saveData: this.saveData,
         bestRecords: this.bestRecords,
         vrSupported: this.vrSupported,
-        dualsenseStatus: this.haptics.getDualSenseStatus(),
+        dualsenseStatus: this.getDualSenseStatus(),
         atprotoSession: this.auth.getSession(),
         jetstreamConnected: this.leaderboard.getSyncStatus().jetstreamConnected,
-        p2pSnapshot: this.p2p.getSnapshot(),
+        p2pSnapshot: this.getP2PSnapshot(),
         p2pAiCount: this.p2pAiCount,
         p2pLaps: this.p2pLaps,
         p2pNoContact: this.p2pNoContact,
@@ -1017,7 +1248,7 @@ class BlueSkyCircuitApp {
         onOpenCarPicker: () => this.openCarPickerDialog(),
         onOpenTrackForge: () => {
           const cur = this.resolveTrackById(this.selectedTrackId);
-          this.openTrackForge(cur.isCustom ? cur : undefined);
+          void this.openTrackForge(cur.isCustom ? cur : undefined);
         },
         onSelectSplitCar: (slot, carId) => {
           this.splitCarIds[slot] = carId;
@@ -1034,17 +1265,17 @@ class BlueSkyCircuitApp {
         },
         onChangeP2PAi: (count) => {
           this.p2pAiCount = count;
-          if (this.p2p.getRole() === 'host') this.p2p.updateLobbyConfig({ aiCount: count });
+          if (this.p2p?.getRole() === 'host') this.p2p.updateLobbyConfig({ aiCount: count });
           this.refreshMenu();
         },
         onChangeP2PLaps: (laps) => {
           this.p2pLaps = laps;
-          if (this.p2p.getRole() === 'host') this.p2p.updateLobbyConfig({ laps });
+          if (this.p2p?.getRole() === 'host') this.p2p.updateLobbyConfig({ laps });
           this.refreshMenu();
         },
         onChangeP2PNoContact: (noContact) => {
           this.p2pNoContact = noContact;
-          if (this.p2p.getRole() === 'host') this.p2p.updateLobbyConfig({ noContact });
+          if (this.p2p?.getRole() === 'host') this.p2p.updateLobbyConfig({ noContact });
           this.refreshMenu();
         },
         onHostP2PAtproto: () => void this.hostP2PAtproto(),
@@ -1053,7 +1284,7 @@ class BlueSkyCircuitApp {
         onOpenP2PDialog: () => this.openP2PDialog(),
         onStartRace: () => void this.startSelectedMode(),
         onOpenSettings: () => this.openSettings(),
-        onOpenControls: () => this.openControls('gamepad', 'none'),
+        onOpenControls: () => void this.openControls('gamepad', 'none'),
         onOpenGhostDialog: () => void this.openGhostDialog(),
         onOpenAuthDialog: () => this.openAuthDialog(),
         onEnterVR: () => void this.handleEnterVR(),
@@ -1069,7 +1300,9 @@ class BlueSkyCircuitApp {
       this.trackThumbQueueRaf = 0;
     }
     const pending = Array.from(
-      this.trackPickerBody.querySelectorAll<HTMLImageElement>('img[data-track-thumb]:not(.is-ready)'),
+      this.trackPickerBody.querySelectorAll<HTMLImageElement>(
+        'img[data-track-thumb]:not(.is-ready)',
+      ),
     );
     if (pending.length === 0) return;
 
@@ -1134,12 +1367,14 @@ class BlueSkyCircuitApp {
               const cTracks = getTracksForCup(cupId);
               const pick =
                 this.gameMode === 'championship'
-                  ? (cTracks.find((t) => this.saveData.unlockedTrackIds.includes(t.id)) ?? cTracks[0])
+                  ? (cTracks.find((t) => this.saveData.unlockedTrackIds.includes(t.id)) ??
+                    cTracks[0])
                   : cTracks[0];
               if (pick) {
                 this.selectedTrackId = pick.id;
                 this.leaderboardTrackFilter = pick.id;
-                if (this.p2p.getRole() === 'host') this.p2p.updateLobbyConfig({ trackId: pick.id });
+                if (this.p2p?.getRole() === 'host')
+                  this.p2p.updateLobbyConfig({ trackId: pick.id });
               }
             }
             render();
@@ -1154,7 +1389,7 @@ class BlueSkyCircuitApp {
             const tr = this.resolveTrackById(trackId);
             if (tr) this.selectedCupId = tr.cupId;
             this.leaderboardTrackFilter = trackId;
-            if (this.p2p.getRole() === 'host') this.p2p.updateLobbyConfig({ trackId });
+            if (this.p2p?.getRole() === 'host') this.p2p.updateLobbyConfig({ trackId });
             if (this.trackPickerDialog.open) this.trackPickerDialog.close();
             this.refreshMenu();
           },
@@ -1166,7 +1401,7 @@ class BlueSkyCircuitApp {
             }
           },
           onOpenTrackForge: (track) => {
-            this.openTrackForge(track);
+            void this.openTrackForge(track);
           },
           onDeleteCustomTrack: (trackId) => {
             this.trackHub.deleteLocalTrack(trackId);
@@ -1253,7 +1488,9 @@ class BlueSkyCircuitApp {
     const render = () => {
       const activeTrack = this.resolveTrackById(this.selectedTrackId);
       const activeRaceCc: RaceCc =
-        this.gameMode === 'time-attack' ? CANONICAL_TIME_ATTACK_CC : sanitizeRaceCc(this.settings.raceCc);
+        this.gameMode === 'time-attack'
+          ? CANONICAL_TIME_ATTACK_CC
+          : sanitizeRaceCc(this.settings.raceCc);
       renderCarPickerDialog(
         this.carPickerBody,
         {
@@ -1279,7 +1516,7 @@ class BlueSkyCircuitApp {
           },
           onSelectCar: (carId) => {
             this.selectedCarId = carId;
-            if (this.p2p.isActive()) this.p2p.updateLocalCar(carId);
+            if (this.p2p?.isActive()) this.p2p.updateLocalCar(carId);
             if (this.carPickerDialog.open) this.carPickerDialog.close();
             this.refreshMenu();
           },
@@ -1346,7 +1583,7 @@ class BlueSkyCircuitApp {
   private async startSelectedMode(): Promise<void> {
     this.statusBanner = null;
     if (this.gameMode === 'online-p2p') {
-      if (this.p2p.isActive()) {
+      if (this.p2p?.isActive()) {
         this.openP2PDialog();
       } else if (this.auth.isSignedIn()) {
         await this.hostP2PAtproto();
@@ -1374,17 +1611,55 @@ class BlueSkyCircuitApp {
   }
 
   private openP2PDialog(): void {
-    this.refreshP2PDialog();
+    this.refreshP2PDialog(true);
     if (!this.p2pDialog.open) {
       this.p2pDialog.showModal();
     }
   }
 
-  private refreshP2PDialog(): void {
+  private buildP2PLobbyRenderKey(snapshot: P2PSessionSnapshot): string {
+    const authDid = this.auth.getSession()?.did ?? '';
+    const peersKey = snapshot.peers
+      .map(
+        (p) =>
+          `${p.slot}:${p.did ?? ''}:${p.handle}:${p.carId}:${p.connected ? 1 : 0}:${p.ready ? 1 : 0}:${p.isHost ? 1 : 0}`,
+      )
+      .join('|');
+    const c = snapshot.config;
+    return [
+      snapshot.role,
+      snapshot.roomId,
+      snapshot.lobbyUri ?? '',
+      snapshot.inviteUrl ?? '',
+      snapshot.manualOfferCode ?? '',
+      snapshot.manualAnswerCode ?? '',
+      snapshot.signalingState,
+      snapshot.iceWarning ?? '',
+      `${c.trackId}:${c.laps}:${c.aiCount}:${c.difficulty}:${c.raceCc}:${c.noContact ? 1 : 0}`,
+      this.selectedCarId,
+      authDid,
+      peersKey,
+    ].join('||');
+  }
+
+  private refreshP2PDialog(force = false): void {
+    const snapshot = this.getP2PSnapshot();
+    const renderKey = this.buildP2PLobbyRenderKey(snapshot);
+    if (!force && renderKey === this.lastP2PLobbyRenderKey) {
+      // Patch live ping RTT values in place so 2s pings never detach lobby buttons or steal focus!
+      for (const p of snapshot.peers) {
+        const cell = this.p2pBody.querySelector<HTMLElement>(`[data-peer-rtt="${p.slot}"]`);
+        if (!cell) continue;
+        const isMe = p.slot === snapshot.localSlot;
+        cell.textContent = p.isHost && isMe ? 'LOCAL' : p.connected ? `${p.rttMs || 1} ms` : '...';
+      }
+      return;
+    }
+    this.lastP2PLobbyRenderKey = renderKey;
     renderP2PLobbyDialog(
       this.p2pBody,
       {
-        snapshot: this.p2p.getSnapshot(),
+        snapshot,
         tracks: ALL_TRACKS,
         cars: ALL_CARS,
         atprotoSession: this.auth.getSession(),
@@ -1392,7 +1667,8 @@ class BlueSkyCircuitApp {
       },
       {
         onCreateManualSlot: async () => {
-          await this.p2p.createManualInviteCode({
+          const p2p = await this.ensureP2PSession();
+          await p2p.createManualInviteCode({
             trackId: this.selectedTrackId,
             laps: this.p2pLaps,
             aiCount: this.p2pAiCount,
@@ -1405,15 +1681,22 @@ class BlueSkyCircuitApp {
         },
         onAcceptManualAnswer: async (code) => {
           try {
-            await this.p2p.acceptManualAnswerCode(code);
-            return { ok: true, message: 'Answer accepted — establishing direct WebRTC DataChannel!' };
+            const p2p = await this.ensureP2PSession();
+            await p2p.acceptManualAnswerCode(code);
+            return {
+              ok: true,
+              message: 'Answer accepted — establishing direct WebRTC DataChannel!',
+            };
           } catch (err) {
-            return { ok: false, message: err instanceof Error ? err.message : 'Invalid BSCA1 answer code' };
+            return {
+              ok: false,
+              message: err instanceof Error ? err.message : 'Invalid BSCA1 answer code',
+            };
           }
         },
         onPostInviteToBluesky: async (inviteUrl) => {
           try {
-            const snap = this.p2p.getSnapshot();
+            const snap = this.getP2PSnapshot();
             const tr = ALL_TRACKS.find((t) => t.id === snap.config.trackId);
             const posted = await this.auth.postRaceInviteToBluesky({
               trackName: tr?.name ?? snap.config.trackId,
@@ -1422,30 +1705,33 @@ class BlueSkyCircuitApp {
             });
             return { ok: true, message: 'Posted!', bskyUrl: posted.bskyUrl };
           } catch (err) {
-            return { ok: false, message: err instanceof Error ? err.message : 'Failed posting invite' };
+            return {
+              ok: false,
+              message: err instanceof Error ? err.message : 'Failed posting invite',
+            };
           }
         },
         onChangeLocalCar: (carId) => {
           this.selectedCarId = carId;
-          this.p2p.updateLocalCar(carId);
+          this.p2p?.updateLocalCar(carId);
         },
         onChangeNoContact: (noContact) => {
           this.p2pNoContact = noContact;
-          this.p2p.updateLobbyConfig({ noContact });
+          this.p2p?.updateLobbyConfig({ noContact });
         },
         onToggleReady: () => {
-          this.p2p.toggleLocalReady();
+          this.p2p?.toggleLocalReady();
         },
         onStartLiveRace: () => {
           try {
-            this.p2p.startLiveRace();
+            this.p2p?.startLiveRace();
           } catch (err) {
             this.statusBanner = err instanceof Error ? err.message : 'Could not start P2P race';
             this.refreshP2PDialog();
           }
         },
         onLeaveLobby: async () => {
-          await this.p2p.leave();
+          await this.p2p?.leave();
           if (this.p2pDialog.open) this.p2pDialog.close();
           if (this.mode === 'menu') this.refreshMenu();
         },
@@ -1455,14 +1741,16 @@ class BlueSkyCircuitApp {
 
   private async hostP2PAtproto(): Promise<void> {
     if (!this.auth.isSignedIn()) {
-      this.statusBanner = 'Sign in with Bluesky for 1-click ATProto Jetstream lobbies (or use Host Direct Code!).';
+      this.statusBanner =
+        'Sign in with Bluesky for 1-click ATProto Jetstream lobbies (or use Host Direct Code!).';
       this.refreshMenu();
       this.openAuthDialog();
       return;
     }
     try {
+      const p2p = await this.ensureP2PSession();
       this.openP2PDialog();
-      await this.p2p.hostAtprotoLobby({
+      await p2p.hostAtprotoLobby({
         trackId: this.selectedTrackId,
         laps: this.p2pLaps,
         aiCount: this.p2pAiCount,
@@ -1481,8 +1769,9 @@ class BlueSkyCircuitApp {
 
   private async hostP2PManual(): Promise<void> {
     try {
+      const p2p = await this.ensureP2PSession();
       this.openP2PDialog();
-      await this.p2p.createManualInviteCode({
+      await p2p.createManualInviteCode({
         trackId: this.selectedTrackId,
         laps: this.p2pLaps,
         aiCount: this.p2pAiCount,
@@ -1493,7 +1782,8 @@ class BlueSkyCircuitApp {
         handleFallback: this.activeDriverHandle(),
       });
     } catch (err) {
-      this.statusBanner = err instanceof Error ? err.message : 'Failed generating Direct Invite Code';
+      this.statusBanner =
+        err instanceof Error ? err.message : 'Failed generating Direct Invite Code';
       if (this.p2pDialog.open) this.p2pDialog.close();
       this.refreshMenu();
     }
@@ -1502,6 +1792,7 @@ class BlueSkyCircuitApp {
   private async joinP2PInput(rawInput: string): Promise<{ ok: boolean; message: string }> {
     try {
       const trimmed = rawInput.trim();
+      const { extractRaceInviteFromHash } = await import('./net/protocol');
       const target = extractRaceInviteFromHash(
         trimmed.includes('#') ? trimmed.slice(trimmed.indexOf('#')) : `#race=${trimmed}`,
       );
@@ -1514,18 +1805,23 @@ class BlueSkyCircuitApp {
         if (!this.auth.isSignedIn()) {
           this.pendingRaceAtUri = target.value;
           this.openAuthDialog();
-          return { ok: false, message: 'Sign in with Bluesky to join an ATProto at:// live lobby.' };
+          return {
+            ok: false,
+            message: 'Sign in with Bluesky to join an ATProto at:// live lobby.',
+          };
         }
+        const p2p = await this.ensureP2PSession();
         this.openP2PDialog();
-        await this.p2p.joinAtprotoLobby(target.value, {
+        await p2p.joinAtprotoLobby(target.value, {
           carId: this.selectedCarId,
           handleFallback: this.activeDriverHandle(),
         });
         return { ok: true, message: 'ATProto WebRTC handshake started!' };
       }
 
+      const p2p = await this.ensureP2PSession();
       this.openP2PDialog();
-      await this.p2p.joinManualOfferCode(target.value, {
+      await p2p.joinManualOfferCode(target.value, {
         carId: this.selectedCarId,
         handleFallback: this.activeDriverHandle(),
       });
@@ -1535,7 +1831,11 @@ class BlueSkyCircuitApp {
     }
   }
 
-  private async launchOnlineP2PRace(payload: P2PRaceStartPayload, localSlot: number): Promise<void> {
+  private async launchOnlineP2PRace(
+    payload: P2PRaceStartPayload,
+    localSlot: number,
+  ): Promise<void> {
+    const [sound, haptics] = await Promise.all([this.ensureSoundEngine(), this.ensureHaptics()]);
     const track = ALL_TRACKS.find((t) => t.id === payload.trackId) ?? ALL_TRACKS[0];
     this.selectedTrackId = track.id;
     this.selectedCupId = track.cupId;
@@ -1550,7 +1850,7 @@ class BlueSkyCircuitApp {
     }));
     const localPeer = onlinePeers.find((p) => p.isLocal) ?? onlinePeers[0];
 
-    this.remoteInterpolator.reset();
+    this.remoteInterpolator?.reset();
     this.p2pTelemetryAccumSec = 0;
     this.p2pTelemetryRxCount = 0;
     this.p2pFinishSent = false;
@@ -1591,18 +1891,21 @@ class BlueSkyCircuitApp {
     this.menuLayer.classList.add('hidden');
 
     this.ghostRecorder = new GhostRecorder(track.id, localPeer.spec.id, localPeer.handle);
-    this.haptics.reset();
+    haptics.reset();
     this.hud.show();
     this.hud.resetForRace(this.sim, this.settings, { championship: null });
+    if (this.shouldShowTouchControls()) {
+      await this.ensureTouchControls();
+    }
     this.syncTouchControlsVisibility();
     this.renderer.loadRace(this.sim);
     this.renderer.setGhostCar(null);
-    this.sound.startRaceAudio(localPeer.spec.engineTimbre, track.theme, this.settings);
+    sound.startRaceAudio(localPeer.spec.engineTimbre, track.theme, this.settings);
     this.srStatus.textContent = `Starting live P2P race on ${track.name} with ${onlinePeers.length} drivers.`;
   }
 
   private restartCurrentRace(): void {
-    if (this.gameMode === 'online-p2p' && this.p2p.isActive()) {
+    if (this.gameMode === 'online-p2p' && this.p2p?.isActive()) {
       if (this.p2p.getRole() === 'host') {
         this.p2p.broadcastReturnLobby();
       } else {
@@ -1619,7 +1922,8 @@ class BlueSkyCircuitApp {
       this.returnToMenu();
       return;
     }
-    this.selectedTrackId = this.championship.trackIds[this.championship.currentRound] ?? ALL_TRACKS[0].id;
+    this.selectedTrackId =
+      this.championship.trackIds[this.championship.currentRound] ?? ALL_TRACKS[0].id;
     this.selectedCarId = this.championship.playerCarId;
     void this.launchRaceForCurrentSelection();
   }
@@ -1628,7 +1932,11 @@ class BlueSkyCircuitApp {
     if (this.gameMode !== 'time-attack' || this.ghostTarget === 'none') return null;
     const trackId = sim.config.track.id;
 
-    if (this.ghostTarget === 'custom' && this.importedGhost && this.importedGhost.trackId === trackId) {
+    if (
+      this.ghostTarget === 'custom' &&
+      this.importedGhost &&
+      this.importedGhost.trackId === trackId
+    ) {
       return this.importedGhost;
     }
 
@@ -1644,7 +1952,11 @@ class BlueSkyCircuitApp {
       return synthesizeParGhost(sim.spline, 'silver', sim.playerCar.spec.id);
     }
 
-    if (this.ghostTarget === 'gold' || this.ghostTarget === 'silver' || this.ghostTarget === 'bronze') {
+    if (
+      this.ghostTarget === 'gold' ||
+      this.ghostTarget === 'silver' ||
+      this.ghostTarget === 'bronze'
+    ) {
       return synthesizeParGhost(sim.spline, this.ghostTarget, sim.playerCar.spec.id);
     }
 
@@ -1678,8 +1990,16 @@ class BlueSkyCircuitApp {
       ? Array.from({ length: humanCount }, (_, slot) => `P${slot + 1}`)
       : [driverHandle];
 
-    const aiCount = isTA ? 0 : isSplit ? this.splitAiCount : this.gameMode === 'championship' ? 23 : this.settings.aiCount;
-    const activeRaceCc: RaceCc = isTA ? CANONICAL_TIME_ATTACK_CC : sanitizeRaceCc(this.settings.raceCc);
+    const aiCount = isTA
+      ? 0
+      : isSplit
+        ? this.splitAiCount
+        : this.gameMode === 'championship'
+          ? 23
+          : this.settings.aiCount;
+    const activeRaceCc: RaceCc = isTA
+      ? CANONICAL_TIME_ATTACK_CC
+      : sanitizeRaceCc(this.settings.raceCc);
 
     const nextSim = new RaceSimulation({
       track,
@@ -1696,9 +2016,12 @@ class BlueSkyCircuitApp {
       timeAttack: isTA,
     });
 
-    // Resolve any Time Attack ghost BEFORE starting the Referee wall-clock timer so remote PDS fetches
-    // never drift the countdown or eat into the real-time pacing window.
-    const resolvedGhost = isTA ? await this.resolveTimeAttackGhost(nextSim) : null;
+    // Resolve any Time Attack ghost + lazy sound/haptics engines BEFORE starting the Referee wall-clock timer
+    const [resolvedGhost, sound, haptics] = await Promise.all([
+      isTA ? this.resolveTimeAttackGhost(nextSim) : Promise.resolve(null),
+      this.ensureSoundEngine(),
+      this.ensureHaptics(),
+    ]);
     if (myLaunchSeq !== this.launchSeq) return;
 
     // Bind cryptographic time/pacing anchor into ExecutionChainHasher H_0 right before 3..2..1..GO!
@@ -1760,11 +2083,14 @@ class BlueSkyCircuitApp {
       this.setLapToast(`DAILY CIRCUIT ANCHORED (${this.activeRunAnchor})`, 'info', 4500);
     }
 
-    this.haptics.reset();
+    haptics.reset();
     this.input.markMenuTransition(260);
     this.hud.show();
     this.hud.resetForRace(this.sim, this.settings, { championship: this.championship });
     this.hud.setControlHints(this.input.getBindings(), this.input.getPrimaryGamepad());
+    if (this.shouldShowTouchControls()) {
+      await this.ensureTouchControls();
+    }
     this.syncTouchControlsVisibility();
     this.renderer.loadRace(this.sim);
 
@@ -1776,13 +2102,13 @@ class BlueSkyCircuitApp {
       this.renderer.setGhostCar(null);
     }
 
-    this.sound.startRaceAudio(humanSpecs[0].engineTimbre, track.theme, this.settings);
+    sound.startRaceAudio(humanSpecs[0].engineTimbre, track.theme, this.settings);
     this.srStatus.textContent = `Starting ${this.gameMode} on ${track.name} in ${humanSpecs[0].name}.`;
   }
 
   private returnToMenu(): void {
-    this.sound.stopRaceAudio();
-    this.haptics.stopAll();
+    this.sound?.stopRaceAudio();
+    this.haptics?.stopAll();
     this.mode = 'menu';
     this.paused = false;
     this.sim = null;
@@ -1795,7 +2121,7 @@ class BlueSkyCircuitApp {
     this.activeRunAnchor = '';
     this.championship = null;
     this.hud.hide();
-    this.touchControls.setVisible(false);
+    this.touchControls?.setVisible(false);
     this.menuLayer.classList.remove('hidden');
     this.bestRecords = loadLocalBestRecords();
     this.refreshMenu();
@@ -1883,7 +2209,7 @@ class BlueSkyCircuitApp {
       return;
     }
     this.paused = true;
-    this.haptics.stopAll();
+    this.haptics?.stopAll();
     this.syncTouchControlsVisibility();
     if (this.activeRefereeSession) {
       this.activeRefereeSession = null;
@@ -1932,22 +2258,25 @@ class BlueSkyCircuitApp {
     return true;
   }
 
-  private openControls(
+  private async openControls(
     tab: ControlsDialogTab = 'gamepad',
     returnTo: 'none' | 'pause' | 'settings' = 'none',
-  ): void {
+  ): Promise<void> {
     this.controlsReturnTo = returnTo;
-    this.controlsCtrl.setData(this.input.getBindings(), this.settings, this.haptics.getDualSenseStatus());
-    this.controlsCtrl.open(tab);
+    void this.ensureHaptics();
+    const ctrl = await this.ensureControlsCtrl();
+    ctrl.setData(this.input.getBindings(), this.settings, this.getDualSenseStatus());
+    ctrl.open(tab);
     if (!this.controlsDialog.open) {
       this.controlsDialog.showModal();
     }
   }
 
   private async handleConnectDualSense(): Promise<void> {
-    const cur = this.haptics.getDualSenseStatus();
+    const haptics = await this.ensureHaptics();
+    const cur = haptics.getDualSenseStatus();
     if (cur.connected) {
-      this.haptics.testDualSenseTriggers(
+      haptics.testDualSenseTriggers(
         this.settings.triggerResistanceIntensity,
         this.settings.hapticsIntensity,
       );
@@ -1955,7 +2284,7 @@ class BlueSkyCircuitApp {
       if (this.mode === 'menu') this.refreshMenu();
       return;
     }
-    const next = await this.haptics.connectDualSense(
+    const next = await haptics.connectDualSense(
       this.settings.triggerResistanceIntensity,
       this.settings.hapticsIntensity,
     );
@@ -1975,26 +2304,31 @@ class BlueSkyCircuitApp {
       this.vrSupported,
       (patch) => this.updateSettings(patch),
       {
-        status: this.haptics.getDualSenseStatus(),
+        status: this.getDualSenseStatus(),
         onConnect: () =>
-          void this.haptics.connectDualSense(
-            this.settings.triggerResistanceIntensity,
-            this.settings.hapticsIntensity,
+          void this.ensureHaptics().then((h) =>
+            h.connectDualSense(
+              this.settings.triggerResistanceIntensity,
+              this.settings.hapticsIntensity,
+            ),
           ),
         onTest: () =>
-          this.haptics.testDualSenseTriggers(
-            this.settings.triggerResistanceIntensity,
-            this.settings.hapticsIntensity,
+          void this.ensureHaptics().then((h) =>
+            h.testDualSenseTriggers(
+              this.settings.triggerResistanceIntensity,
+              this.settings.hapticsIntensity,
+            ),
           ),
         onOpenControls: () => {
           if (this.settingsDialog.open) this.settingsDialog.close('open-controls');
-          this.openControls('accessibility', 'settings');
+          void this.openControls('accessibility', 'settings');
         },
       },
     );
   }
 
   private openSettings(): void {
+    void this.ensureHaptics();
     this.refreshSettingsDialog();
     if (!this.settingsDialog.open) {
       this.settingsDialog.showModal();
@@ -2004,7 +2338,7 @@ class BlueSkyCircuitApp {
   private async openGhostDialog(): Promise<void> {
     if (this.mode === 'race' && !this.paused) {
       this.paused = true;
-      this.haptics.stopAll();
+      this.haptics?.stopAll();
     }
     this.leaderboardTrackFilter = this.sim?.config.track.id ?? this.selectedTrackId;
     if (this.pendingLapSave) {
@@ -2219,8 +2553,9 @@ class BlueSkyCircuitApp {
       if (!track || !spec) return;
 
       if (this.ghostDialog.open) this.ghostDialog.close();
-      this.sound.stopRaceAudio();
-      this.haptics.stopAll();
+      this.sound?.stopRaceAudio();
+      this.haptics?.stopAll();
+      const sound = await this.ensureSoundEngine();
 
       this.selectedTrackId = track.id;
       this.selectedCupId = track.cupId;
@@ -2276,10 +2611,10 @@ class BlueSkyCircuitApp {
 
       this.hud.show();
       this.hud.resetForRace(this.sim, this.settings, { championship: null });
-      this.touchControls.setVisible(false);
+      this.touchControls?.setVisible(false);
       this.renderer.loadRace(this.sim);
       this.renderer.setGhostCar(null);
-      this.sound.startRaceAudio(spec.engineTimbre, track.theme, this.settings);
+      sound.startRaceAudio(spec.engineTimbre, track.theme, this.settings);
     } catch (err) {
       this.statusBanner = `Speedrun Proof Cam failed: ${err instanceof Error ? err.message : 'invalid BSC2 proof'}`;
       if (this.mode === 'menu') this.refreshMenu();
@@ -2335,7 +2670,10 @@ class BlueSkyCircuitApp {
               }
             }
           } catch (proofErr) {
-            console.warn('[BlueSkyCircuit] BSC2 input proof exceeded size budget; falling back to BSC1:', proofErr);
+            console.warn(
+              '[BlueSkyCircuit] BSC2 input proof exceeded size budget; falling back to BSC1:',
+              proofErr,
+            );
           }
         }
 
@@ -2435,7 +2773,7 @@ class BlueSkyCircuitApp {
   private handleRaceFinish(sim: RaceSimulation): void {
     if (this.finishHandled) return;
     this.finishHandled = true;
-    this.touchControls.setVisible(false);
+    this.touchControls?.setVisible(false);
     const p = sim.playerCar;
 
     const prog = applyRaceProgression(this.saveData, {
@@ -2500,15 +2838,17 @@ class BlueSkyCircuitApp {
       cupId: this.selectedCupId,
       trackId: this.selectedTrackId,
       carId: this.selectedCarId,
-      raceCc: this.sim?.raceCc ?? (this.gameMode === 'time-attack' ? CANONICAL_TIME_ATTACK_CC : this.settings.raceCc),
+      raceCc:
+        this.sim?.raceCc ??
+        (this.gameMode === 'time-attack' ? CANONICAL_TIME_ATTACK_CC : this.settings.raceCc),
       trackCount: ALL_TRACKS.length,
       customTrackCount: this.trackHub.getAllCustomTracks().length,
       forgeOpen: this.trackForgeDialog.open,
       carCount: ALL_CARS.length,
       progressCarCount: PROGRESS_CARS.length,
       hapticsEnabled: this.settings.hapticsEnabled,
-      dualsenseConnected: this.haptics.getDualSenseStatus().connected,
-      dualsenseTransport: this.haptics.getDualSenseStatus().transport,
+      dualsenseConnected: this.getDualSenseStatus().connected,
+      dualsenseTransport: this.getDualSenseStatus().transport,
       atprotoSignedIn: this.auth.isSignedIn(),
       atprotoHandle: this.auth.getSession()?.handle ?? null,
       jetstreamConnected: this.leaderboard.getSyncStatus().jetstreamConnected,
@@ -2516,12 +2856,14 @@ class BlueSkyCircuitApp {
       discoveredRepos: this.leaderboard.getSyncStatus().discoveredRepos,
       hasMoreRepos: this.leaderboard.getSyncStatus().hasMoreRepos,
       lastPublishNotice: this.lastPublishNotice?.text ?? null,
-      p2pRole: this.p2p.getRole(),
-      p2pConnectedPeers: this.p2p.getSnapshot().connectedPeerCount,
-      p2pRttMs: this.p2p.getSnapshot().averageRttMs,
+      p2pRole: this.p2p?.getRole() ?? 'idle',
+      p2pConnectedPeers: this.p2p?.getSnapshot().connectedPeerCount ?? 0,
+      p2pRttMs: this.p2p?.getSnapshot().averageRttMs ?? 0,
       p2pTelemetryRxCount: this.p2pTelemetryRxCount,
       p2pRemoteProgress: this.sim
-        ? this.sim.cars.filter((c) => c.isRemoteHuman).map((c) => Number(c.totalProgress.toFixed(1)))
+        ? this.sim.cars
+            .filter((c) => c.isRemoteHuman)
+            .map((c) => Number(c.totalProgress.toFixed(1)))
         : [],
       activeGhostHandle: this.activeGhost?.handle ?? null,
       ghostDeltaMs: this.activeGhostDeltaMs,
@@ -2532,6 +2874,209 @@ class BlueSkyCircuitApp {
       replayInspectActive: this.replayInspect !== null,
       replayInspectTick: this.replayInspect?.tickIdx ?? 0,
       dailyRound: this.dailyChallenge?.round ?? null,
+    });
+  }
+
+  private stepReplayInspect(sim: RaceSimulation, dt: number): void {
+    const ri = this.replayInspect;
+    if (!ri || ri.finished) return;
+    ri.accumTicks += dt * 120 * ri.speedMult;
+    let steps = Math.min(12, Math.floor(ri.accumTicks));
+    ri.accumTicks -= steps;
+    while (steps > 0 && ri.tickIdx < ri.proof.totalTicks) {
+      const k = ri.tickIdx++;
+      const sQ = ri.proof.steerQ[k];
+      const tQ = ri.proof.throttleQ[k];
+      const bQ = ri.proof.brakeQ[k];
+      const fl = ri.proof.flags[k];
+      const inp = dequantizeDriverInput(sQ, tQ, bQ, fl);
+      ri.lastInput = {
+        steer: inp.steer,
+        throttle: inp.throttle,
+        brake: inp.brake,
+        drift: inp.drift,
+      };
+      sim.step(FIXED_DT, inp, {
+        manualTransmission: ri.proof.manualTransmission,
+      });
+      const p = sim.playerCar;
+      ri.hasher.pushTick(sQ, tQ, bQ, fl, p.s, p.d, p.vLong, p.psi, p.lap, p.checkpointMask);
+      steps--;
+    }
+    if (ri.tickIdx >= ri.proof.totalTicks) {
+      ri.finished = true;
+      this.sound?.playLapChime(true);
+    }
+  }
+
+  private syncOnlineP2PTelemetry(sim: RaceSimulation, dt: number): void {
+    const p2p = this.p2p;
+    if (!p2p || sim.phase === 'countdown') return;
+    this.p2pTelemetryAccumSec += dt;
+    if (this.p2pTelemetryAccumSec >= 0.05) {
+      this.p2pTelemetryAccumSec %= 0.05;
+      const p = sim.playerCar;
+      p2p.sendLocalTelemetry({
+        simTimeMs: sim.raceTimeSec * 1000,
+        s: p.s,
+        d: p.d,
+        yOffset: p.yOffset,
+        psi: p.psi,
+        vLong: p.vLong,
+        vLat: p.vLat,
+        yawVel: p.yawVel,
+        totalProgress: p.totalProgress,
+        steer: p.steerVisual,
+        rpm: p.rpm,
+        gear: p.gear,
+        isDrifting: p.isDrifting,
+        boosting: p.boostTimer > 0,
+        braking: p.braking,
+        finished: p.finished,
+        lap: p.lap,
+        bodyRoll: p.bodyRoll,
+      });
+    }
+    if (sim.playerCar.finished && !this.p2pFinishSent) {
+      this.p2pFinishSent = true;
+      p2p.sendFinishReport(
+        sim.playerCar.finishTimeMs ?? Math.round(sim.raceTimeSec * 1000),
+        sim.playerCar.bestLapMs,
+      );
+    }
+  }
+
+  private handleRaceStepEvents(sim: RaceSimulation, res: ReturnType<RaceSimulation['step']>): void {
+    if (res.countdownTick !== null) {
+      const isGo = res.countdownTick === 0;
+      this.sound?.playCountdownBeep(isGo);
+      this.haptics?.pulseEvent(
+        0,
+        isGo ? 0.55 : 0.22,
+        isGo ? 0.45 : 0.16,
+        isGo ? 180 : 65,
+        this.settings,
+      );
+    }
+    if (res.playerLapCompleted || res.playerFinished) {
+      this.sound?.playLapChime(res.playerFinished);
+      this.haptics?.pulseEvent(
+        0,
+        res.playerFinished ? 0.65 : 0.32,
+        0.45,
+        res.playerFinished ? 240 : 110,
+        this.settings,
+      );
+      const p = sim.playerCar;
+      if (p.bestLapMs !== null) {
+        const saved = saveLocalLapRecord(
+          sim.config.track.id,
+          p.spec.id,
+          p.bestLapMs,
+          p.sectorTimesMs,
+        );
+        if (saved.isNewBest) {
+          this.isNewBestLap = true;
+          this.bestRecords = loadLocalBestRecords();
+        }
+      }
+    }
+    if (sim.phase === 'finished') {
+      this.handleRaceFinish(sim);
+    }
+  }
+
+  private stepLiveRace(sim: RaceSimulation, dt: number, nowMs: number): void {
+    const humanCount = sim.humanCars.length;
+    const driverInputs = this.input.pollAll(dt, humanCount, this.touchControls?.readState());
+    const recorder = this.ghostRecorder;
+    const proofRecorder = this.inputProofRecorder;
+    const playerRef = sim.playerCar;
+
+    const p2p = this.p2p;
+    const isOnlineP2P = this.gameMode === 'online-p2p' && Boolean(p2p?.isActive());
+    const res = sim.step(dt, driverInputs, {
+      // Lock transmission setting during solo Time Attack so mid-session changes never break BSC2 proof chains
+      manualTransmission: sim.config.timeAttack
+        ? sim.config.manualTransmission
+        : this.settings.manualTransmission,
+      remoteInterpolator: isOnlineP2P ? this.remoteInterpolator : null,
+      nowMs,
+      onRemoteBump: isOnlineP2P && p2p ? (evt) => p2p.sendBumpImpulse(evt) : undefined,
+      onFixedStep:
+        recorder || proofRecorder
+          ? (fdt) => {
+              const completedProof =
+                proofRecorder && sim.lastTimeAttackTick
+                  ? proofRecorder.recordTick(sim.lastTimeAttackTick, playerRef)
+                  : null;
+              const completed = recorder ? recorder.recordStep(playerRef, fdt) : null;
+              if (completed) {
+                this.handleCompletedGhostLap(completed, completedProof);
+              }
+            }
+          : undefined,
+    });
+
+    if (isOnlineP2P) {
+      this.syncOnlineP2PTelemetry(sim, dt);
+    }
+    this.handleRaceStepEvents(sim, res);
+
+    this.activeGhostDeltaMs =
+      this.activeGhost && sim.playerCar.lap >= 1
+        ? computeGhostDeltaMs(
+            this.activeGhost,
+            sim.playerCar.s,
+            sim.playerCar.currentLapMs,
+            sim.spline.totalLength,
+          )
+        : null;
+  }
+
+  private buildReplayInspectHudState(): ReplayInspectHudState | null {
+    const ri = this.replayInspect;
+    if (!ri) return null;
+    return {
+      handle: ri.record.handle || ri.proof.handle,
+      carName: ri.carName,
+      claimedLapMs: ri.proof.lapMs,
+      tick: ri.tickIdx,
+      totalTicks: ri.proof.totalTicks,
+      steer: ri.lastInput.steer,
+      throttle: ri.lastInput.throttle,
+      brake: ri.lastInput.brake,
+      drift: ri.lastInput.drift,
+      speedMult: ri.speedMult,
+      chainPreviewHex: ri.hasher.getLivePreviewHex(),
+      anchor: ri.proof.anchor,
+      tasSuspect: ri.record.tasSuspect,
+      finished: ri.finished,
+    };
+  }
+
+  private updateRaceHud(sim: RaceSimulation, nowMs: number): void {
+    const activeLapToast =
+      this.lapToast && nowMs < this.lapToast.expiresMs
+        ? { text: this.lapToast.text, kind: this.lapToast.kind }
+        : null;
+    const p2pSnap =
+      this.gameMode === 'online-p2p' && this.p2p?.isActive() ? this.p2p.getSnapshot() : null;
+    const p2pBadge = p2pSnap
+      ? `ONLINE P2P · ${p2pSnap.connectedPeerCount + 1} RACERS · ${p2pSnap.config.noContact ? 'NO-CONTACT · ' : ''}${p2pSnap.averageRttMs || 1}ms RTT`
+      : null;
+
+    this.hud.update(sim, this.settings, {
+      isNewBestLap: this.isNewBestLap,
+      playerCameraModes: this.playerCameraModes,
+      ghostLabel: this.activeGhost?.handle ?? null,
+      ghostDeltaMs: this.activeGhostDeltaMs,
+      hasRecordedGhost: this.latestGhostCode !== null,
+      lapToast: activeLapToast,
+      p2pBadge,
+      replayInspect: this.buildReplayInspectHudState(),
+      championship: this.championship,
+      finishUnlocks: this.finishUnlocks,
     });
   }
 
@@ -2547,198 +3092,33 @@ class BlueSkyCircuitApp {
       return;
     }
 
-    if (!this.sim) return;
+    const sim = this.sim;
+    if (!sim) return;
 
-    if (!this.paused && this.replayInspect) {
-      const ri = this.replayInspect;
-      if (!ri.finished) {
-        ri.accumTicks += dt * 120 * ri.speedMult;
-        let steps = Math.min(12, Math.floor(ri.accumTicks));
-        ri.accumTicks -= steps;
-        while (steps > 0 && ri.tickIdx < ri.proof.totalTicks) {
-          const k = ri.tickIdx++;
-          const sQ = ri.proof.steerQ[k];
-          const tQ = ri.proof.throttleQ[k];
-          const bQ = ri.proof.brakeQ[k];
-          const fl = ri.proof.flags[k];
-          const inp = dequantizeDriverInput(sQ, tQ, bQ, fl);
-          ri.lastInput = { steer: inp.steer, throttle: inp.throttle, brake: inp.brake, drift: inp.drift };
-          this.sim.step(FIXED_DT, inp, {
-            manualTransmission: ri.proof.manualTransmission,
-          });
-          const p = this.sim.playerCar;
-          ri.hasher.pushTick(sQ, tQ, bQ, fl, p.s, p.d, p.vLong, p.psi, p.lap, p.checkpointMask);
-          steps--;
-        }
-        if (ri.tickIdx >= ri.proof.totalTicks) {
-          ri.finished = true;
-          this.sound.playLapChime(true);
-        }
+    if (!this.paused) {
+      if (this.replayInspect) {
+        this.stepReplayInspect(sim, dt);
+      } else {
+        this.stepLiveRace(sim, dt, nowMs);
       }
-    } else if (!this.paused) {
-      const humanCount = this.sim.humanCars.length;
-      const driverInputs = this.input.pollAll(dt, humanCount, this.touchControls.readState());
-      const recorder = this.ghostRecorder;
-      const proofRecorder = this.inputProofRecorder;
-      const simRef = this.sim;
-      const playerRef = this.sim.playerCar;
-
-      const isOnlineP2P = this.gameMode === 'online-p2p' && this.p2p.isActive();
-      const res = this.sim.step(dt, driverInputs, {
-        // Lock transmission setting during solo Time Attack so mid-session changes never break BSC2 proof chains
-        manualTransmission: this.sim.config.timeAttack
-          ? this.sim.config.manualTransmission
-          : this.settings.manualTransmission,
-        remoteInterpolator: isOnlineP2P ? this.remoteInterpolator : null,
-        nowMs,
-        onRemoteBump: isOnlineP2P ? (evt) => this.p2p.sendBumpImpulse(evt) : undefined,
-        onFixedStep:
-          recorder || proofRecorder
-            ? (fdt) => {
-                const completedProof =
-                  proofRecorder && simRef.lastTimeAttackTick
-                    ? proofRecorder.recordTick(simRef.lastTimeAttackTick, playerRef)
-                    : null;
-                const completed = recorder ? recorder.recordStep(playerRef, fdt) : null;
-                if (completed) {
-                  void this.handleCompletedGhostLap(completed, completedProof);
-                }
-              }
-            : undefined,
-      });
-
-      // Stream 20 Hz binary telemetry packets to connected WebRTC P2P rivals
-      if (isOnlineP2P && this.sim.phase !== 'countdown') {
-        this.p2pTelemetryAccumSec += dt;
-        if (this.p2pTelemetryAccumSec >= 0.05) {
-          this.p2pTelemetryAccumSec %= 0.05;
-          const p = this.sim.playerCar;
-          this.p2p.sendLocalTelemetry({
-            simTimeMs: this.sim.raceTimeSec * 1000,
-            s: p.s,
-            d: p.d,
-            yOffset: p.yOffset,
-            psi: p.psi,
-            vLong: p.vLong,
-            vLat: p.vLat,
-            yawVel: p.yawVel,
-            totalProgress: p.totalProgress,
-            steer: p.steerVisual,
-            rpm: p.rpm,
-            gear: p.gear,
-            isDrifting: p.isDrifting,
-            boosting: p.boostTimer > 0,
-            braking: p.braking,
-            finished: p.finished,
-            lap: p.lap,
-            bodyRoll: p.bodyRoll,
-          });
-        }
-        if (this.sim.playerCar.finished && !this.p2pFinishSent) {
-          this.p2pFinishSent = true;
-          this.p2p.sendFinishReport(
-            this.sim.playerCar.finishTimeMs ?? Math.round(this.sim.raceTimeSec * 1000),
-            this.sim.playerCar.bestLapMs,
-          );
-        }
-      }
-
-      if (res.countdownTick !== null) {
-        const isGo = res.countdownTick === 0;
-        this.sound.playCountdownBeep(isGo);
-        this.haptics.pulseEvent(0, isGo ? 0.55 : 0.22, isGo ? 0.45 : 0.16, isGo ? 180 : 65, this.settings);
-      }
-      if (res.playerLapCompleted || res.playerFinished) {
-        this.sound.playLapChime(res.playerFinished);
-        this.haptics.pulseEvent(
-          0,
-          res.playerFinished ? 0.65 : 0.32,
-          0.45,
-          res.playerFinished ? 240 : 110,
-          this.settings,
-        );
-        const p = this.sim.playerCar;
-        if (p.bestLapMs !== null) {
-          const saved = saveLocalLapRecord(
-            this.sim.config.track.id,
-            p.spec.id,
-            p.bestLapMs,
-            p.sectorTimesMs,
-          );
-          if (saved.isNewBest) {
-            this.isNewBestLap = true;
-            this.bestRecords = loadLocalBestRecords();
-          }
-        }
-      }
-      if (this.sim.phase === 'finished') {
-        this.handleRaceFinish(this.sim);
-      }
-
-      this.activeGhostDeltaMs =
-        this.activeGhost && this.sim.playerCar.lap >= 1
-          ? computeGhostDeltaMs(
-              this.activeGhost,
-              this.sim.playerCar.s,
-              this.sim.playerCar.currentLapMs,
-              this.sim.spline.totalLength,
-            )
-          : null;
     }
 
-    this.sound.updateVehicle(this.sim.playerCar, this.paused);
-    this.haptics.update(
-      this.sim.humanCars,
+    this.sound?.updateVehicle(sim.playerCar, this.paused);
+    this.haptics?.update(
+      sim.humanCars,
       this.settings,
       nowMs,
       this.paused,
-      this.sim.config.track.surface,
-      this.sim.phase,
-      this.sim.lastCountdownBeat,
+      sim.config.track.surface,
+      sim.phase,
+      sim.lastCountdownBeat,
     );
-    this.renderer.renderRace(this.sim, this.paused ? 0 : dt, nowMs, this.settings, {
+    this.renderer.renderRace(sim, this.paused ? 0 : dt, nowMs, this.settings, {
       playerCameraModes: this.playerCameraModes,
       activeGhost: this.activeGhost,
       ghostDeltaMs: this.activeGhostDeltaMs,
     });
-    const activeLapToast =
-      this.lapToast && nowMs < this.lapToast.expiresMs
-        ? { text: this.lapToast.text, kind: this.lapToast.kind }
-        : null;
-    const p2pSnap = this.gameMode === 'online-p2p' && this.p2p.isActive() ? this.p2p.getSnapshot() : null;
-    const p2pBadge = p2pSnap
-      ? `ONLINE P2P · ${p2pSnap.connectedPeerCount + 1} RACERS · ${p2pSnap.config.noContact ? 'NO-CONTACT · ' : ''}${p2pSnap.averageRttMs || 1}ms RTT`
-      : null;
-    const replayInspectHud: ReplayInspectHudState | null = this.replayInspect
-      ? {
-          handle: this.replayInspect.record.handle || this.replayInspect.proof.handle,
-          carName: this.replayInspect.carName,
-          claimedLapMs: this.replayInspect.proof.lapMs,
-          tick: this.replayInspect.tickIdx,
-          totalTicks: this.replayInspect.proof.totalTicks,
-          steer: this.replayInspect.lastInput.steer,
-          throttle: this.replayInspect.lastInput.throttle,
-          brake: this.replayInspect.lastInput.brake,
-          drift: this.replayInspect.lastInput.drift,
-          speedMult: this.replayInspect.speedMult,
-          chainPreviewHex: this.replayInspect.hasher.getLivePreviewHex(),
-          anchor: this.replayInspect.proof.anchor,
-          tasSuspect: this.replayInspect.record.tasSuspect,
-          finished: this.replayInspect.finished,
-        }
-      : null;
-    this.hud.update(this.sim, this.settings, {
-      isNewBestLap: this.isNewBestLap,
-      playerCameraModes: this.playerCameraModes,
-      ghostLabel: this.activeGhost?.handle ?? null,
-      ghostDeltaMs: this.activeGhostDeltaMs,
-      hasRecordedGhost: this.latestGhostCode !== null,
-      lapToast: activeLapToast,
-      p2pBadge,
-      replayInspect: replayInspectHud,
-      championship: this.championship,
-      finishUnlocks: this.finishUnlocks,
-    });
+    this.updateRaceHud(sim, nowMs);
   }
 
   private loop = (nowMs: number): void => {
@@ -2752,4 +3132,8 @@ class BlueSkyCircuitApp {
   };
 }
 
-new BlueSkyCircuitApp();
+function bootstrapApp(): BlueSkyCircuitApp {
+  return new BlueSkyCircuitApp();
+}
+
+bootstrapApp();

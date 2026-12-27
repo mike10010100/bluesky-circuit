@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import type stream from 'node:stream';
 import { chromium } from 'playwright-core';
@@ -24,10 +25,18 @@ import { RaceSimulation } from '../src/sim/raceState';
 import { TrackSpline } from '../src/sim/spline';
 import { ATPROTO_LOBBY_NSID, ATPROTO_SIGNAL_NSID } from '../src/storage/atprotoAuth';
 
-const CHROME_PATH = '/home/mike10010100/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome';
+const LOCAL_CHROME = '/home/mike10010100/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome';
+const CHROME_PATH = process.env.CHROME_PATH || (fs.existsSync(LOCAL_CHROME) ? LOCAL_CHROME : undefined);
+const LOCAL_SHOT_DIR =
+  '/home/mike10010100/.gemini/antigravity-cli/brain/98e066fe-a9a8-43b3-a713-45fd74410270/scratch/shots';
 const SCREENSHOT_DIR =
   process.env.BSC_SCREENSHOT_DIR ||
-  '/home/mike10010100/.gemini/antigravity-cli/brain/98e066fe-a9a8-43b3-a713-45fd74410270/scratch/shots';
+  (fs.existsSync(path.dirname(LOCAL_SHOT_DIR)) ? LOCAL_SHOT_DIR : path.join(os.tmpdir(), 'bsc-p2p-shots'));
+
+const RACE_TIMEOUT = process.env.CI ? 60000 : 25000;
+const CONNECT_TIMEOUT = process.env.CI ? 35000 : 15000;
+const UI_TIMEOUT = process.env.CI ? 25000 : 10000;
+const DRIVE_TIMEOUT = process.env.CI ? 45000 : 20000;
 
 function assert(cond: boolean, msg: string): void {
   if (!cond) throw new Error(`P2P VERIFY FAILED: ${msg}`);
@@ -634,7 +643,7 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
     await hostA.page.click('[data-host-p2p-atproto]');
 
     // Wait for Host's #race=at://... invite URL to appear inside #p2p-dialog
-    await hostA.page.waitForSelector('#p2p-atproto-url', { timeout: 10000 });
+    await hostA.page.waitForSelector('#p2p-atproto-url', { timeout: UI_TIMEOUT });
     const atprotoInviteUrl = await hostA.page.inputValue('#p2p-atproto-url');
     assert(
       atprotoInviteUrl.includes(`#race=at://did:plc:mike1001/${ATPROTO_LOBBY_NSID}/`),
@@ -645,15 +654,15 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
     await guestA.page.goto(atprotoInviteUrl, { waitUntil: 'networkidle' });
 
     // Wait until BOTH browsers report p2pConnectedPeers === 1 over real WebRTC SCTP DataChannels!
-    await hostA.page.waitForFunction(() => (window.__BSC_DEBUG__?.().p2pConnectedPeers ?? 0) === 1, null, { timeout: 15000 });
-    await guestA.page.waitForFunction(() => (window.__BSC_DEBUG__?.().p2pConnectedPeers ?? 0) === 1, null, { timeout: 15000 });
+    await hostA.page.waitForFunction(() => (window.__BSC_DEBUG__?.().p2pConnectedPeers ?? 0) === 1, null, { timeout: CONNECT_TIMEOUT });
+    await guestA.page.waitForFunction(() => (window.__BSC_DEBUG__?.().p2pConnectedPeers ?? 0) === 1, null, { timeout: CONNECT_TIMEOUT });
 
     // Host toggles P2P No-Contact Ghost mode -> verify lobby_state syncs to Guest!
     await hostA.page.click('[data-p2p-toggle-contact]');
     await guestA.page.waitForFunction(
       () => document.querySelector('#p2p-body')?.textContent?.includes('GHOST (NO CONTACT)') ?? false,
       null,
-      { timeout: 6000 },
+      { timeout: UI_TIMEOUT },
     );
 
     await hostA.page.waitForTimeout(250);
@@ -669,8 +678,8 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
 
     // Host clicks START LIVE RACE -> BOTH browsers launch into live synchronized P2P race!
     await hostA.page.click('[data-p2p-start-race]');
-    await hostA.page.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: 25000 });
-    await guestA.page.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: 25000 });
+    await hostA.page.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: RACE_TIMEOUT });
+    await guestA.page.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: RACE_TIMEOUT });
 
     // BOTH drivers floor the gas simultaneously -> real 20 Hz 48-byte binary telemetry packets cross WebRTC!
     await hostA.page.keyboard.down('ArrowUp');
@@ -682,7 +691,7 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
         return Boolean(d && d.p2pTelemetryRxCount >= 8 && (d.p2pRemoteProgress[0] ?? -100) > 25);
       },
       null,
-      { timeout: 20000 },
+      { timeout: DRIVE_TIMEOUT },
     );
     await guestA.page.waitForFunction(
       () => {
@@ -690,7 +699,7 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
         return Boolean(d && d.p2pTelemetryRxCount >= 8 && (d.p2pRemoteProgress[0] ?? -100) > 25);
       },
       null,
-      { timeout: 20000 },
+      { timeout: DRIVE_TIMEOUT },
     );
 
     const hostSnap = await hostA.page.evaluate(() => window.__BSC_DEBUG__?.());
@@ -732,20 +741,20 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
     await hostB.page.goto(appUrl, { waitUntil: 'networkidle' });
     await hostB.page.click('[data-mode="online-p2p"]');
     await hostB.page.click('[data-host-p2p-manual]');
-    await hostB.page.waitForSelector('#p2p-offer-code', { timeout: 10000 });
+    await hostB.page.waitForSelector('#p2p-offer-code', { timeout: UI_TIMEOUT });
     const bscrOffer = await hostB.page.inputValue('#p2p-offer-code');
     assert(bscrOffer.startsWith('BSCR1:'), 'Manual offer code did not start with BSCR1:');
 
     await guestB.page.goto(`${appUrl}#race=${bscrOffer}`, { waitUntil: 'networkidle' });
-    await guestB.page.waitForSelector('#p2p-guest-answer', { timeout: 10000 });
+    await guestB.page.waitForSelector('#p2p-guest-answer', { timeout: UI_TIMEOUT });
     const bscaAnswer = await guestB.page.inputValue('#p2p-guest-answer');
     assert(bscaAnswer.startsWith('BSCA1:'), 'Manual answer code did not start with BSCA1:');
 
     await hostB.page.fill('[data-p2p-answer-input]', bscaAnswer);
     await hostB.page.click('[data-p2p-accept-answer]');
 
-    await hostB.page.waitForFunction(() => (window.__BSC_DEBUG__?.().p2pConnectedPeers ?? 0) === 1, null, { timeout: 15000 });
-    await guestB.page.waitForFunction(() => (window.__BSC_DEBUG__?.().p2pConnectedPeers ?? 0) === 1, null, { timeout: 15000 });
+    await hostB.page.waitForFunction(() => (window.__BSC_DEBUG__?.().p2pConnectedPeers ?? 0) === 1, null, { timeout: CONNECT_TIMEOUT });
+    await guestB.page.waitForFunction(() => (window.__BSC_DEBUG__?.().p2pConnectedPeers ?? 0) === 1, null, { timeout: CONNECT_TIMEOUT });
     console.log(`[PASS] Scenario B (Zero-Login BSCR1/BSCA1 Direct Code): real 2-browser WebRTC P2P connected (${bscrOffer.length}c offer / ${bscaAnswer.length}c answer)!`);
 
     await hostB.ctx.close();

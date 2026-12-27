@@ -60,15 +60,17 @@ function detectUaFamily(): string {
 }
 
 function scrubSensitiveText(input: string, maxLen: number): string {
-  return String(input || '')
-    // Strip any AT-URIs, DIDs, JWTs, OAuth codes, or share hashes before sending
-    .replace(/did:[a-z0-9]+:[A-Za-z0-9._-]+/gi, 'did:<redacted>')
-    .replace(/eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9._-]+/g, '<jwt>')
-    .replace(/([?&#](?:code|state|iss|ghost|race)=)[^&#\s]+/gi, '$1<redacted>')
-    .replace(/BSC[12RSAC][0-9]*:[A-Za-z0-9_-]{8,}/g, '<bsc-code>')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, maxLen);
+  return (
+    (input || '')
+      // Strip any AT-URIs, DIDs, JWTs, OAuth codes, or share hashes before sending
+      .replace(/did:[a-z0-9]+:[A-Za-z0-9._-]+/gi, 'did:<redacted>')
+      .replace(/eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9._-]+/g, '<jwt>')
+      .replace(/([?&#](?:code|state|iss|ghost|race)=)[^&#\s]+/gi, '$1<redacted>')
+      .replace(/BSC[12RSAC][0-9]*:[A-Za-z0-9_-]{8,}/g, '<bsc-code>')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, maxLen)
+  );
 }
 
 export class ClientErrorTelemetry {
@@ -102,7 +104,8 @@ export class ClientErrorTelemetry {
 
     window.addEventListener('error', (ev) => {
       const msg = ev.message || (ev.error instanceof Error ? ev.error.message : 'Uncaught error');
-      const stack = ev.error instanceof Error ? ev.error.stack : `${ev.filename || ''}:${ev.lineno || 0}`;
+      const stack =
+        ev.error instanceof Error ? ev.error.stack : `${ev.filename || ''}:${ev.lineno || 0}`;
       this.report('pageerror', msg, stack);
     });
 

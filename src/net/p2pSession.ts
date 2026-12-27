@@ -48,7 +48,13 @@ export interface P2PSessionCallbacks {
   onStateChange: (snapshot: P2PSessionSnapshot) => void;
   onRaceStart: (payload: P2PRaceStartPayload, localSlot: number) => void;
   onTelemetry: (packet: TelemetryPacket) => void;
-  onBump?: (evt: { fromSlot: number; dVa: number; dVr: number; dYaw: number; hitMag: number }) => void;
+  onBump?: (evt: {
+    fromSlot: number;
+    dVa: number;
+    dVr: number;
+    dYaw: number;
+    hitMag: number;
+  }) => void;
   onFinishReport: (slot: number, finishTimeMs: number, bestLapMs: number | null) => void;
   onPeerDisconnected: (peer: P2PPeerSummary) => void;
   onReturnLobby: () => void;
@@ -69,7 +75,7 @@ interface PeerLink {
   connected: boolean;
   rttMs: number;
   pendingSignalRkey?: string;
-  pendingTimeout?: number;
+  pendingTimeout?: ReturnType<typeof setTimeout>;
   lastPingSentT0?: number;
 }
 
@@ -85,6 +91,40 @@ function makeRoomId(): string {
 
 function makePeerId(): string {
   return `peer-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function sanitizeLobbyPeerSummary(raw: unknown): P2PPeerSummary | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const p = raw as Record<string, unknown>;
+  const rawHandle = typeof p.handle === 'string' && p.handle ? p.handle : 'RACER';
+  const rawCarId = typeof p.carId === 'string' ? p.carId : '';
+  return {
+    peerId: typeof p.peerId === 'string' ? p.peerId.slice(0, 64) : '',
+    slot: Math.max(0, Math.min(7, Math.floor(Number(p.slot) || 0))),
+    handle: sanitizeHandleText(rawHandle).slice(0, 48),
+    did: typeof p.did === 'string' ? p.did.slice(0, 128) : undefined,
+    avatar: sanitizeBlueskyAvatarUrl(typeof p.avatar === 'string' ? p.avatar : undefined),
+    carId: getCanonicalCar(rawCarId) ? rawCarId : 'vectra-f94',
+    ready: Boolean(p.ready),
+    rttMs: typeof p.rttMs === 'number' && Number.isFinite(p.rttMs) ? p.rttMs : 0,
+    isHost: Boolean(p.isHost),
+    connected: Boolean(p.connected),
+  };
+}
+
+function sanitizeStartRacePeer(raw: unknown): P2PRaceStartPayload['peers'][number] {
+  const peer = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const rawHandle = typeof peer.handle === 'string' && peer.handle ? peer.handle : 'RACER';
+  const rawCarId = typeof peer.carId === 'string' ? peer.carId : '';
+  return {
+    peerId: (typeof peer.peerId === 'string' ? peer.peerId : '').slice(0, 64),
+    slot: Math.max(0, Math.min(7, Math.floor(Number(peer.slot) || 0))),
+    handle: sanitizeHandleText(rawHandle).slice(0, 48),
+    did: typeof peer.did === 'string' ? peer.did.slice(0, 128) : undefined,
+    avatar: sanitizeBlueskyAvatarUrl(typeof peer.avatar === 'string' ? peer.avatar : undefined),
+    carId: getCanonicalCar(rawCarId) ? rawCarId : 'vectra-f94',
+    isHost: Boolean(peer.isHost),
+  };
 }
 
 /**
@@ -159,7 +199,7 @@ export class P2PRaceSession {
   private signalWs: WebSocket | null = null;
   private ownedSignalRkeys: string[] = [];
   private processedSignalUris = new Set<string>();
-  private pingTimer: number | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
   private lastLobbyBroadcastMs = 0;
   private nextSlotCounter = 1;
   private telemetrySeq = 0;
@@ -197,7 +237,9 @@ export class P2PRaceSession {
       this.role === 'guest' && myEntry && myEntry.rttMs > 0
         ? myEntry.rttMs
         : remoteConnected.length > 0
-          ? Math.round(remoteConnected.reduce((acc, p) => acc + p.rttMs, 0) / remoteConnected.length)
+          ? Math.round(
+              remoteConnected.reduce((acc, p) => acc + p.rttMs, 0) / remoteConnected.length,
+            )
           : 0;
     return {
       role: this.role,
@@ -266,6 +308,30 @@ export class P2PRaceSession {
 
   // ==================== HOSTING ====================
 
+  private initHostConfig(params: {
+    trackId: string;
+    laps: number;
+    aiCount: number;
+    difficulty: Difficulty;
+    raceCc?: RaceCc;
+    noContact?: boolean;
+  }): void {
+    this.role = 'host';
+    this.localSlot = 0;
+    this.localReady = true;
+    this.nextSlotCounter = 1;
+    this.config = {
+      roomId: makeRoomId(),
+      trackId: params.trackId,
+      laps: params.laps,
+      aiCount: params.aiCount,
+      difficulty: params.difficulty,
+      raceCc: sanitizeRaceCc(params.raceCc),
+      maxPlayers: 8,
+      noContact: Boolean(params.noContact),
+    };
+  }
+
   /**
    * Host a live P2P race using zero-server ATProto PDS + Jetstream signaling!
    * Creates an ephemeral `com.mike10010100.blueskycircuit.lobby` record on the Host's PDS
@@ -285,23 +351,12 @@ export class P2PRaceSession {
     this.refreshIdentity(params.handleFallback, params.carId);
     const session = this.auth.getSession();
     if (!session) {
-      throw new Error('Sign in with Bluesky to host a zero-server ATProto Live Link (or use Direct Invite Code below)');
+      throw new Error(
+        'Sign in with Bluesky to host a zero-server ATProto Live Link (or use Direct Invite Code below)',
+      );
     }
 
-    this.role = 'host';
-    this.localSlot = 0;
-    this.localReady = true;
-    this.nextSlotCounter = 1;
-    this.config = {
-      roomId: makeRoomId(),
-      trackId: params.trackId,
-      laps: params.laps,
-      aiCount: params.aiCount,
-      difficulty: params.difficulty,
-      raceCc: sanitizeRaceCc(params.raceCc),
-      maxPlayers: 8,
-      noContact: Boolean(params.noContact),
-    };
+    this.initHostConfig(params);
     this.signalingState = 'Publishing live lobby to your Bluesky PDS...';
     this.emitState();
 
@@ -325,8 +380,9 @@ export class P2PRaceSession {
     this.lobbyUri = created.uri;
     this.lobbyRkey = created.rkey;
     this.inviteUrl = buildAtUriRaceInviteUrl(created.uri);
-    this.signalingState = 'Live on ATProto Jetstream! Share invite link — guests connect automatically.';
-    this.openSignalingJetstream();
+    this.signalingState =
+      'Live on ATProto Jetstream! Share invite link — guests connect automatically.';
+    await this.openSignalingJetstream();
     this.startPingLoop();
     this.emitState();
     return this.getSnapshot();
@@ -349,20 +405,7 @@ export class P2PRaceSession {
     if (this.role !== 'host') {
       await this.leave();
       this.refreshIdentity(params.handleFallback, params.carId);
-      this.role = 'host';
-      this.localSlot = 0;
-      this.localReady = true;
-      this.nextSlotCounter = 1;
-      this.config = {
-        roomId: makeRoomId(),
-        trackId: params.trackId,
-        laps: params.laps,
-        aiCount: params.aiCount,
-        difficulty: params.difficulty,
-        raceCc: sanitizeRaceCc(params.raceCc),
-        maxPlayers: 8,
-        noContact: Boolean(params.noContact),
-      };
+      this.initHostConfig(params);
       this.startPingLoop();
     }
 
@@ -427,7 +470,8 @@ export class P2PRaceSession {
     if (!this.lobbyUri) {
       this.inviteUrl = buildCodeRaceInviteUrl(code);
     }
-    this.signalingState = 'Direct Offer ready! Send code to friend, then paste their BSCA1:... Answer.';
+    this.signalingState =
+      'Direct Offer ready! Send code to friend, then paste their BSCA1:... Answer.';
     this.emitState();
     return code;
   }
@@ -496,17 +540,25 @@ export class P2PRaceSession {
       }
     }
     const hostDid = fetched.did;
-    const hostHandle = sanitizeHandleText(typeof val.hostHandle === 'string' ? val.hostHandle : hostDid);
+    const hostHandle = sanitizeHandleText(
+      typeof val.hostHandle === 'string' ? val.hostHandle : hostDid,
+    );
     const rawTrackId = typeof val.trackId === 'string' ? val.trackId : 'riviera-sunway';
     this.config = {
       roomId: typeof val.roomId === 'string' ? val.roomId.slice(0, 32) : 'LIVE',
       trackId: getCanonicalTrack(rawTrackId) ? rawTrackId : 'riviera-sunway',
-      laps: typeof val.laps === 'number' && val.laps >= 1 && val.laps <= 20 ? Math.round(val.laps) : 3,
-      aiCount: typeof val.aiCount === 'number' && val.aiCount >= 0 && val.aiCount <= 22 ? Math.round(val.aiCount) : 10,
-      difficulty:
-        val.difficulty === 'novice' || val.difficulty === 'ace' ? val.difficulty : 'pro',
+      laps:
+        typeof val.laps === 'number' && val.laps >= 1 && val.laps <= 20 ? Math.round(val.laps) : 3,
+      aiCount:
+        typeof val.aiCount === 'number' && val.aiCount >= 0 && val.aiCount <= 22
+          ? Math.round(val.aiCount)
+          : 10,
+      difficulty: val.difficulty === 'novice' || val.difficulty === 'ace' ? val.difficulty : 'pro',
       raceCc: sanitizeRaceCc(val.raceCc),
-      maxPlayers: typeof val.maxPlayers === 'number' ? Math.max(2, Math.min(8, Math.round(val.maxPlayers))) : 8,
+      maxPlayers:
+        typeof val.maxPlayers === 'number'
+          ? Math.max(2, Math.min(8, Math.round(val.maxPlayers)))
+          : 8,
       noContact: Boolean(val.noContact),
     };
 
@@ -532,8 +584,8 @@ export class P2PRaceSession {
     this.wireDataChannels(hostLink, controlDc, telemetryDc);
     this.links.set(hostPeerId, hostLink);
 
-    // Open Jetstream listener BEFORE publishing offer so we never miss a fast Host answer!
-    this.openSignalingJetstream();
+    // Open and await Jetstream listener BEFORE publishing offer so we never miss a fast Host answer!
+    await this.openSignalingJetstream();
 
     this.signalingState = `Gathering ICE candidates to connect to @${hostHandle}...`;
     this.emitState();
@@ -649,7 +701,9 @@ export class P2PRaceSession {
   // ==================== LOBBY CONTROLS & LIVE RACE SYNC ====================
 
   updateLobbyConfig(
-    patch: Partial<Pick<P2PLobbyConfig, 'trackId' | 'laps' | 'aiCount' | 'difficulty' | 'raceCc' | 'noContact'>>,
+    patch: Partial<
+      Pick<P2PLobbyConfig, 'trackId' | 'laps' | 'aiCount' | 'difficulty' | 'raceCc' | 'noContact'>
+    >,
   ): void {
     if (this.role !== 'host') return;
     this.config = {
@@ -783,7 +837,13 @@ export class P2PRaceSession {
   /**
    * Relay a physical contact impulse to a remote peer over WebRTC DataChannel (throttled per target).
    */
-  sendBumpImpulse(evt: { targetSlot: number; dVa: number; dVr: number; dYaw: number; hitMag: number }): void {
+  sendBumpImpulse(evt: {
+    targetSlot: number;
+    dVa: number;
+    dVr: number;
+    dYaw: number;
+    hitMag: number;
+  }): void {
     if (this.role === 'idle' || this.config.noContact) return;
     if (evt.targetSlot === this.localSlot) return;
     const now = performance.now();
@@ -905,7 +965,11 @@ export class P2PRaceSession {
     return pc;
   }
 
-  private wireDataChannels(link: PeerLink, controlDc: RTCDataChannel, telemetryDc: RTCDataChannel): void {
+  private wireDataChannels(
+    link: PeerLink,
+    controlDc: RTCDataChannel,
+    telemetryDc: RTCDataChannel,
+  ): void {
     this.bindControlChannel(link, controlDc);
     this.bindTelemetryChannel(link, telemetryDc);
   }
@@ -947,13 +1011,13 @@ export class P2PRaceSession {
 
     ch.addEventListener('message', (ev) => {
       if (typeof ev.data !== 'string') return;
-      let msg: P2PControlMessage;
+      let raw: unknown;
       try {
-        msg = JSON.parse(ev.data) as P2PControlMessage;
+        raw = JSON.parse(ev.data);
       } catch {
         return;
       }
-      this.handleControlMessage(link, msg);
+      this.handleControlMessage(link, raw);
     });
 
     ch.addEventListener('close', () => {
@@ -1010,207 +1074,247 @@ export class P2PRaceSession {
     });
   }
 
-  private handleControlMessage(link: PeerLink, msg: P2PControlMessage): void {
-    if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
-
-    if (msg.type === 'hello' && this.role === 'host') {
-      if (typeof msg.handle === 'string') {
-        link.handle = sanitizeHandleText(msg.handle).slice(0, 48) || link.handle;
-      }
-      if (typeof msg.did === 'string' && msg.did.startsWith('did:')) {
-        link.did = msg.did.slice(0, 128);
-      }
+  private handleHelloMessage(link: PeerLink, msg: Record<string, unknown>): void {
+    if (typeof msg.handle === 'string') {
+      link.handle = sanitizeHandleText(msg.handle).slice(0, 48) || link.handle;
+    }
+    if (typeof msg.did === 'string' && msg.did.startsWith('did:')) {
+      link.did = msg.did.slice(0, 128);
+    }
+    if (typeof msg.avatar === 'string') {
       link.avatar = sanitizeBlueskyAvatarUrl(msg.avatar) ?? link.avatar;
-      if (typeof msg.carId === 'string' && getCanonicalCar(msg.carId)) {
-        link.carId = msg.carId;
-      }
-      link.ready = true;
-      this.broadcastLobbyState(true);
-      this.emitState();
+    }
+    if (typeof msg.carId === 'string' && getCanonicalCar(msg.carId)) {
+      link.carId = msg.carId;
+    }
+    link.ready = true;
+    this.broadcastLobbyState(true);
+    this.emitState();
+  }
+
+  private handlePeerUpdateMessage(link: PeerLink, msg: Record<string, unknown>): void {
+    if (typeof msg.carId === 'string' && getCanonicalCar(msg.carId)) {
+      link.carId = msg.carId;
+    }
+    link.ready = Boolean(msg.ready);
+    if (typeof msg.handle === 'string') {
+      link.handle = sanitizeHandleText(msg.handle).slice(0, 48) || link.handle;
+    }
+    this.broadcastLobbyState(true);
+    this.emitState();
+  }
+
+  private handleLobbyStateMessage(link: PeerLink, msg: Record<string, unknown>): void {
+    if (
+      !link.isHost ||
+      !msg.config ||
+      typeof msg.config !== 'object' ||
+      !Array.isArray(msg.peers)
+    ) {
       return;
     }
-
-    if (msg.type === 'peer_update' && this.role === 'host') {
-      if (typeof msg.carId === 'string' && getCanonicalCar(msg.carId)) {
-        link.carId = msg.carId;
-      }
-      link.ready = Boolean(msg.ready);
-      if (typeof msg.handle === 'string') {
-        link.handle = sanitizeHandleText(msg.handle).slice(0, 48) || link.handle;
-      }
-      this.broadcastLobbyState(true);
-      this.emitState();
-      return;
+    const cfg = msg.config as Record<string, unknown>;
+    const safeTrackId =
+      typeof cfg.trackId === 'string' && getCanonicalTrack(cfg.trackId)
+        ? cfg.trackId
+        : this.config.trackId;
+    this.config = {
+      ...this.config,
+      trackId: safeTrackId,
+      laps: Math.max(1, Math.min(20, Math.round(Number(cfg.laps) || 3))),
+      aiCount: Math.max(0, Math.min(22, Math.round(Number(cfg.aiCount) || 0))),
+      difficulty: cfg.difficulty === 'novice' || cfg.difficulty === 'ace' ? cfg.difficulty : 'pro',
+      raceCc: sanitizeRaceCc(cfg.raceCc),
+      noContact: Boolean(cfg.noContact),
+    };
+    if (typeof msg.yourSlot === 'number' && msg.yourSlot >= 0 && msg.yourSlot <= 7) {
+      this.localSlot = Math.floor(msg.yourSlot);
     }
+    const sanitizedPeers: P2PPeerSummary[] = [];
+    for (const rawPeer of msg.peers.slice(0, 8)) {
+      const peer = sanitizeLobbyPeerSummary(rawPeer);
+      if (peer) sanitizedPeers.push(peer);
+    }
+    this.guestRemotePeers = sanitizedPeers;
+    this.emitState();
+  }
 
-    if (msg.type === 'lobby_state' && this.role === 'guest') {
-      if (!link.isHost || !msg.config || !Array.isArray(msg.peers)) return;
-      const safeTrackId = getCanonicalTrack(msg.config.trackId) ? msg.config.trackId : this.config.trackId;
-      this.config = {
-        ...this.config,
-        trackId: safeTrackId,
-        laps: Math.max(1, Math.min(20, Math.round(Number(msg.config.laps) || 3))),
-        aiCount: Math.max(0, Math.min(22, Math.round(Number(msg.config.aiCount) || 0))),
-        difficulty:
-          msg.config.difficulty === 'novice' || msg.config.difficulty === 'ace'
-            ? msg.config.difficulty
-            : 'pro',
-        raceCc: sanitizeRaceCc(msg.config.raceCc),
-        noContact: Boolean(msg.config.noContact),
+  private handlePingMessage(link: PeerLink, msg: Record<string, unknown>): void {
+    if (typeof msg.t0 !== 'number' || !Number.isFinite(msg.t0)) return;
+    this.sendControl(link, {
+      type: 'pong',
+      t0: msg.t0,
+      peerNow: performance.now(),
+    });
+  }
+
+  private handlePongMessage(link: PeerLink, msg: Record<string, unknown>): void {
+    // Only accept pong matching our actual outstanding ping nonce (prevents pong flood amplification)
+    if (typeof msg.t0 !== 'number' || link.lastPingSentT0 !== msg.t0) return;
+    link.lastPingSentT0 = undefined;
+    const rtt = Math.max(1, Math.min(5000, Math.round(performance.now() - msg.t0)));
+    link.rttMs = link.rttMs > 0 ? Math.round(link.rttMs * 0.65 + rtt * 0.35) : rtt;
+    if (this.role === 'host') {
+      this.broadcastLobbyState(false);
+    }
+    this.emitState();
+  }
+
+  private handleStartRaceMessage(link: PeerLink, msg: Record<string, unknown>): void {
+    if (!link.isHost || !msg.payload || typeof msg.payload !== 'object') return;
+    const p = msg.payload as Record<string, unknown>;
+    if (!Array.isArray(p.peers)) return;
+    const sanitizedPayload: P2PRaceStartPayload = {
+      roomId: (typeof p.roomId === 'string' && p.roomId ? p.roomId : this.config.roomId).slice(
+        0,
+        32,
+      ),
+      trackId:
+        typeof p.trackId === 'string' && getCanonicalTrack(p.trackId)
+          ? p.trackId
+          : this.config.trackId,
+      laps: Math.max(1, Math.min(20, Math.round(Number(p.laps) || 3))),
+      aiCount: Math.max(0, Math.min(22, Math.round(Number(p.aiCount) || 0))),
+      difficulty: p.difficulty === 'novice' || p.difficulty === 'ace' ? p.difficulty : 'pro',
+      raceCc: sanitizeRaceCc(p.raceCc),
+      noContact: Boolean(p.noContact),
+      rngSeed:
+        typeof p.rngSeed === 'number' && Number.isFinite(p.rngSeed) ? Math.floor(p.rngSeed) : 1,
+      countdownDelayMs: Math.max(
+        100,
+        Math.min(5000, Math.round(Number(p.countdownDelayMs) || 600)),
+      ),
+      peers: p.peers.slice(0, 8).map(sanitizeStartRacePeer),
+    };
+    this.callbacks.onRaceStart(sanitizedPayload, this.localSlot);
+  }
+
+  private handleFinishReportMessage(link: PeerLink, msg: Record<string, unknown>): void {
+    // CRITICAL ANTI-CHEAT: Ignore self-claimed slot on Host; bind strictly to authenticated `link.slot`
+    // and reject physically impossible instant-win finish times!
+    const authoritativeSlot = this.role === 'host' ? link.slot : msg.slot;
+    if (typeof authoritativeSlot !== 'number' || authoritativeSlot < 0 || authoritativeSlot > 7)
+      return;
+    if (typeof msg.finishTimeMs !== 'number' || !Number.isFinite(msg.finishTimeMs)) return;
+    const minLapMs = getMinTheoreticalLapMs(this.config.trackId, link.carId, this.config.raceCc);
+    const minRaceMs = minLapMs * this.config.laps * 0.85;
+    if (msg.finishTimeMs < minRaceMs || msg.finishTimeMs > 3_600_000) return;
+    const bestLapMs =
+      typeof msg.bestLapMs === 'number' &&
+      Number.isFinite(msg.bestLapMs) &&
+      msg.bestLapMs >= minLapMs * 0.85
+        ? Math.round(msg.bestLapMs)
+        : null;
+
+    this.callbacks.onFinishReport(authoritativeSlot, Math.round(msg.finishTimeMs), bestLapMs);
+    if (this.role === 'host') {
+      const verifiedMsg: P2PControlMessage = {
+        type: 'finish_report',
+        slot: authoritativeSlot,
+        finishTimeMs: Math.round(msg.finishTimeMs),
+        bestLapMs,
       };
-      if (typeof msg.yourSlot === 'number' && msg.yourSlot >= 0 && msg.yourSlot <= 7) {
-        this.localSlot = Math.floor(msg.yourSlot);
+      for (const other of this.links.values()) {
+        if (other.peerId !== link.peerId) this.sendControl(other, verifiedMsg);
       }
-      this.guestRemotePeers = msg.peers.slice(0, 8).map((p) => ({
-        ...p,
-        handle: sanitizeHandleText(p.handle || 'RACER').slice(0, 48),
-        avatar: sanitizeBlueskyAvatarUrl(p.avatar),
-        carId: getCanonicalCar(p.carId) ? p.carId : 'vectra-f94',
-      }));
-      this.emitState();
+    }
+  }
+
+  private handleBumpMessage(link: PeerLink, msg: Record<string, unknown>): void {
+    if (this.config.noContact) return;
+    const rawFromSlot = this.role === 'host' ? link.slot : msg.fromSlot;
+    if (typeof rawFromSlot !== 'number') return;
+    const fromSlot = rawFromSlot;
+    const targetSlot = Math.floor(Number(msg.targetSlot));
+    if (
+      !Number.isFinite(fromSlot) ||
+      fromSlot < 0 ||
+      fromSlot > 7 ||
+      !Number.isFinite(targetSlot) ||
+      targetSlot < 0 ||
+      targetSlot > 7 ||
+      fromSlot === targetSlot
+    ) {
       return;
     }
+    const dVa = Number(msg.dVa);
+    const dVr = Number(msg.dVr);
+    const dYaw = Number(msg.dYaw);
+    const hitMag = Number(msg.hitMag);
+    if (
+      !Number.isFinite(dVa) ||
+      !Number.isFinite(dVr) ||
+      !Number.isFinite(dYaw) ||
+      !Number.isFinite(hitMag)
+    ) {
+      return;
+    }
+    const now = performance.now();
+    const prevRecv = this.lastBumpRecvBySender.get(fromSlot) ?? 0;
+    if (now - prevRecv < 50) return;
+    this.lastBumpRecvBySender.set(fromSlot, now);
 
-    if (msg.type === 'ping') {
-      if (typeof msg.t0 !== 'number' || !Number.isFinite(msg.t0)) return;
-      this.sendControl(link, {
-        type: 'pong',
-        t0: msg.t0,
-        peerNow: performance.now(),
+    const cleanMsg: P2PControlMessage = {
+      type: 'bump',
+      fromSlot,
+      targetSlot,
+      dVa: Math.max(-16, Math.min(16, dVa)),
+      dVr: Math.max(-12, Math.min(12, dVr)),
+      dYaw: Math.max(-4.5, Math.min(4.5, dYaw)),
+      hitMag: Math.max(0.15, Math.min(0.95, hitMag)),
+    };
+
+    if (targetSlot === this.localSlot) {
+      this.callbacks.onBump?.({
+        fromSlot: cleanMsg.fromSlot,
+        dVa: cleanMsg.dVa,
+        dVr: cleanMsg.dVr,
+        dYaw: cleanMsg.dYaw,
+        hitMag: cleanMsg.hitMag,
       });
-      return;
-    }
-
-    if (msg.type === 'pong') {
-      // Only accept pong matching our actual outstanding ping nonce (prevents pong flood amplification)
-      if (typeof msg.t0 !== 'number' || link.lastPingSentT0 !== msg.t0) return;
-      link.lastPingSentT0 = undefined;
-      const rtt = Math.max(1, Math.min(5000, Math.round(performance.now() - msg.t0)));
-      link.rttMs = link.rttMs > 0 ? Math.round(link.rttMs * 0.65 + rtt * 0.35) : rtt;
-      if (this.role === 'host') {
-        this.broadcastLobbyState(false);
-      }
-      this.emitState();
-      return;
-    }
-
-    if (msg.type === 'start_race' && this.role === 'guest') {
-      if (!link.isHost || !msg.payload || !Array.isArray(msg.payload.peers)) return;
-      const p = msg.payload;
-      const sanitizedPayload: P2PRaceStartPayload = {
-        roomId: String(p.roomId || this.config.roomId).slice(0, 32),
-        trackId: getCanonicalTrack(p.trackId) ? p.trackId : this.config.trackId,
-        laps: Math.max(1, Math.min(20, Math.round(Number(p.laps) || 3))),
-        aiCount: Math.max(0, Math.min(22, Math.round(Number(p.aiCount) || 0))),
-        difficulty: p.difficulty === 'novice' || p.difficulty === 'ace' ? p.difficulty : 'pro',
-        raceCc: sanitizeRaceCc(p.raceCc),
-        noContact: Boolean(p.noContact),
-        rngSeed: Number.isFinite(p.rngSeed) ? Math.floor(p.rngSeed) : 1,
-        countdownDelayMs: Math.max(100, Math.min(5000, Math.round(Number(p.countdownDelayMs) || 600))),
-        peers: p.peers.slice(0, 8).map((peer) => ({
-          peerId: String(peer.peerId || '').slice(0, 64),
-          slot: Math.max(0, Math.min(7, Math.floor(Number(peer.slot) || 0))),
-          handle: sanitizeHandleText(peer.handle || 'RACER').slice(0, 48),
-          did: typeof peer.did === 'string' ? peer.did.slice(0, 128) : undefined,
-          avatar: sanitizeBlueskyAvatarUrl(peer.avatar),
-          carId: getCanonicalCar(peer.carId) ? peer.carId : 'vectra-f94',
-          isHost: Boolean(peer.isHost),
-        })),
-      };
-      this.callbacks.onRaceStart(sanitizedPayload, this.localSlot);
-      return;
-    }
-
-    if (msg.type === 'finish_report') {
-      // CRITICAL ANTI-CHEAT: Ignore self-claimed slot on Host; bind strictly to authenticated `link.slot`
-      // and reject physically impossible instant-win finish times!
-      const authoritativeSlot = this.role === 'host' ? link.slot : msg.slot;
-      if (typeof authoritativeSlot !== 'number' || authoritativeSlot < 0 || authoritativeSlot > 7) return;
-      if (typeof msg.finishTimeMs !== 'number' || !Number.isFinite(msg.finishTimeMs)) return;
-      const minRaceMs =
-        getMinTheoreticalLapMs(this.config.trackId, link.carId, this.config.raceCc) * this.config.laps * 0.85;
-      if (msg.finishTimeMs < minRaceMs || msg.finishTimeMs > 3_600_000) return;
-      const bestLapMs =
-        typeof msg.bestLapMs === 'number' &&
-        Number.isFinite(msg.bestLapMs) &&
-        msg.bestLapMs >= getMinTheoreticalLapMs(this.config.trackId, link.carId, this.config.raceCc) * 0.85
-          ? Math.round(msg.bestLapMs)
-          : null;
-
-      this.callbacks.onFinishReport(authoritativeSlot, Math.round(msg.finishTimeMs), bestLapMs);
-      if (this.role === 'host') {
-        const verifiedMsg: P2PControlMessage = {
-          type: 'finish_report',
-          slot: authoritativeSlot,
-          finishTimeMs: Math.round(msg.finishTimeMs),
-          bestLapMs,
-        };
-        for (const other of this.links.values()) {
-          if (other.peerId !== link.peerId) this.sendControl(other, verifiedMsg);
+    } else if (this.role === 'host') {
+      for (const other of this.links.values()) {
+        if (other.slot === targetSlot) {
+          this.sendControl(other, cleanMsg);
+          break;
         }
       }
-      return;
     }
+  }
 
-    if (msg.type === 'bump') {
-      if (this.config.noContact) return;
-      const fromSlot = this.role === 'host' ? link.slot : msg.fromSlot;
-      const targetSlot = Math.floor(Number(msg.targetSlot));
-      if (
-        !Number.isFinite(fromSlot) ||
-        fromSlot < 0 ||
-        fromSlot > 7 ||
-        !Number.isFinite(targetSlot) ||
-        targetSlot < 0 ||
-        targetSlot > 7 ||
-        fromSlot === targetSlot
-      ) {
+  private handleControlMessage(link: PeerLink, raw: unknown): void {
+    if (!raw || typeof raw !== 'object') return;
+    const msg = raw as Record<string, unknown>;
+    if (typeof msg.type !== 'string') return;
+
+    switch (msg.type) {
+      case 'hello':
+        if (this.role === 'host') this.handleHelloMessage(link, msg);
         return;
-      }
-      const dVa = Number(msg.dVa);
-      const dVr = Number(msg.dVr);
-      const dYaw = Number(msg.dYaw);
-      const hitMag = Number(msg.hitMag);
-      if (!Number.isFinite(dVa) || !Number.isFinite(dVr) || !Number.isFinite(dYaw) || !Number.isFinite(hitMag)) {
+      case 'peer_update':
+        if (this.role === 'host') this.handlePeerUpdateMessage(link, msg);
         return;
-      }
-      const now = performance.now();
-      const prevRecv = this.lastBumpRecvBySender.get(fromSlot) ?? 0;
-      if (now - prevRecv < 50) return;
-      this.lastBumpRecvBySender.set(fromSlot, now);
-
-      const cleanMsg: P2PControlMessage = {
-        type: 'bump',
-        fromSlot,
-        targetSlot,
-        dVa: Math.max(-16, Math.min(16, dVa)),
-        dVr: Math.max(-12, Math.min(12, dVr)),
-        dYaw: Math.max(-4.5, Math.min(4.5, dYaw)),
-        hitMag: Math.max(0.15, Math.min(0.95, hitMag)),
-      };
-
-      if (targetSlot === this.localSlot) {
-        this.callbacks.onBump?.({
-          fromSlot: cleanMsg.fromSlot,
-          dVa: cleanMsg.dVa,
-          dVr: cleanMsg.dVr,
-          dYaw: cleanMsg.dYaw,
-          hitMag: cleanMsg.hitMag,
-        });
-      } else if (this.role === 'host') {
-        for (const other of this.links.values()) {
-          if (other.slot === targetSlot) {
-            this.sendControl(other, cleanMsg);
-            break;
-          }
-        }
-      }
-      return;
-    }
-
-    if (msg.type === 'return_lobby' && this.role === 'guest') {
-      if (!link.isHost) return;
-      this.callbacks.onReturnLobby();
+      case 'lobby_state':
+        if (this.role === 'guest') this.handleLobbyStateMessage(link, msg);
+        return;
+      case 'ping':
+        this.handlePingMessage(link, msg);
+        return;
+      case 'pong':
+        this.handlePongMessage(link, msg);
+        return;
+      case 'start_race':
+        if (this.role === 'guest') this.handleStartRaceMessage(link, msg);
+        return;
+      case 'finish_report':
+        this.handleFinishReportMessage(link, msg);
+        return;
+      case 'bump':
+        this.handleBumpMessage(link, msg);
+        return;
+      case 'return_lobby':
+        if (this.role === 'guest' && link.isHost) this.callbacks.onReturnLobby();
+        return;
     }
   }
 
@@ -1255,13 +1359,13 @@ export class P2PRaceSession {
           this.sendControl(link, { type: 'ping', t0: now, hostNow: now });
         }
       }
-    }, 1500) as unknown as number;
+    }, 1500);
   }
 
   // ==================== ZERO-SERVER ATPROTO JETSTREAM SIGNALING ====================
 
-  private openSignalingJetstream(): void {
-    if (typeof WebSocket === 'undefined') return;
+  private openSignalingJetstream(): Promise<void> {
+    if (typeof WebSocket === 'undefined') return Promise.resolve();
     if (this.signalWs) {
       try {
         this.signalWs.close();
@@ -1271,7 +1375,7 @@ export class P2PRaceSession {
       this.signalWs = null;
     }
     const base = this.endpoints.jetstreamUrl || DEFAULT_JETSTREAM_URL;
-    if (!base) return;
+    if (!base) return Promise.resolve();
     const sep = base.includes('?') ? '&' : '?';
     const wsUrl = `${base}${sep}wantedCollections=${encodeURIComponent(ATPROTO_SIGNAL_NSID)}`;
 
@@ -1279,6 +1383,19 @@ export class P2PRaceSession {
     this.signalWs = ws;
     ws.addEventListener('message', (ev) => {
       void this.handleSignalingJetstreamFrame(String(ev.data));
+    });
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(done, 2500);
+      ws.addEventListener('open', done, { once: true });
+      ws.addEventListener('error', done, { once: true });
+      ws.addEventListener('close', done, { once: true });
     });
   }
 
@@ -1357,7 +1474,7 @@ export class P2PRaceSession {
           }
           this.emitState();
         }
-      }, 15_000) as unknown as number;
+      }, 15_000);
 
       pc.addEventListener('datachannel', (ev) => {
         const ch = ev.channel;

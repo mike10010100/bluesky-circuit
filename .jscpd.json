@@ -1,0 +1,12 @@
+{
+  "threshold": 1.5,
+  "minLines": 12,
+  "minTokens": 80,
+  "reporters": ["consoleFull"],
+  "path": ["src", "referee-worker/src"],
+  "ignore": [
+    "**/*.css",
+    "src/content/tracks/**",
+    "src/content/cars/**"
+  ]
+}

@@ -17,9 +17,9 @@ export const DUALSENSE_BT_CRC_SEED = 0xa2;
 
 // Mainline Linux `hid-playstation.c` & SDL3 `SDL_hidapi_ps5.c` verified output report flags:
 export const DS5_FLAG0_COMPATIBLE_VIBRATION = 0x01; // Legacy DS4 rumble emulation (fw < 0x0221)
-export const DS5_FLAG0_HAPTICS_SELECT = 0x02;       // Required to drive VCA chassis motors via HID
-export const DS5_FLAG0_RIGHT_TRIGGER = 0x04;        // R2 adaptive trigger motor
-export const DS5_FLAG0_LEFT_TRIGGER = 0x08;         // L2 adaptive trigger motor
+export const DS5_FLAG0_HAPTICS_SELECT = 0x02; // Required to drive VCA chassis motors via HID
+const DS5_FLAG0_RIGHT_TRIGGER = 0x04; // R2 adaptive trigger motor
+const DS5_FLAG0_LEFT_TRIGGER = 0x08; // L2 adaptive trigger motor
 export const DS5_FLAG0_TRIGGERS_ONLY = DS5_FLAG0_RIGHT_TRIGGER | DS5_FLAG0_LEFT_TRIGGER;
 // common[1] (`valid_flag1`): Lightbar RGB & 5-LED player indicator strip
 export const DS5_FLAG1_LIGHTBAR = 0x04;
@@ -46,14 +46,14 @@ export interface DualSenseStatus {
 }
 
 export interface DualSenseRumbleState {
-  left: number;   // 0..255 deep low-frequency left grip VCA
-  right: number;  // 0..255 crisp high-frequency right grip VCA
+  left: number; // 0..255 deep low-frequency left grip VCA
+  right: number; // 0..255 crisp high-frequency right grip VCA
   useV2?: boolean;
 }
 
 export interface DualSenseLedState {
   rgb: [number, number, number]; // 0..255 touchpad lightbar RGB
-  playerMask: number;            // 5-bit LED mask (0x00..0x1f), instant bit 0x20 applied automatically
+  playerMask: number; // 5-bit LED mask (0x00..0x1f), instant bit 0x20 applied automatically
 }
 
 export type DualSenseDemoCue = 'curbs' | 'gravel' | 'shift' | 'boost' | 'impact' | 'grip-drop';
@@ -67,7 +67,7 @@ export interface DualSenseTriggerPair {
 }
 
 // Minimal WebHID typings so TypeScript compiles cleanly without extra @types packages
-export interface WebHIDCollectionInfo {
+interface WebHIDCollectionInfo {
   usagePage: number;
   usage: number;
   inputReports?: Array<{
@@ -93,10 +93,13 @@ export interface WebHIDDeviceLike {
   collections: WebHIDCollectionInfo[];
   open(): Promise<void>;
   close(): Promise<void>;
-  sendReport(reportId: number, data: Uint8Array<ArrayBufferLike>): Promise<void>;
+  sendReport(reportId: number, data: Uint8Array): Promise<void>;
   receiveFeatureReport(reportId: number): Promise<DataView>;
   addEventListener?(type: 'inputreport', listener: (ev: WebHIDInputReportEventLike) => void): void;
-  removeEventListener?(type: 'inputreport', listener: (ev: WebHIDInputReportEventLike) => void): void;
+  removeEventListener?(
+    type: 'inputreport',
+    listener: (ev: WebHIDInputReportEventLike) => void,
+  ): void;
 }
 
 interface WebHIDLike {
@@ -109,8 +112,14 @@ interface WebHIDLike {
       usage?: number;
     }>;
   }): Promise<WebHIDDeviceLike[]>;
-  addEventListener(type: 'connect' | 'disconnect', listener: (ev: { device: WebHIDDeviceLike }) => void): void;
-  removeEventListener(type: 'connect' | 'disconnect', listener: (ev: { device: WebHIDDeviceLike }) => void): void;
+  addEventListener(
+    type: 'connect' | 'disconnect',
+    listener: (ev: { device: WebHIDDeviceLike }) => void,
+  ): void;
+  removeEventListener(
+    type: 'connect' | 'disconnect',
+    listener: (ev: { device: WebHIDDeviceLike }) => void,
+  ): void;
 }
 
 function getWebHID(): WebHIDLike | null {
@@ -156,7 +165,10 @@ const CRC32_TABLE = (() => {
  * Compute standard IEEE-802.3 CRC32 over prefixBytes followed by payloadSlice.
  * For DualSense Bluetooth Output Report 0x31, prefixBytes = [0xA2, 0x31].
  */
-export function computeDualSenseCrc32(prefixBytes: readonly number[], payloadSlice: Uint8Array): number {
+export function computeDualSenseCrc32(
+  prefixBytes: readonly number[],
+  payloadSlice: Uint8Array,
+): number {
   let crc = 0xffffffff;
   for (let i = 0; i < prefixBytes.length; i++) {
     crc = (crc >>> 8) ^ CRC32_TABLE[(crc ^ (prefixBytes[i] & 0xff)) & 0xff];
@@ -240,7 +252,11 @@ export function encodeTriggerSlopeFeedback(
 /**
  * Official Weapon / Detent break mode (0x25) — kept for discrete mechanical effects when needed.
  */
-export function encodeTriggerWeapon(startZone: number, endZone: number, strength: number): Uint8Array {
+export function encodeTriggerWeapon(
+  startZone: number,
+  endZone: number,
+  strength: number,
+): Uint8Array {
   const sPos = clampInt(startZone, 2, 7);
   const ePos = clampInt(endZone, sPos + 1, 8);
   const str = clampInt(strength, 0, 8);
@@ -296,7 +312,9 @@ export function encodeTriggerVibration(
 /**
  * Detect DualSense USB vs Bluetooth transport from WebHID collection descriptors.
  */
-export function detectDualSenseTransport(device: Pick<WebHIDDeviceLike, 'collections'>): DualSenseTransport {
+export function detectDualSenseTransport(
+  device: Pick<WebHIDDeviceLike, 'collections'>,
+): DualSenseTransport {
   for (const c of device.collections ?? []) {
     if (c.outputReports?.some((r) => r.reportId === DUALSENSE_BT_OUTPUT_REPORT_ID)) {
       return 'bluetooth';
@@ -379,11 +397,11 @@ export function buildDualSenseTriggerReport(
     data[off + 46] = clampInt(leds.rgb[2], 0, 255);
   }
 
-  data[off + 0] = flag0;                   // valid_flag0
-  data[off + 1] = flag1;                   // valid_flag1 (lightbar + 5-LED RPM strip when provided)
+  data[off + 0] = flag0; // valid_flag0
+  data[off + 1] = flag1; // valid_flag1 (lightbar + 5-LED RPM strip when provided)
   data.set(r2Block.subarray(0, 11), off + 10); // common[10..20] = R2 trigger
   data.set(l2Block.subarray(0, 11), off + 21); // common[21..31] = L2 trigger
-  data[off + 38] = flag2;                  // valid_flag2 (`ucEnableBits3` in SDL3 / `valid_flag2` in Linux)
+  data[off + 38] = flag2; // valid_flag2 (`ucEnableBits3` in SDL3 / `valid_flag2` in Linux)
 
   if (isBt) {
     const crc = computeDualSenseCrc32(
@@ -457,7 +475,11 @@ export function computeDualSenseTelemetryLeds(
   if (car.padBoostTimer > 0) {
     const pulse = Math.sin(nowMs * 0.045) * 0.5 + 0.5;
     return {
-      rgb: [Math.round(255 * pulse), Math.round(230 + 25 * (1 - pulse)), Math.round(255 * (1 - pulse))],
+      rgb: [
+        Math.round(255 * pulse),
+        Math.round(230 + 25 * (1 - pulse)),
+        Math.round(255 * (1 - pulse)),
+      ],
       playerMask: 0x1f,
     };
   }
@@ -520,7 +542,12 @@ export function computeDualSenseTriggerEffects(
   ctx: DualSenseTriggerContext = {},
 ): DualSenseTriggerPair {
   const triggerIntensity = clamp01(settings.triggerResistanceIntensity ?? 0.55);
-  if (isPaused || !settings.hapticsEnabled || triggerIntensity <= 0.01 || ctx.phase === 'finished') {
+  if (
+    isPaused ||
+    !settings.hapticsEnabled ||
+    triggerIntensity <= 0.01 ||
+    ctx.phase === 'finished'
+  ) {
     return {
       r2: encodeTriggerOff(),
       l2: encodeTriggerOff(),
@@ -537,11 +564,15 @@ export function computeDualSenseTriggerEffects(
   const isGravel = activeSurface === 'gravel';
 
   // Compute real-time tire grip factor (0.20..1.0): drops unmistakably when traction breaks!
-  const surfaceGrip = (car.offTrack ? 0.54 : isIce ? 0.50 : isGravel ? 0.72 : 1.0) * (car.inPuddle ? 0.58 : 1.0);
+  const surfaceGrip =
+    (car.offTrack ? 0.54 : isIce ? 0.5 : isGravel ? 0.72 : 1.0) * (car.inPuddle ? 0.58 : 1.0);
   const slipLoss = clamp01((car.tireSlip - 0.22) / 0.72);
   const driftLoss = car.isDrifting ? clamp01(Math.abs(car.slipAngle) / 0.48) * 0.58 : 0;
   const spinLoss = clamp01(car.spinFactor) * 0.76;
-  const dynamicGrip = Math.max(0.20, surfaceGrip * (1 - Math.max(slipLoss * 0.64, driftLoss, spinLoss)));
+  const dynamicGrip = Math.max(
+    0.2,
+    surfaceGrip * (1 - Math.max(slipLoss * 0.64, driftLoss, spinLoss)),
+  );
 
   const scaleForce = (raw0to8: number): number => clampInt(raw0to8 * triggerIntensity, 0, 8);
 
@@ -556,7 +587,8 @@ export function computeDualSenseTriggerEffects(
 
   const r2StartRaw = (0.85 + massBias * 0.35) * dynamicGrip;
   const r2EndRaw =
-    (2.5 + speedNorm * 2.0 + rpmNorm * 1.0 + massBias + aeroBias + boostFirm + shiftCatch) * dynamicGrip;
+    (2.5 + speedNorm * 2.0 + rpmNorm * 1.0 + massBias + aeroBias + boostFirm + shiftCatch) *
+    dynamicGrip;
 
   const r2Zones = new Array<number>(10).fill(0);
   let r2Peak = 0;
@@ -572,8 +604,8 @@ export function computeDualSenseTriggerEffects(
   const r2 = r2Peak <= 0 ? encodeTriggerOff() : encodeTriggerMultiFeedback(r2Zones);
 
   // ---------- L2: 10-ZONE PROGRESSIVE HYDRAULIC BRAKE PEDAL (PURE 0x21, SOFTENS ON LOCKUP / LOW GRIP) ----------
-  const brakeLockSoften = car.braking && car.tireSlip > 0.52 ? 0.70 : 1.0;
-  const l2Grip = Math.max(0.30, surfaceGrip * brakeLockSoften * (1 - spinLoss * 0.52));
+  const brakeLockSoften = car.braking && car.tireSlip > 0.52 ? 0.7 : 1.0;
+  const l2Grip = Math.max(0.3, surfaceGrip * brakeLockSoften * (1 - spinLoss * 0.52));
   const l2StartRaw = (0.9 + speedNorm * 0.85) * l2Grip;
   const l2EndRaw = (2.8 + speedNorm * 4.3) * l2Grip;
 
@@ -594,13 +626,143 @@ export function computeDualSenseTriggerEffects(
     l2,
     r2EndForce: r2Peak,
     l2EndForce: l2Peak,
-    highPriority: Boolean(ctx.shiftKickActive || car.boostTimer > 0 || car.padBoostTimer > 0),
+    highPriority: (ctx.shiftKickActive ?? false) || car.boostTimer > 0 || car.padBoostTimer > 0,
   };
+}
+
+interface DualSenseDemoCueFrame {
+  left: number;
+  right: number;
+  r2: Uint8Array;
+  l2: Uint8Array;
+  leds: DualSenseLedState;
+}
+
+function defaultDemoCueFrame(): DualSenseDemoCueFrame {
+  return {
+    left: 0,
+    right: 0,
+    r2: encodeTriggerOff(),
+    l2: encodeTriggerOff(),
+    leds: { rgb: [14, 110, 255], playerMask: 0x04 },
+  };
+}
+
+function evalCurbsDemoCue(elapsed: number): DualSenseDemoCueFrame {
+  const frame = defaultDemoCueFrame();
+  // Alternating left/right sawtooth painted curb blocks with crisp silent gaps
+  const block = Math.floor(elapsed / 85);
+  const phase = (elapsed % 85) / 85;
+  if (phase < 0.55) {
+    const isLeft = block < 5;
+    frame.left = isLeft ? 0.78 : 0.42;
+    frame.right = isLeft ? 0.44 : 0.84;
+    frame.leds = { rgb: [255, 50, 45], playerMask: isLeft ? 0x03 : 0x18 };
+  }
+  return frame;
+}
+
+function evalGravelDemoCue(elapsed: number, tInt: number): DualSenseDemoCueFrame {
+  const pebble = Math.pow(Math.abs(Math.sin(elapsed * 0.095) * Math.cos(elapsed * 0.043)), 1.6);
+  const f = clampInt(3.8 * tInt, 0, 8);
+  return {
+    left: 0.24 + pebble * 0.34,
+    right: 0.3 + pebble * 0.56,
+    r2: f > 0 ? encodeTriggerSlopeFeedback(1, 8, Math.max(1, f - 2), f) : encodeTriggerOff(),
+    l2: encodeTriggerOff(),
+    leds: { rgb: [255, 118, 28], playerMask: 0x0e },
+  };
+}
+
+function evalShiftDemoCue(elapsed: number): DualSenseDemoCueFrame {
+  const frame = defaultDemoCueFrame();
+  if (elapsed < 45) {
+    frame.left = 0.78;
+    frame.right = 0.42;
+    frame.leds = { rgb: [255, 215, 0], playerMask: 0x1f };
+  } else if (elapsed > 75 && elapsed < 150) {
+    frame.left = 0.48 * (1 - (elapsed - 75) / 75);
+    frame.right = 0.22;
+  } else if (elapsed > 260 && elapsed < 310) {
+    frame.left = 0.85;
+    frame.right = 0.48;
+    frame.leds = { rgb: [255, 30, 35], playerMask: 0x1f };
+  }
+  return frame;
+}
+
+function evalBoostDemoCue(elapsed: number, tInt: number): DualSenseDemoCueFrame {
+  const ramp = clamp01(elapsed / 120);
+  const pulse = 0.75 + 0.25 * Math.sin(elapsed * 0.07);
+  const f = clampInt(6.5 * tInt, 0, 8);
+  return {
+    left: (elapsed < 120 ? 0.85 : 0.38) * pulse,
+    right: (0.48 + 0.22 * ramp) * pulse,
+    r2: f > 0 ? encodeTriggerSlopeFeedback(1, 8, Math.max(1, f - 3), f) : encodeTriggerOff(),
+    l2: encodeTriggerOff(),
+    leds: { rgb: [0, 245, 255], playerMask: 0x1f },
+  };
+}
+
+function evalImpactDemoCue(elapsed: number): DualSenseDemoCueFrame {
+  const frame = defaultDemoCueFrame();
+  if (elapsed < 40) {
+    frame.left = 1.0;
+    frame.right = 0.92;
+    frame.leds = { rgb: [255, 25, 25], playerMask: 0x1f };
+  } else if (elapsed < 180) {
+    const decay = 1 - (elapsed - 40) / 140;
+    frame.left = 0.58 * decay * decay;
+    frame.right = 0.72 * decay;
+  }
+  return frame;
+}
+
+function evalGripDropDemoCue(elapsed: number, tInt: number): DualSenseDemoCueFrame {
+  // First 420ms: high-grip planted R2 weight -> next 460ms: sudden traction-drop softening + drift body hum!
+  const slipping = elapsed > 420;
+  const rawEnd = slipping ? 2.1 : 6.6;
+  const fEnd = clampInt(rawEnd * tInt, 0, 8);
+  const fStart = clampInt((slipping ? 0.6 : 1.6) * tInt, 0, fEnd);
+  const trig = fEnd > 0 ? encodeTriggerSlopeFeedback(1, 8, fStart, fEnd) : encodeTriggerOff();
+  return {
+    left: slipping ? 0.34 : 0,
+    right: slipping ? 0.64 : 0,
+    r2: trig,
+    l2: trig,
+    leds: slipping
+      ? { rgb: [255, 195, 0], playerMask: 0x0e }
+      : { rgb: [0, 185, 255], playerMask: 0x1f },
+  };
+}
+
+function computeDemoCueFrame(
+  cue: DualSenseDemoCue,
+  elapsed: number,
+  tInt: number,
+): DualSenseDemoCueFrame {
+  switch (cue) {
+    case 'curbs':
+      return evalCurbsDemoCue(elapsed);
+    case 'gravel':
+      return evalGravelDemoCue(elapsed, tInt);
+    case 'shift':
+      return evalShiftDemoCue(elapsed);
+    case 'boost':
+      return evalBoostDemoCue(elapsed, tInt);
+    case 'impact':
+      return evalImpactDemoCue(elapsed);
+    case 'grip-drop':
+      return evalGripDropDemoCue(elapsed, tInt);
+    default:
+      return defaultDemoCueFrame();
+  }
 }
 
 // ==================== WEBHID DUALSENSE CONTROLLER MANAGER ====================
 
 export function isDualSenseGamepadId(id: string): boolean {
+  if (/xbox|xinput|microsoft|045e|nintendo|057e/i.test(id)) return false;
   return /dualsense|054c.*0ce6|054c.*0df2|ps5|wireless controller/i.test(id);
 }
 
@@ -785,7 +947,8 @@ export class DualSenseWebHidManager {
         this.pulseTestEffect(triggerIntensity, rumbleIntensity);
       }
     } catch (err) {
-      this.lastError = err instanceof Error ? err.message : 'Failed to open DualSense WebHID device.';
+      this.lastError =
+        err instanceof Error ? err.message : 'Failed to open DualSense WebHID device.';
       this.notify();
     }
     return this.getStatus();
@@ -924,86 +1087,15 @@ export class DualSenseWebHidManager {
         return;
       }
 
-      let left = 0;
-      let right = 0;
-      let r2 = encodeTriggerOff();
-      let l2 = encodeTriggerOff();
-      let leds: DualSenseLedState = { rgb: [14, 110, 255], playerMask: 0x04 };
-
-      if (cue === 'curbs') {
-        // Alternating left/right sawtooth painted curb blocks with crisp silent gaps
-        const block = Math.floor(elapsed / 85);
-        const phase = (elapsed % 85) / 85;
-        const onBlock = phase < 0.55;
-        if (onBlock) {
-          const isLeft = block < 5;
-          left = isLeft ? 0.78 : 0.42;
-          right = isLeft ? 0.44 : 0.84;
-          leds = { rgb: [255, 50, 45], playerMask: isLeft ? 0x03 : 0x18 };
-        }
-      } else if (cue === 'gravel') {
-        const pebble = Math.pow(Math.abs(Math.sin(elapsed * 0.095) * Math.cos(elapsed * 0.043)), 1.6);
-        left = 0.24 + pebble * 0.34;
-        right = 0.30 + pebble * 0.56;
-        const f = clampInt(3.8 * tInt, 0, 8);
-        r2 = f > 0 ? encodeTriggerSlopeFeedback(1, 8, Math.max(1, f - 2), f) : encodeTriggerOff();
-        leds = { rgb: [255, 118, 28], playerMask: 0x0e };
-      } else if (cue === 'shift') {
-        if (elapsed < 45) {
-          left = 0.78;
-          right = 0.42;
-          leds = { rgb: [255, 215, 0], playerMask: 0x1f };
-        } else if (elapsed > 75 && elapsed < 150) {
-          left = 0.48 * (1 - (elapsed - 75) / 75);
-          right = 0.22;
-        } else if (elapsed > 260 && elapsed < 310) {
-          left = 0.85;
-          right = 0.48;
-          leds = { rgb: [255, 30, 35], playerMask: 0x1f };
-        }
-      } else if (cue === 'boost') {
-        const ramp = clamp01(elapsed / 120);
-        const pulse = 0.75 + 0.25 * Math.sin(elapsed * 0.07);
-        left = (elapsed < 120 ? 0.85 : 0.38) * pulse;
-        right = (0.48 + 0.22 * ramp) * pulse;
-        const f = clampInt(6.5 * tInt, 0, 8);
-        r2 = f > 0 ? encodeTriggerSlopeFeedback(1, 8, Math.max(1, f - 3), f) : encodeTriggerOff();
-        leds = { rgb: [0, 245, 255], playerMask: 0x1f };
-      } else if (cue === 'impact') {
-        if (elapsed < 40) {
-          left = 1.0;
-          right = 0.92;
-          leds = { rgb: [255, 25, 25], playerMask: 0x1f };
-        } else if (elapsed < 180) {
-          const decay = 1 - (elapsed - 40) / 140;
-          left = 0.58 * decay * decay;
-          right = 0.72 * decay;
-        }
-      } else if (cue === 'grip-drop') {
-        // First 420ms: high-grip planted R2 weight -> next 460ms: sudden traction-drop softening + drift body hum!
-        const slipping = elapsed > 420;
-        const rawEnd = slipping ? 2.1 : 6.6;
-        const fEnd = clampInt(rawEnd * tInt, 0, 8);
-        const fStart = clampInt((slipping ? 0.6 : 1.6) * tInt, 0, fEnd);
-        r2 = fEnd > 0 ? encodeTriggerSlopeFeedback(1, 8, fStart, fEnd) : encodeTriggerOff();
-        l2 = r2;
-        if (slipping) {
-          left = 0.34;
-          right = 0.64;
-          leds = { rgb: [255, 195, 0], playerMask: 0x0e };
-        } else {
-          leds = { rgb: [0, 185, 255], playerMask: 0x1f };
-        }
-      }
-
+      const frame = computeDemoCueFrame(cue, elapsed, tInt);
       void this.sendOutput(
-        r2,
-        l2,
-        mapDualSenseVcaMotor(left * rInt),
-        mapDualSenseVcaMotor(right * rInt),
+        frame.r2,
+        frame.l2,
+        mapDualSenseVcaMotor(frame.left * rInt),
+        mapDualSenseVcaMotor(frame.right * rInt),
         true,
         now,
-        leds,
+        frame.leds,
       );
     };
 

@@ -6,7 +6,8 @@ export const TRACK_CUPS: TrackCupDefinition[] = [
     name: 'COASTAL SUN CUP',
     theme: 'coastal',
     region: 'MEDITERRANEAN & PACIFIC',
-    description: 'Vibrant Sega blue skies, turquoise coves, palm-lined straights & cliffside sweepers',
+    description:
+      'Vibrant Sega blue skies, turquoise coves, palm-lined straights & cliffside sweepers',
   },
   {
     id: 'alpine-cup',
@@ -20,49 +21,56 @@ export const TRACK_CUPS: TrackCupDefinition[] = [
     name: 'NEO-TOKYO CUP',
     theme: 'neotokyo',
     region: 'TOKYO BAY EXPRESSWAY',
-    description: 'Wet midnight tarmac, blazing neon skybridges, towering skyline canyons & overpasses',
+    description:
+      'Wet midnight tarmac, blazing neon skybridges, towering skyline canyons & overpasses',
   },
   {
     id: 'europe-cup',
     name: 'OLD EUROPE CUP',
     theme: 'europe',
     region: 'MONTE CARLO TO TUSCANY',
-    description: 'Golden-hour heritage GP circuits, stone aqueducts, cypress hills & technical chicanes',
+    description:
+      'Golden-hour heritage GP circuits, stone aqueducts, cypress hills & technical chicanes',
   },
   {
     id: 'americana-cup',
     name: 'AMERICANA CUP',
     theme: 'americana',
     region: 'RED ROCK & PACIFIC COAST',
-    description: 'High-banked superspeedways, sandstone canyon mesas, suspension bridges & coastal cliffs',
+    description:
+      'High-banked superspeedways, sandstone canyon mesas, suspension bridges & coastal cliffs',
   },
   {
     id: 'outback-cup',
     name: 'OUTBACK & DUNES CUP',
     theme: 'outback',
     region: 'RED CENTRE & SAHARA',
-    description: 'Fiery amber sunsets, sweeping golden dunes, wind-farm ridges & dusty drift hairpins',
+    description:
+      'Fiery amber sunsets, sweeping golden dunes, wind-farm ridges & dusty drift hairpins',
   },
   {
     id: 'frost-cup',
     name: 'FROST & BOREALIS CUP',
     theme: 'frost',
     region: 'ARCTIC CIRCLE & FJORDS',
-    description: 'Glowing Aurora Borealis skies, crisp falling snow, glacier monoliths & icy high-speed bends',
+    description:
+      'Glowing Aurora Borealis skies, crisp falling snow, glacier monoliths & icy high-speed bends',
   },
   {
     id: 'fantasy-cup',
     name: 'ARCADE FANTASY CUP',
     theme: 'fantasy',
     region: 'SKYWAY & CYBER HORIZON',
-    description: 'Elevated cloud-piercing skyways, neon energy rings, volcanic rims & orbital speed loops',
+    description:
+      'Elevated cloud-piercing skyways, neon energy rings, volcanic rims & orbital speed loops',
   },
   {
     id: 'stunt-cup',
     name: 'HYPER STUNT CUP',
     theme: 'fantasy',
     region: 'LOOPS · JUMPS · DRAWBRIDGES · SPLITS',
-    description: 'Unhinged stunt circuits — 360° loops, 76° wall-rides, glass tubes, drawbridges, chasm leaps & smashable shortcuts!',
+    description:
+      'Unhinged stunt circuits — 360° loops, 76° wall-rides, glass tubes, drawbridges, chasm leaps & smashable shortcuts!',
     isStunt: true,
   },
 ];
@@ -150,7 +158,7 @@ export const TRACK_THEMES: Record<TrackThemeId, TrackThemePalette> = {
     skyMid: '#5899e8',
     skyHorizon: '#ffd6a5',
     sunColor: '#ffe0a3',
-    sunDirection: { x: 0.72, y: 0.34, z: -0.60 },
+    sunDirection: { x: 0.72, y: 0.34, z: -0.6 },
     sunIntensity: 1.38,
     ambientSky: '#a8d1ff',
     ambientGround: '#7a6f45',
@@ -205,7 +213,7 @@ export const TRACK_THEMES: Record<TrackThemeId, TrackThemePalette> = {
     ambientSky: '#ff9f68',
     ambientGround: '#8c4420',
     fogColor: '#f59a52',
-    fogDensity: 0.00070,
+    fogDensity: 0.0007,
     groundColor: '#dc7c38',
     groundAccent: '#b85322',
     asphaltColor: '#594f56',

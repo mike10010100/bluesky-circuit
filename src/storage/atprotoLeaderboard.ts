@@ -20,7 +20,11 @@ import {
   validateAtprotoLapValue,
   type AtprotoEndpoints,
 } from './atprotoAuth';
-import { ATPROTO_LAP_NSID, LocalLeaderboardProvider, type LeaderboardProvider } from './leaderboard';
+import {
+  ATPROTO_LAP_NSID,
+  LocalLeaderboardProvider,
+  type LeaderboardProvider,
+} from './leaderboard';
 
 const CACHE_DB_NAME = 'bluesky_circuit_atproto_cache_v1';
 const CACHE_DB_VERSION = 5;
@@ -38,10 +42,10 @@ const JETSTREAM_DID_THROTTLE_MS = 5_000;
  * - Automatic HTTP 429 rate-limit circuit breaker
  * - Following-first priority ordering (your own DID + your Bluesky follows sync FIRST!)
  */
-export const DEFAULT_MAX_CONCURRENT_FETCHES = 6;
-export const DEFAULT_MAX_REPOS_PER_SYNC = 48;
-export const DEFAULT_REPO_CACHE_TTL_MS = 10 * 60 * 1000;
-export const DEFAULT_MAX_ENTRIES_PER_TRACK = 100;
+const DEFAULT_MAX_CONCURRENT_FETCHES = 6;
+const DEFAULT_MAX_REPOS_PER_SYNC = 48;
+const DEFAULT_REPO_CACHE_TTL_MS = 10 * 60 * 1000;
+const DEFAULT_MAX_ENTRIES_PER_TRACK = 100;
 
 export interface SyncedRepoMeta {
   did: string;
@@ -129,7 +133,7 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
 
   private jetstreamWs: WebSocket | null = null;
   private jetstreamEnabled = false;
-  private reconnectTimer: number | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
   private liveListeners = new Set<(ev: LiveJetstreamEvent) => void>();
   private pdsCooldowns = new Map<string, number>(); // per-PDS-origin 429 cooldown (never bricks honest PDSes!)
@@ -187,24 +191,28 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
     this.dbPromise = new Promise<IDBDatabase | null>((resolve) => {
       try {
         const req = indexedDB.open(CACHE_DB_NAME, CACHE_DB_VERSION);
-        req.onupgradeneeded = (ev) => {
-          const db = req.result;
-          if (!db.objectStoreNames.contains(STORE_RECORDS)) {
-            const store = db.createObjectStore(STORE_RECORDS, { keyPath: 'id' });
-            store.createIndex('by_track', 'trackId', { unique: false });
-            store.createIndex('by_did', 'did', { unique: false });
-          } else if (ev.oldVersion < 3) {
-            // Re-verify cached global records under v3 strict kinematic anti-cheat gate
-            req.transaction?.objectStore(STORE_RECORDS).clear();
-          }
-          if (!db.objectStoreNames.contains(STORE_REPOS)) {
-            db.createObjectStore(STORE_REPOS, { keyPath: 'did' });
-          } else if (ev.oldVersion < 3) {
-            req.transaction?.objectStore(STORE_REPOS).clear();
-          }
-        };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => resolve(null);
+        req.addEventListener(
+          'upgradeneeded',
+          (ev) => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(STORE_RECORDS)) {
+              const store = db.createObjectStore(STORE_RECORDS, { keyPath: 'id' });
+              store.createIndex('by_track', 'trackId', { unique: false });
+              store.createIndex('by_did', 'did', { unique: false });
+            } else if (ev.oldVersion < 3) {
+              // Re-verify cached global records under v3 strict kinematic anti-cheat gate
+              req.transaction?.objectStore(STORE_RECORDS).clear();
+            }
+            if (!db.objectStoreNames.contains(STORE_REPOS)) {
+              db.createObjectStore(STORE_REPOS, { keyPath: 'did' });
+            } else if (ev.oldVersion < 3) {
+              req.transaction?.objectStore(STORE_REPOS).clear();
+            }
+          },
+          { once: true },
+        );
+        req.addEventListener('success', () => resolve(req.result), { once: true });
+        req.addEventListener('error', () => resolve(null), { once: true });
       } catch {
         resolve(null);
       }
@@ -224,8 +232,8 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
         try {
           const tx = db.transaction(STORE_RECORDS, 'readwrite');
           tx.objectStore(STORE_RECORDS).put(normalized);
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => resolve();
+          tx.addEventListener('complete', () => resolve(), { once: true });
+          tx.addEventListener('error', () => resolve(), { once: true });
         } catch {
           resolve();
         }
@@ -242,8 +250,8 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
       try {
         const tx = db.transaction(STORE_RECORDS, 'readwrite');
         tx.objectStore(STORE_RECORDS).delete(uri);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
+        tx.addEventListener('complete', () => resolve(), { once: true });
+        tx.addEventListener('error', () => resolve(), { once: true });
       } catch {
         resolve();
       }
@@ -260,8 +268,10 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
         const tx = db.transaction(STORE_RECORDS, 'readonly');
         const idx = tx.objectStore(STORE_RECORDS).index('by_track');
         const req = idx.getAll(IDBKeyRange.only(trackId));
-        req.onsuccess = () => resolve((req.result as LapRecord[]) ?? []);
-        req.onerror = () => resolve([]);
+        req.addEventListener('success', () => resolve((req.result as LapRecord[]) ?? []), {
+          once: true,
+        });
+        req.addEventListener('error', () => resolve([]), { once: true });
       } catch {
         resolve([]);
       }
@@ -309,8 +319,8 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
         for (const d of toDrop) {
           if (d.id) store.delete(d.id);
         }
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
+        tx.addEventListener('complete', () => resolve(), { once: true });
+        tx.addEventListener('error', () => resolve(), { once: true });
       } catch {
         resolve();
       }
@@ -326,8 +336,10 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
       try {
         const tx = db.transaction(STORE_REPOS, 'readonly');
         const req = tx.objectStore(STORE_REPOS).get(did);
-        req.onsuccess = () => resolve((req.result as SyncedRepoMeta) ?? null);
-        req.onerror = () => resolve(null);
+        req.addEventListener('success', () => resolve((req.result as SyncedRepoMeta) ?? null), {
+          once: true,
+        });
+        req.addEventListener('error', () => resolve(null), { once: true });
       } catch {
         resolve(null);
       }
@@ -344,8 +356,8 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
       try {
         const tx = db.transaction(STORE_REPOS, 'readwrite');
         tx.objectStore(STORE_REPOS).put(meta);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
+        tx.addEventListener('complete', () => resolve(), { once: true });
+        tx.addEventListener('error', () => resolve(), { once: true });
       } catch {
         resolve();
       }
@@ -359,8 +371,10 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
       try {
         const tx = db.transaction(STORE_REPOS, 'readonly');
         const req = tx.objectStore(STORE_REPOS).count();
-        req.onsuccess = () => resolve(req.result ?? this.memRepos.size);
-        req.onerror = () => resolve(this.memRepos.size);
+        req.addEventListener('success', () => resolve(req.result ?? this.memRepos.size), {
+          once: true,
+        });
+        req.addEventListener('error', () => resolve(this.memRepos.size), { once: true });
       } catch {
         resolve(this.memRepos.size);
       }
@@ -431,8 +445,7 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
             this.relayExhausted = true;
           }
         } catch (err) {
-          this.status.error =
-            err instanceof Error ? err.message : 'Could not reach ATProto Relay';
+          this.status.error = err instanceof Error ? err.message : 'Could not reach ATProto Relay';
         }
       }
 
@@ -577,7 +590,13 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
       const relevantCount = Math.max(this.relayDids.length, priorityDids.length);
       this.status.discoveredRepos = relevantCount;
       const cachedTotal = await this.countSyncedRepos();
-      this.status.syncedRepos = Math.min(cachedTotal, Math.max(relevantCount, cachedTotal > 0 && relevantCount === 0 ? cachedTotal : relevantCount));
+      this.status.syncedRepos = Math.min(
+        cachedTotal,
+        Math.max(
+          relevantCount,
+          cachedTotal > 0 && relevantCount === 0 ? cachedTotal : relevantCount,
+        ),
+      );
       this.status.hasMoreRepos = remainingUnsynced > 0 || !this.relayExhausted;
       this.status.lastSyncMs = Date.now();
     } finally {
@@ -751,7 +770,9 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
    * Import & deterministically re-simulate a raw `BSC2:` cryptographic 120 Hz input proof inside the Web Worker,
    * synthesizing its 100% authentic 20 Hz ghost trajectory directly from the real physics engine!
    */
-  async importInputProofCode(rawCode: string): Promise<{ record: LapRecord; ghost: GhostReplayData }> {
+  async importInputProofCode(
+    rawCode: string,
+  ): Promise<{ record: LapRecord; ghost: GhostReplayData }> {
     const trimmed = rawCode.trim();
     const res = await verifyInputProofAsync(trimmed, undefined, { includeSimulatedGhost: true });
     if (!res.ok || !res.simulatedGhost) {
@@ -813,7 +834,13 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
         includeSimulatedGhost: opts?.includeSimulatedGhost ?? false,
       });
       if (!simRes.ok) {
-        return { ok: false, reason: simRes.reason, replayVerified: false, liveAttested: false, tasSuspect: false };
+        return {
+          ok: false,
+          reason: simRes.reason,
+          replayVerified: false,
+          liveAttested: false,
+          tasSuspect: false,
+        };
       }
 
       let liveAttested = false;
@@ -844,11 +871,23 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
     }
 
     if (!rec.ghostCode) {
-      return { ok: false, reason: 'MISSING_GHOST_OR_PROOF', replayVerified: false, liveAttested: false, tasSuspect: false };
+      return {
+        ok: false,
+        reason: 'MISSING_GHOST_OR_PROOF',
+        replayVerified: false,
+        liveAttested: false,
+        tasSuspect: false,
+      };
     }
     const check = await verifyAtprotoLapRecord(rec);
     if (!check.ok) {
-      return { ok: false, reason: check.reason, replayVerified: false, liveAttested: false, tasSuspect: false };
+      return {
+        ok: false,
+        reason: check.reason,
+        replayVerified: false,
+        liveAttested: false,
+        tasSuspect: false,
+      };
     }
     return {
       ok: true,
@@ -949,7 +988,7 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
           this.reconnectTimer = setTimeout(() => {
             this.reconnectTimer = null;
             this.connectJetstream();
-          }, delayMs) as unknown as number;
+          }, delayMs);
         }
       });
 

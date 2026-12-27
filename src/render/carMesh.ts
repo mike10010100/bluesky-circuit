@@ -123,6 +123,8 @@ function resolveHeroArchetype(archetype: ChassisArchetype): HeroArchetype {
       return 'kei';
     case 'classicgp':
       return 'classicgp';
+    default:
+      return 'supercar';
   }
 }
 
@@ -164,7 +166,7 @@ function getHeadlightBeamTexture(): THREE.CanvasTexture {
     const grad = ctx.createLinearGradient(0, 0, 0, 64);
     grad.addColorStop(0.0, 'rgba(255, 255, 255, 0.95)');
     grad.addColorStop(0.28, 'rgba(255, 255, 255, 0.45)');
-    grad.addColorStop(0.70, 'rgba(255, 255, 255, 0.12)');
+    grad.addColorStop(0.7, 'rgba(255, 255, 255, 0.12)');
     grad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 4, 64);
@@ -293,7 +295,17 @@ function createTaperedBoxGeometry(s: TaperedBoxSpec): THREE.BufferGeometry {
 
   const positions: number[] = [];
   const uvs: number[] = [];
-  const pushTri = (a: number, b: number, c: number, ua: number, va: number, ub: number, vb: number, uc: number, vc: number) => {
+  const pushTri = (
+    a: number,
+    b: number,
+    c: number,
+    ua: number,
+    va: number,
+    ub: number,
+    vb: number,
+    uc: number,
+    vc: number,
+  ) => {
     positions.push(v[a][0], v[a][1], v[a][2], v[b][0], v[b][1], v[b][2], v[c][0], v[c][1], v[c][2]);
     uvs.push(ua, va, ub, vb, uc, vc);
   };
@@ -385,7 +397,11 @@ function createLoftedTubeGeometry(
     ringPts.push(pts);
   }
 
-  const pushTri = (a: [number, number, number], b: [number, number, number], c: [number, number, number]) => {
+  const pushTri = (
+    a: [number, number, number],
+    b: [number, number, number],
+    c: [number, number, number],
+  ) => {
     positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
     uvs.push(0, 0, 1, 0, 1, 1);
   };
@@ -462,11 +478,20 @@ function createTireGeometry(
 
   const positions: number[] = [];
   const uvs: number[] = [];
-  const pushTri = (a: [number, number, number], b: [number, number, number], c: [number, number, number]) => {
+  const pushTri = (
+    a: [number, number, number],
+    b: [number, number, number],
+    c: [number, number, number],
+  ) => {
     positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
     uvs.push(0, 0, 1, 0, 1, 1);
   };
-  const pushSideTri = (a: [number, number, number], b: [number, number, number], c: [number, number, number], sign: 1 | -1) => {
+  const pushSideTri = (
+    a: [number, number, number],
+    b: [number, number, number],
+    c: [number, number, number],
+    sign: 1 | -1,
+  ) => {
     if (sign > 0) pushTri(a, b, c);
     else pushTri(a, c, b);
   };
@@ -532,17 +557,26 @@ function createRimGeometry(
   const dishDepth = Math.min(0.068, w * 0.25);
   const xLip = outerSign * (hw + 0.005);
   const xDish = outerSign * Math.max(0.012, hw - dishDepth);
-  const xHubTip = outerSign * (hw + (style === 'classic8' || style === 'centerlock5' ? 0.016 : -dishDepth * 0.10));
+  const xHubTip =
+    outerSign * (hw + (style === 'classic8' || style === 'centerlock5' ? 0.016 : -dishDepth * 0.1));
   const xSpokeOuter = outerSign * (hw - dishDepth * 0.58);
   const xSpokeBase = outerSign * (hw - dishDepth * 0.84);
 
   const positions: number[] = [];
   const uvs: number[] = [];
-  const pushTri = (a: [number, number, number], b: [number, number, number], c: [number, number, number]) => {
+  const pushTri = (
+    a: [number, number, number],
+    b: [number, number, number],
+    c: [number, number, number],
+  ) => {
     positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
     uvs.push(0, 0, 1, 0, 1, 1);
   };
-  const pushOutTri = (a: [number, number, number], b: [number, number, number], c: [number, number, number]) => {
+  const pushOutTri = (
+    a: [number, number, number],
+    b: [number, number, number],
+    c: [number, number, number],
+  ) => {
     if (outerSign > 0) pushTri(a, b, c);
     else pushTri(a, c, b);
   };
@@ -573,7 +607,11 @@ function createRimGeometry(
 
   for (let k = 0; k < numSpokes; k++) {
     const theta = (k / numSpokes) * Math.PI * 2;
-    const tip: [number, number, number] = [xSpokeOuter, Math.cos(theta) * rTip, Math.sin(theta) * rTip];
+    const tip: [number, number, number] = [
+      xSpokeOuter,
+      Math.cos(theta) * rTip,
+      Math.sin(theta) * rTip,
+    ];
     const pPlus: [number, number, number] = [
       xSpokeBase,
       Math.cos(theta + halfAng) * (rTip * 0.92),
@@ -798,8 +836,8 @@ function getArchetypeLayout(hero: HeroArchetype): ArchetypeLayout {
     case 'formula':
       return {
         wheels: [
-          { x: -1.00, y: 0.34, z: -1.42, r: 0.34, w: 0.34, front: true },
-          { x: 1.00, y: 0.34, z: -1.42, r: 0.34, w: 0.34, front: true },
+          { x: -1.0, y: 0.34, z: -1.42, r: 0.34, w: 0.34, front: true },
+          { x: 1.0, y: 0.34, z: -1.42, r: 0.34, w: 0.34, front: true },
           { x: -1.04, y: 0.38, z: 1.38, r: 0.38, w: 0.46, front: false },
           { x: 1.04, y: 0.38, z: 1.38, r: 0.38, w: 0.46, front: false },
         ],
@@ -807,8 +845,8 @@ function getArchetypeLayout(hero: HeroArchetype): ArchetypeLayout {
         knobbyTires: false,
         showCalipers: true,
         plateStyle: 'roundel',
-        shadowW: 2.60,
-        shadowL: 5.10,
+        shadowW: 2.6,
+        shadowL: 5.1,
         exhausts: [
           { x: -0.22, y: 0.36, z: 2.02, scale: 0.92 },
           { x: 0.22, y: 0.36, z: 2.02, scale: 0.92 },
@@ -832,8 +870,8 @@ function getArchetypeLayout(hero: HeroArchetype): ArchetypeLayout {
         shadowW: 2.68,
         shadowL: 5.55,
         exhausts: [
-          { x: -0.20, y: 0.34, z: 2.40, scale: 0.95 },
-          { x: 0.20, y: 0.34, z: 2.40, scale: 0.95 },
+          { x: -0.2, y: 0.34, z: 2.4, scale: 0.95 },
+          { x: 0.2, y: 0.34, z: 2.4, scale: 0.95 },
         ],
         headlightBeams: [
           { x: -0.74, y: 0.56, z: -2.26 },
@@ -847,8 +885,8 @@ function getArchetypeLayout(hero: HeroArchetype): ArchetypeLayout {
         wheels: [
           { x: -0.94, y: 0.34, z: -1.34, r: 0.34, w: 0.31, front: true },
           { x: 0.94, y: 0.34, z: -1.34, r: 0.34, w: 0.31, front: true },
-          { x: -0.97, y: 0.37, z: 1.30, r: 0.37, w: 0.38, front: false },
-          { x: 0.97, y: 0.37, z: 1.30, r: 0.37, w: 0.38, front: false },
+          { x: -0.97, y: 0.37, z: 1.3, r: 0.37, w: 0.38, front: false },
+          { x: 0.97, y: 0.37, z: 1.3, r: 0.37, w: 0.38, front: false },
         ],
         rimStyle: 'star5',
         knobbyTires: false,
@@ -857,8 +895,8 @@ function getArchetypeLayout(hero: HeroArchetype): ArchetypeLayout {
         shadowW: 2.65,
         shadowL: 5.15,
         exhausts: [
-          { x: -0.26, y: 0.30, z: 2.24, scale: 0.95 },
-          { x: 0.26, y: 0.30, z: 2.24, scale: 0.95 },
+          { x: -0.26, y: 0.3, z: 2.24, scale: 0.95 },
+          { x: 0.26, y: 0.3, z: 2.24, scale: 0.95 },
         ],
         headlightBeams: [
           { x: -0.64, y: 0.54, z: -2.18 },
@@ -882,12 +920,12 @@ function getArchetypeLayout(hero: HeroArchetype): ArchetypeLayout {
         shadowW: 2.66,
         shadowL: 5.05,
         exhausts: [
-          { x: -0.54, y: 0.30, z: 2.22, scale: 1.05 },
-          { x: 0.54, y: 0.30, z: 2.22, scale: 1.05 },
+          { x: -0.54, y: 0.3, z: 2.22, scale: 1.05 },
+          { x: 0.54, y: 0.3, z: 2.22, scale: 1.05 },
         ],
         headlightBeams: [
-          { x: -0.66, y: 0.60, z: -2.14 },
-          { x: 0.66, y: 0.60, z: -2.14 },
+          { x: -0.66, y: 0.6, z: -2.14 },
+          { x: 0.66, y: 0.6, z: -2.14 },
         ],
         flameOuterHex: '#38bdf8',
         flameCoreHex: '#f8feff',
@@ -895,24 +933,24 @@ function getArchetypeLayout(hero: HeroArchetype): ArchetypeLayout {
     case 'muscle':
       return {
         wheels: [
-          { x: -0.94, y: 0.35, z: -1.36, r: 0.35, w: 0.30, front: true },
-          { x: 0.94, y: 0.35, z: -1.36, r: 0.35, w: 0.30, front: true },
-          { x: -0.97, y: 0.39, z: 1.28, r: 0.39, w: 0.40, front: false },
-          { x: 0.97, y: 0.39, z: 1.28, r: 0.39, w: 0.40, front: false },
+          { x: -0.94, y: 0.35, z: -1.36, r: 0.35, w: 0.3, front: true },
+          { x: 0.94, y: 0.35, z: -1.36, r: 0.35, w: 0.3, front: true },
+          { x: -0.97, y: 0.39, z: 1.28, r: 0.39, w: 0.4, front: false },
+          { x: 0.97, y: 0.39, z: 1.28, r: 0.39, w: 0.4, front: false },
         ],
         rimStyle: 'star5',
         knobbyTires: false,
         showCalipers: true,
         plateStyle: 'roundel',
         shadowW: 2.68,
-        shadowL: 5.30,
+        shadowL: 5.3,
         exhausts: [
-          { x: -0.52, y: 0.28, z: 2.30, scale: 1.08 },
-          { x: 0.52, y: 0.28, z: 2.30, scale: 1.08 },
+          { x: -0.52, y: 0.28, z: 2.3, scale: 1.08 },
+          { x: 0.52, y: 0.28, z: 2.3, scale: 1.08 },
         ],
         headlightBeams: [
-          { x: -0.60, y: 0.60, z: -2.26 },
-          { x: 0.60, y: 0.60, z: -2.26 },
+          { x: -0.6, y: 0.6, z: -2.26 },
+          { x: 0.6, y: 0.6, z: -2.26 },
         ],
         flameOuterHex: '#ff7b14',
         flameCoreHex: '#fff5b8',
@@ -922,15 +960,15 @@ function getArchetypeLayout(hero: HeroArchetype): ArchetypeLayout {
         wheels: [
           { x: -0.94, y: 0.36, z: -1.34, r: 0.36, w: 0.34, front: true },
           { x: 0.94, y: 0.36, z: -1.34, r: 0.36, w: 0.34, front: true },
-          { x: -0.96, y: 0.36, z: 1.30, r: 0.36, w: 0.36, front: false },
-          { x: 0.96, y: 0.36, z: 1.30, r: 0.36, w: 0.36, front: false },
+          { x: -0.96, y: 0.36, z: 1.3, r: 0.36, w: 0.36, front: false },
+          { x: 0.96, y: 0.36, z: 1.3, r: 0.36, w: 0.36, front: false },
         ],
         rimStyle: 'star5',
         knobbyTires: false,
         showCalipers: false,
         plateStyle: 'plate',
         shadowW: 2.64,
-        shadowL: 5.20,
+        shadowL: 5.2,
         exhausts: [
           { x: -0.48, y: 0.27, z: 2.26, scale: 0.95 },
           { x: 0.48, y: 0.27, z: 2.26, scale: 0.95 },
@@ -955,7 +993,7 @@ function getArchetypeLayout(hero: HeroArchetype): ArchetypeLayout {
         showCalipers: true,
         plateStyle: 'plate',
         shadowW: 2.66,
-        shadowL: 4.70,
+        shadowL: 4.7,
         exhausts: [
           { x: -0.44, y: 0.29, z: 2.02, scale: 0.96 },
           { x: 0.44, y: 0.29, z: 2.02, scale: 0.96 },
@@ -970,8 +1008,8 @@ function getArchetypeLayout(hero: HeroArchetype): ArchetypeLayout {
     case 'raidtruck':
       return {
         wheels: [
-          { x: -1.04, y: 0.50, z: -1.36, r: 0.50, w: 0.42, front: true },
-          { x: 1.04, y: 0.50, z: -1.36, r: 0.50, w: 0.42, front: true },
+          { x: -1.04, y: 0.5, z: -1.36, r: 0.5, w: 0.42, front: true },
+          { x: 1.04, y: 0.5, z: -1.36, r: 0.5, w: 0.42, front: true },
           { x: -1.06, y: 0.51, z: 1.32, r: 0.51, w: 0.44, front: false },
           { x: 1.06, y: 0.51, z: 1.32, r: 0.51, w: 0.44, front: false },
         ],
@@ -979,8 +1017,8 @@ function getArchetypeLayout(hero: HeroArchetype): ArchetypeLayout {
         knobbyTires: true,
         showCalipers: false,
         plateStyle: 'plate',
-        shadowW: 2.90,
-        shadowL: 5.30,
+        shadowW: 2.9,
+        shadowL: 5.3,
         exhausts: [
           { x: -0.48, y: 0.54, z: 2.22, scale: 1.08 },
           { x: 0.48, y: 0.54, z: 2.22, scale: 1.08 },
@@ -997,8 +1035,8 @@ function getArchetypeLayout(hero: HeroArchetype): ArchetypeLayout {
         wheels: [
           { x: -0.96, y: 0.35, z: -1.36, r: 0.35, w: 0.34, front: true },
           { x: 0.96, y: 0.35, z: -1.36, r: 0.35, w: 0.34, front: true },
-          { x: -0.99, y: 0.38, z: 1.32, r: 0.38, w: 0.40, front: false },
-          { x: 0.99, y: 0.38, z: 1.32, r: 0.38, w: 0.40, front: false },
+          { x: -0.99, y: 0.38, z: 1.32, r: 0.38, w: 0.4, front: false },
+          { x: 0.99, y: 0.38, z: 1.32, r: 0.38, w: 0.4, front: false },
         ],
         rimStyle: 'centerlock5',
         knobbyTires: false,
@@ -1011,8 +1049,8 @@ function getArchetypeLayout(hero: HeroArchetype): ArchetypeLayout {
           { x: 0.34, y: 0.36, z: 2.28, scale: 1.05 },
         ],
         headlightBeams: [
-          { x: -0.64, y: 0.50, z: -2.22 },
-          { x: 0.64, y: 0.50, z: -2.22 },
+          { x: -0.64, y: 0.5, z: -2.22 },
+          { x: 0.64, y: 0.5, z: -2.22 },
         ],
         flameOuterHex: '#00f5ff',
         flameCoreHex: '#ffffff',
@@ -1022,8 +1060,8 @@ function getArchetypeLayout(hero: HeroArchetype): ArchetypeLayout {
         wheels: [
           { x: -0.98, y: 0.34, z: -1.34, r: 0.34, w: 0.35, front: true },
           { x: 0.98, y: 0.34, z: -1.34, r: 0.34, w: 0.35, front: true },
-          { x: -1.04, y: 0.40, z: 1.28, r: 0.40, w: 0.48, front: false },
-          { x: 1.04, y: 0.40, z: 1.28, r: 0.40, w: 0.48, front: false },
+          { x: -1.04, y: 0.4, z: 1.28, r: 0.4, w: 0.48, front: false },
+          { x: 1.04, y: 0.4, z: 1.28, r: 0.4, w: 0.48, front: false },
         ],
         rimStyle: 'star5',
         knobbyTires: false,
@@ -1032,8 +1070,8 @@ function getArchetypeLayout(hero: HeroArchetype): ArchetypeLayout {
         shadowW: 2.82,
         shadowL: 5.15,
         exhausts: [
-          { x: -0.34, y: 0.36, z: 2.20, scale: 1.05 },
-          { x: 0.34, y: 0.36, z: 2.20, scale: 1.05 },
+          { x: -0.34, y: 0.36, z: 2.2, scale: 1.05 },
+          { x: 0.34, y: 0.36, z: 2.2, scale: 1.05 },
         ],
         headlightBeams: [
           { x: -0.68, y: 0.46, z: -2.14 },
@@ -1045,10 +1083,10 @@ function getArchetypeLayout(hero: HeroArchetype): ArchetypeLayout {
     case 'kei':
       return {
         wheels: [
-          { x: -0.78, y: 0.30, z: -1.04, r: 0.30, w: 0.25, front: true },
-          { x: 0.78, y: 0.30, z: -1.04, r: 0.30, w: 0.25, front: true },
-          { x: -0.80, y: 0.31, z: 1.02, r: 0.31, w: 0.28, front: false },
-          { x: 0.80, y: 0.31, z: 1.02, r: 0.31, w: 0.28, front: false },
+          { x: -0.78, y: 0.3, z: -1.04, r: 0.3, w: 0.25, front: true },
+          { x: 0.78, y: 0.3, z: -1.04, r: 0.3, w: 0.25, front: true },
+          { x: -0.8, y: 0.31, z: 1.02, r: 0.31, w: 0.28, front: false },
+          { x: 0.8, y: 0.31, z: 1.02, r: 0.31, w: 0.28, front: false },
         ],
         rimStyle: 'star5',
         knobbyTires: false,
@@ -1058,8 +1096,8 @@ function getArchetypeLayout(hero: HeroArchetype): ArchetypeLayout {
         shadowL: 3.95,
         exhausts: [{ x: 0.0, y: 0.28, z: 1.66, scale: 1.1 }],
         headlightBeams: [
-          { x: -0.50, y: 0.58, z: -1.58 },
-          { x: 0.50, y: 0.58, z: -1.58 },
+          { x: -0.5, y: 0.58, z: -1.58 },
+          { x: 0.5, y: 0.58, z: -1.58 },
         ],
         flameOuterHex: '#ffaa18',
         flameCoreHex: '#fff9d6',
@@ -1067,10 +1105,10 @@ function getArchetypeLayout(hero: HeroArchetype): ArchetypeLayout {
     case 'classicgp':
       return {
         wheels: [
-          { x: -0.90, y: 0.39, z: -1.38, r: 0.39, w: 0.21, front: true },
-          { x: 0.90, y: 0.39, z: -1.38, r: 0.39, w: 0.21, front: true },
-          { x: -0.94, y: 0.42, z: 1.30, r: 0.42, w: 0.26, front: false },
-          { x: 0.94, y: 0.42, z: 1.30, r: 0.42, w: 0.26, front: false },
+          { x: -0.9, y: 0.39, z: -1.38, r: 0.39, w: 0.21, front: true },
+          { x: 0.9, y: 0.39, z: -1.38, r: 0.39, w: 0.21, front: true },
+          { x: -0.94, y: 0.42, z: 1.3, r: 0.42, w: 0.26, front: false },
+          { x: 0.94, y: 0.42, z: 1.3, r: 0.42, w: 0.26, front: false },
         ],
         rimStyle: 'classic8',
         knobbyTires: false,
@@ -1086,6 +1124,8 @@ function getArchetypeLayout(hero: HeroArchetype): ArchetypeLayout {
         flameOuterHex: '#ff9620',
         flameCoreHex: '#fff7cc',
       };
+    default:
+      return getArchetypeLayout('supercar');
   }
 }
 
@@ -1124,10 +1164,10 @@ function sculptFormula(b: CarMeshBatcher, m: CarMaterials): void {
       yBottomBack: 0.14,
       wBottomFront: 1.56,
       wBottomBack: 1.18,
-      yTopFront: 0.20,
-      yTopBack: 0.20,
+      yTopFront: 0.2,
+      yTopBack: 0.2,
       wTopFront: 1.52,
-      wTopBack: 1.10,
+      wTopBack: 1.1,
     },
     m.dark,
   );
@@ -1147,8 +1187,8 @@ function sculptFormula(b: CarMeshBatcher, m: CarMaterials): void {
     },
     m.dark,
   );
-  for (const sx of [-0.30, 0.0, 0.30]) {
-    b.box(0.035, 0.20, 0.44, sx, 0.22, 1.82, m.dark, 0.14);
+  for (const sx of [-0.3, 0.0, 0.3]) {
+    b.box(0.035, 0.2, 0.44, sx, 0.22, 1.82, m.dark, 0.14);
   }
 
   // 2. Razor-tapered pointed F1 nose cone + sculpted monocoque tub
@@ -1157,8 +1197,8 @@ function sculptFormula(b: CarMeshBatcher, m: CarMaterials): void {
       zFront: -2.26,
       zBack: -0.52,
       yBottomFront: 0.21,
-      yBottomBack: 0.20,
-      wBottomFront: 0.20,
+      yBottomBack: 0.2,
+      wBottomFront: 0.2,
       wBottomBack: 0.68,
       yTopFront: 0.33,
       yTopBack: 0.66,
@@ -1174,8 +1214,8 @@ function sculptFormula(b: CarMeshBatcher, m: CarMaterials): void {
       zBack: -0.56,
       yBottomFront: 0.32,
       yBottomBack: 0.64,
-      wBottomFront: 0.10,
-      wBottomBack: 0.30,
+      wBottomFront: 0.1,
+      wBottomBack: 0.3,
       yTopFront: 0.35,
       yTopBack: 0.68,
       wTopFront: 0.09,
@@ -1188,8 +1228,8 @@ function sculptFormula(b: CarMeshBatcher, m: CarMaterials): void {
     {
       zFront: -0.52,
       zBack: 0.55,
-      yBottomFront: 0.20,
-      yBottomBack: 0.20,
+      yBottomFront: 0.2,
+      yBottomBack: 0.2,
       wBottomFront: 0.68,
       wBottomBack: 0.72,
       yTopFront: 0.66,
@@ -1203,7 +1243,7 @@ function sculptFormula(b: CarMeshBatcher, m: CarMaterials): void {
     {
       zFront: 0.55,
       zBack: 1.92,
-      yBottomFront: 0.20,
+      yBottomFront: 0.2,
       yBottomBack: 0.26,
       wBottomFront: 0.72,
       wBottomBack: 0.34,
@@ -1222,8 +1262,8 @@ function sculptFormula(b: CarMeshBatcher, m: CarMaterials): void {
       {
         zFront: -0.46,
         zBack: 0.52,
-        yBottomFront: 0.20,
-        yBottomBack: 0.20,
+        yBottomFront: 0.2,
+        yBottomBack: 0.2,
         wBottomFront: 0.46,
         wBottomBack: 0.52,
         yTopFront: 0.58,
@@ -1232,7 +1272,7 @@ function sculptFormula(b: CarMeshBatcher, m: CarMaterials): void {
         wTopBack: 0.42,
         xBottomFront: s * 0.54,
         xBottomBack: s * 0.58,
-        xTopFront: s * 0.50,
+        xTopFront: s * 0.5,
         xTopBack: s * 0.54,
       },
       m.primary,
@@ -1242,7 +1282,7 @@ function sculptFormula(b: CarMeshBatcher, m: CarMaterials): void {
       {
         zFront: 0.52,
         zBack: 1.54,
-        yBottomFront: 0.20,
+        yBottomFront: 0.2,
         yBottomBack: 0.22,
         wBottomFront: 0.52,
         wBottomBack: 0.22,
@@ -1253,13 +1293,13 @@ function sculptFormula(b: CarMeshBatcher, m: CarMaterials): void {
         xBottomFront: s * 0.58,
         xBottomBack: s * 0.34,
         xTopFront: s * 0.54,
-        xTopBack: s * 0.30,
+        xTopBack: s * 0.3,
       },
       m.primary,
     );
     // Recessed dark radiator scoop mouth + accent aero bargeboard vane
-    b.box(0.36, 0.26, 0.08, s * 0.53, 0.40, -0.48, m.dark);
-    b.box(0.05, 0.10, 0.88, s * 0.78, 0.52, 0.08, m.accent, -0.06);
+    b.box(0.36, 0.26, 0.08, s * 0.53, 0.4, -0.48, m.dark);
+    b.box(0.05, 0.1, 0.88, s * 0.78, 0.52, 0.08, m.accent, -0.06);
     // Sculpted side mirror on stalk
     b.box(0.18, 0.09, 0.11, s * 0.46, 0.74, -0.44, m.accent);
   }
@@ -1270,14 +1310,14 @@ function sculptFormula(b: CarMeshBatcher, m: CarMaterials): void {
       zFront: 0.08,
       zBack: 0.96,
       yBottomFront: 0.66,
-      yBottomBack: 0.60,
+      yBottomBack: 0.6,
       wBottomFront: 0.46,
       wBottomBack: 0.28,
       yTopFront: 1.04,
       yTopBack: 0.84,
       wTopFront: 0.24,
-      wTopBack: 0.10,
-      zTopFront: 0.20,
+      wTopBack: 0.1,
+      zTopFront: 0.2,
     },
     m.primary,
   );
@@ -1296,16 +1336,16 @@ function sculptFormula(b: CarMeshBatcher, m: CarMaterials): void {
   );
 
   // 5. Open cockpit + detailed driver helmet & angled dark visor
-  b.box(0.48, 0.10, 0.72, 0, 0.64, -0.14, m.dark);
+  b.box(0.48, 0.1, 0.72, 0, 0.64, -0.14, m.dark);
   b.icosahedron(0.19, 0, 0.84, -0.14, m.accent);
   b.tapered(
     {
       zFront: -0.34,
       zBack: -0.16,
-      yBottomFront: 0.80,
+      yBottomFront: 0.8,
       yBottomBack: 0.82,
-      wBottomFront: 0.20,
-      wBottomBack: 0.30,
+      wBottomFront: 0.2,
+      wBottomBack: 0.3,
       yTopFront: 0.88,
       yTopBack: 0.91,
       wTopFront: 0.18,
@@ -1319,12 +1359,12 @@ function sculptFormula(b: CarMeshBatcher, m: CarMaterials): void {
     // Front upper & lower wishbones (V-arms!)
     b.strut(s * 0.22, 0.44, -1.56, s * 0.86, 0.42, -1.42, 0.024, m.titanium, 4);
     b.strut(s * 0.26, 0.46, -1.16, s * 0.86, 0.42, -1.42, 0.024, m.titanium, 4);
-    b.strut(s * 0.20, 0.24, -1.54, s * 0.86, 0.27, -1.42, 0.024, m.dark, 4);
+    b.strut(s * 0.2, 0.24, -1.54, s * 0.86, 0.27, -1.42, 0.024, m.dark, 4);
     b.strut(s * 0.25, 0.24, -1.16, s * 0.86, 0.27, -1.42, 0.024, m.dark, 4);
     // Rear upper & lower wishbones
     b.strut(s * 0.24, 0.46, 1.18, s * 0.84, 0.46, 1.38, 0.026, m.titanium, 4);
-    b.strut(s * 0.20, 0.44, 1.56, s * 0.84, 0.46, 1.38, 0.026, m.titanium, 4);
-    b.strut(s * 0.24, 0.26, 1.20, s * 0.84, 0.30, 1.38, 0.026, m.dark, 4);
+    b.strut(s * 0.2, 0.44, 1.56, s * 0.84, 0.46, 1.38, 0.026, m.titanium, 4);
+    b.strut(s * 0.24, 0.26, 1.2, s * 0.84, 0.3, 1.38, 0.026, m.dark, 4);
   }
 
   // 7. Swept multi-element front wing + sculpted trapezoidal endplates
@@ -1333,7 +1373,7 @@ function sculptFormula(b: CarMeshBatcher, m: CarMaterials): void {
       zFront: -2.28,
       zBack: -1.86,
       yBottomFront: 0.16,
-      yBottomBack: 0.20,
+      yBottomBack: 0.2,
       wBottomFront: 1.92,
       wBottomBack: 2.04,
       yTopFront: 0.21,
@@ -1358,7 +1398,7 @@ function sculptFormula(b: CarMeshBatcher, m: CarMaterials): void {
       0.06,
       m.accent,
       undefined,
-      s * 1.00,
+      s * 1.0,
     );
   }
 
@@ -1388,15 +1428,15 @@ function sculptFormula(b: CarMeshBatcher, m: CarMaterials): void {
 
   // 10. Crisp racing number roundels (nose + sidepod flanks)
   b.decal(0.34, 0.34, 0, 0.54, -1.24, 'hood', m.decal, -0.19);
-  b.decal(0.36, 0.36, 0.82, 0.41, 0.16, 'right', m.decal, 0, 0, 0.10);
-  b.decal(0.36, 0.36, -0.82, 0.41, 0.16, 'left', m.decal, 0, 0, -0.10);
+  b.decal(0.36, 0.36, 0.82, 0.41, 0.16, 'right', m.decal, 0, 0, 0.1);
+  b.decal(0.36, 0.36, -0.82, 0.41, 0.16, 'left', m.decal, 0, 0, -0.1);
 }
 
 function sculptPrototype(b: CarMeshBatcher, m: CarMaterials): void {
   // 1. Carbon venturi floor splitter & deep rear diffuser
   b.tapered(
     {
-      zFront: -2.40,
+      zFront: -2.4,
       zBack: 2.38,
       yBottomFront: 0.14,
       yBottomBack: 0.14,
@@ -1465,7 +1505,7 @@ function sculptPrototype(b: CarMeshBatcher, m: CarMaterials): void {
       s * 0.76,
     );
     // Side intake scallop & accent livery blade along doors
-    b.box(0.08, 0.20, 0.62, s * 0.96, 0.44, 0.42, m.dark);
+    b.box(0.08, 0.2, 0.62, s * 0.96, 0.44, 0.42, m.dark);
     b.box(0.04, 0.11, 2.24, s * 0.96, 0.38, 0.12, m.accent);
     // Sculpted rear fender arch pontoon
     b.profile(
@@ -1474,7 +1514,7 @@ function sculptPrototype(b: CarMeshBatcher, m: CarMaterials): void {
         [2.32, 0.28],
         [2.32, 0.74],
         [1.56, 0.82],
-        [0.92, 0.80],
+        [0.92, 0.8],
         [0.45, 0.64],
       ],
       0.56,
@@ -1485,15 +1525,15 @@ function sculptPrototype(b: CarMeshBatcher, m: CarMaterials): void {
     // Recessed endurance headlight lenses in front pontoon tips
     b.tapered(
       {
-        zFront: -2.30,
+        zFront: -2.3,
         zBack: -2.06,
         yBottomFront: 0.42,
         yBottomBack: 0.54,
         wBottomFront: 0.34,
         wBottomBack: 0.36,
         yTopFront: 0.48,
-        yTopBack: 0.60,
-        wTopFront: 0.30,
+        yTopBack: 0.6,
+        wTopFront: 0.3,
         wTopBack: 0.32,
         xOffset: s * 0.74,
       },
@@ -1523,10 +1563,10 @@ function sculptPrototype(b: CarMeshBatcher, m: CarMaterials): void {
     {
       zFront: -0.26,
       zBack: 0.44,
-      yBottomFront: 1.00,
-      yBottomBack: 1.00,
+      yBottomFront: 1.0,
+      yBottomBack: 1.0,
       wBottomFront: 0.76,
-      wBottomBack: 0.70,
+      wBottomBack: 0.7,
       yTopFront: 1.08,
       yTopBack: 1.07,
       wTopFront: 0.64,
@@ -1555,7 +1595,7 @@ function sculptPrototype(b: CarMeshBatcher, m: CarMaterials): void {
   // 5. Swept dorsal LMP shark fin & louvered rear engine deck
   b.profile(
     [
-      [0.46, 0.70],
+      [0.46, 0.7],
       [2.16, 0.66],
       [2.16, 1.04],
       [1.22, 1.12],
@@ -1568,7 +1608,7 @@ function sculptPrototype(b: CarMeshBatcher, m: CarMaterials): void {
   b.tapered(
     {
       zFront: 0.72,
-      zBack: 2.20,
+      zBack: 2.2,
       yBottomFront: 0.66,
       yBottomBack: 0.64,
       wBottomFront: 1.02,
@@ -1594,17 +1634,17 @@ function sculptPrototype(b: CarMeshBatcher, m: CarMaterials): void {
       0.06,
       m.primary,
       undefined,
-      s * 1.00,
+      s * 1.0,
     );
-    b.box(0.05, 0.40, 0.24, s * 0.36, 0.86, 2.18, m.dark);
-    b.cylinder(0.065, 0.072, 0.24, 6, s * 0.20, 0.34, 2.30, m.chrome, Math.PI / 2);
+    b.box(0.05, 0.4, 0.24, s * 0.36, 0.86, 2.18, m.dark);
+    b.cylinder(0.065, 0.072, 0.24, 6, s * 0.2, 0.34, 2.3, m.chrome, Math.PI / 2);
   }
-  b.box(1.80, 0.12, 0.08, 0, 0.54, 2.38, m.brakeLight);
+  b.box(1.8, 0.12, 0.08, 0, 0.54, 2.38, m.brakeLight);
 
   // 7. Racing number roundels (sunken nose + both sidepod flanks)
   b.decal(0.42, 0.42, 0, 0.51, -1.42, 'hood', m.decal, -0.17);
-  b.decal(0.40, 0.40, 0.97, 0.48, -0.10, 'right', m.decal, 0, 0, 0.12);
-  b.decal(0.40, 0.40, -0.97, 0.48, -0.10, 'left', m.decal, 0, 0, -0.12);
+  b.decal(0.4, 0.4, 0.97, 0.48, -0.1, 'right', m.decal, 0, 0, 0.12);
+  b.decal(0.4, 0.4, -0.97, 0.48, -0.1, 'left', m.decal, 0, 0, -0.12);
 }
 
 function sculptSupercar(b: CarMeshBatcher, m: CarMaterials): void {
@@ -1630,7 +1670,7 @@ function sculptSupercar(b: CarMeshBatcher, m: CarMaterials): void {
     [
       [-2.24, 0.23],
       [2.18, 0.25],
-      [2.20, 0.78],
+      [2.2, 0.78],
       [1.46, 0.84],
       [0.62, 0.78],
       [-0.86, 0.74],
@@ -1652,7 +1692,7 @@ function sculptSupercar(b: CarMeshBatcher, m: CarMaterials): void {
     {
       zFront: -2.14,
       zBack: -0.84,
-      yBottomFront: 0.40,
+      yBottomFront: 0.4,
       yBottomBack: 0.74,
       wBottomFront: 0.26,
       wBottomBack: 0.34,
@@ -1670,7 +1710,7 @@ function sculptSupercar(b: CarMeshBatcher, m: CarMaterials): void {
       zFront: -0.96,
       zBack: 1.38,
       yBottomFront: 0.72,
-      yBottomBack: 0.80,
+      yBottomBack: 0.8,
       wBottomFront: 1.54,
       wBottomBack: 1.46,
       yTopFront: 1.12,
@@ -1686,9 +1726,9 @@ function sculptSupercar(b: CarMeshBatcher, m: CarMaterials): void {
   b.tapered(
     {
       zFront: -0.24,
-      zBack: 0.50,
-      yBottomFront: 1.10,
-      yBottomBack: 1.10,
+      zBack: 0.5,
+      yBottomFront: 1.1,
+      yBottomBack: 1.1,
       wBottomFront: 1.18,
       wBottomBack: 1.14,
       yTopFront: 1.17,
@@ -1701,7 +1741,7 @@ function sculptSupercar(b: CarMeshBatcher, m: CarMaterials): void {
   for (let i = 0; i < 3; i++) {
     const lz = 0.76 + i * 0.26;
     const ly = 1.04 - i * 0.08;
-    b.box(1.10 - i * 0.04, 0.04, 0.14, 0, ly, lz, m.dark, -0.32);
+    b.box(1.1 - i * 0.04, 0.04, 0.14, 0, ly, lz, m.dark, -0.32);
   }
 
   // 4. Side air-intake gills carving into rear haunches + sculpted side mirrors
@@ -1716,27 +1756,27 @@ function sculptSupercar(b: CarMeshBatcher, m: CarMaterials): void {
         wBottomBack: 0.16,
         yTopFront: 0.62,
         yTopBack: 0.68,
-        wTopFront: 0.10,
+        wTopFront: 0.1,
         wTopBack: 0.14,
         xOffset: s * 0.98,
       },
       m.dark,
     );
     // Horizontal gill strake blade
-    b.box(0.14, 0.045, 0.66, s * 1.00, 0.52, 0.52, m.accent);
+    b.box(0.14, 0.045, 0.66, s * 1.0, 0.52, 0.52, m.accent);
     b.box(0.18, 0.08, 0.11, s * 0.88, 0.84, -0.44, m.secondary);
   }
 
   // 5. Sculpted twin-pillar GT wing + endplates
-  b.box(1.98, 0.07, 0.40, 0, 1.12, 1.98, m.secondary, 0.10);
+  b.box(1.98, 0.07, 0.4, 0, 1.12, 1.98, m.secondary, 0.1);
   for (const s of [-1, 1] as const) {
     b.box(0.06, 0.34, 0.28, s * 0.56, 0.94, 1.94, m.dark, 0.14);
     b.profile(
       [
-        [1.76, 1.00],
+        [1.76, 1.0],
         [2.22, 1.02],
         [2.24, 1.24],
-        [1.82, 1.20],
+        [1.82, 1.2],
       ],
       0.05,
       m.accent,
@@ -1753,22 +1793,22 @@ function sculptSupercar(b: CarMeshBatcher, m: CarMaterials): void {
         zBack: -1.86,
         yBottomFront: 0.42,
         yBottomBack: 0.52,
-        wBottomFront: 0.40,
+        wBottomFront: 0.4,
         wBottomBack: 0.44,
         yTopFront: 0.47,
         yTopBack: 0.57,
         wTopFront: 0.36,
-        wTopBack: 0.40,
+        wTopBack: 0.4,
         xOffset: s * 0.62,
       },
       m.headlight,
     );
   }
   b.box(1.86, 0.34, 0.08, 0, 0.56, 2.18, m.dark); // Rear recessed tail panel
-  b.box(1.78, 0.10, 0.09, 0, 0.64, 2.21, m.brakeLight); // Sleek LED tail-light bar
+  b.box(1.78, 0.1, 0.09, 0, 0.64, 2.21, m.brakeLight); // Sleek LED tail-light bar
   // Quad gleaming metallic exhaust pipes + diffuser fins
   for (const ex of [-0.34, -0.18, 0.18, 0.34]) {
-    b.cylinder(0.052, 0.058, 0.22, 6, ex, 0.30, 2.18, m.chrome, Math.PI / 2);
+    b.cylinder(0.052, 0.058, 0.22, 6, ex, 0.3, 2.18, m.chrome, Math.PI / 2);
   }
   for (const fx of [-0.62, 0.0, 0.62]) {
     b.box(0.04, 0.18, 0.34, fx, 0.26, 2.08, m.dark);
@@ -1803,9 +1843,9 @@ function sculptTuner(b: CarMeshBatcher, m: CarMaterials): void {
     [
       [-2.16, 0.24],
       [2.14, 0.25],
-      [2.16, 0.80],
+      [2.16, 0.8],
       [1.56, 0.84],
-      [-0.86, 0.80],
+      [-0.86, 0.8],
       [-1.82, 0.66],
       [-2.18, 0.48],
     ],
@@ -1828,7 +1868,7 @@ function sculptTuner(b: CarMeshBatcher, m: CarMaterials): void {
         yBottomFront: 0.26,
         yBottomBack: 0.26,
         wBottomFront: 0.18,
-        wBottomBack: 0.20,
+        wBottomBack: 0.2,
         yTopFront: 0.68,
         yTopBack: 0.74,
         wTopFront: 0.12,
@@ -1845,23 +1885,23 @@ function sculptTuner(b: CarMeshBatcher, m: CarMaterials): void {
         yBottomFront: 0.26,
         yBottomBack: 0.28,
         wBottomFront: 0.22,
-        wBottomBack: 0.20,
+        wBottomBack: 0.2,
         yTopFront: 0.76,
         yTopBack: 0.76,
         wTopFront: 0.14,
         wTopBack: 0.12,
-        xOffset: s * 1.00,
+        xOffset: s * 1.0,
       },
       m.primary,
     );
     // Front bumper drift canards & neon/accent rocker trim
-    b.box(0.14, 0.04, 0.24, s * 0.98, 0.34, -2.02, m.accent, 0.20);
+    b.box(0.14, 0.04, 0.24, s * 0.98, 0.34, -2.02, m.accent, 0.2);
     b.box(0.05, 0.09, 3.65, s * 0.98, 0.34, -0.02, m.accent);
   }
 
   // 4. Recessed front intercooler mouth + gleaming metallic core + bright front tow hook!
   b.box(1.12, 0.28, 0.14, 0, 0.38, -2.14, m.dark);
-  b.box(0.92, 0.20, 0.10, 0, 0.38, -2.12, m.chrome);
+  b.box(0.92, 0.2, 0.1, 0, 0.38, -2.12, m.chrome);
   // Subtle horizontal intercooler core fins
   b.box(0.88, 0.025, 0.12, 0, 0.42, -2.13, m.dark);
   b.box(0.88, 0.025, 0.12, 0, 0.34, -2.13, m.dark);
@@ -1872,14 +1912,14 @@ function sculptTuner(b: CarMeshBatcher, m: CarMaterials): void {
     {
       zFront: -1.56,
       zBack: -1.04,
-      yBottomFront: 0.70,
+      yBottomFront: 0.7,
       yBottomBack: 0.78,
       wBottomFront: 0.56,
       wBottomBack: 0.64,
       yTopFront: 0.74,
       yTopBack: 0.82,
       wTopFront: 0.52,
-      wTopBack: 0.60,
+      wTopBack: 0.6,
     },
     m.dark,
   );
@@ -1892,7 +1932,7 @@ function sculptTuner(b: CarMeshBatcher, m: CarMaterials): void {
       yBottomFront: 0.78,
       yBottomBack: 0.82,
       wBottomFront: 1.56,
-      wBottomBack: 1.50,
+      wBottomBack: 1.5,
       yTopFront: 1.24,
       yTopBack: 1.24,
       wTopFront: 1.24,
@@ -1910,7 +1950,7 @@ function sculptTuner(b: CarMeshBatcher, m: CarMaterials): void {
       yBottomBack: 1.22,
       wBottomFront: 1.24,
       wBottomBack: 1.18,
-      yTopFront: 1.30,
+      yTopFront: 1.3,
       yTopBack: 1.29,
       wTopFront: 1.14,
       wTopBack: 1.08,
@@ -1921,10 +1961,10 @@ function sculptTuner(b: CarMeshBatcher, m: CarMaterials): void {
   // 6. Tall carbon GT drift wing + swan-neck uprights & hot endplates
   b.box(1.94, 0.07, 0.36, 0, 1.24, 1.92, m.dark, 0.09);
   for (const s of [-1, 1] as const) {
-    b.box(0.06, 0.44, 0.24, s * 0.66, 1.02, 1.90, m.dark, 0.12);
+    b.box(0.06, 0.44, 0.24, s * 0.66, 1.02, 1.9, m.dark, 0.12);
     b.profile(
       [
-        [1.70, 1.12],
+        [1.7, 1.12],
         [2.16, 1.14],
         [2.18, 1.38],
         [1.76, 1.34],
@@ -1939,7 +1979,18 @@ function sculptTuner(b: CarMeshBatcher, m: CarMaterials): void {
   // 7. Dual angled titanium exhaust cannons + aggressive rear diffuser
   b.box(1.56, 0.18, 0.24, 0, 0.26, 2.08, m.dark);
   for (const s of [-1, 1] as const) {
-    b.cylinder(0.075, 0.082, 0.34, 6, s * 0.54, 0.30, 2.12, m.titanium, Math.PI / 2 - 0.16, s * 0.14);
+    b.cylinder(
+      0.075,
+      0.082,
+      0.34,
+      6,
+      s * 0.54,
+      0.3,
+      2.12,
+      m.titanium,
+      Math.PI / 2 - 0.16,
+      s * 0.14,
+    );
   }
 
   // 8. Sharp angular JDM headlights & recessed twin tail lamps
@@ -1950,24 +2001,24 @@ function sculptTuner(b: CarMeshBatcher, m: CarMaterials): void {
 
   // 9. Crisp JDM drift number plates (hood + both doors)
   b.decal(0.44, 0.44, 0, 0.77, -1.26, 'hood', m.decal, -0.14);
-  b.decal(0.44, 0.44, 0.99, 0.56, 0.06, 'right', m.decal, 0, 0, 0.10);
-  b.decal(0.44, 0.44, -0.99, 0.56, 0.06, 'left', m.decal, 0, 0, -0.10);
+  b.decal(0.44, 0.44, 0.99, 0.56, 0.06, 'right', m.decal, 0, 0, 0.1);
+  b.decal(0.44, 0.44, -0.99, 0.56, 0.06, 'left', m.decal, 0, 0, -0.1);
 }
 
 function sculptMuscle(b: CarMeshBatcher, m: CarMaterials): void {
   // 1. Aggressive lower chin spoiler & dark under-sill rocker
   b.tapered(
     {
-      zFront: -2.30,
+      zFront: -2.3,
       zBack: 2.26,
       yBottomFront: 0.18,
-      yBottomBack: 0.20,
+      yBottomBack: 0.2,
       wBottomFront: 1.94,
       wBottomBack: 1.98,
       yTopFront: 0.28,
-      yTopBack: 0.30,
+      yTopBack: 0.3,
       wTopFront: 1.98,
-      wTopBack: 2.00,
+      wTopBack: 2.0,
     },
     m.dark,
   );
@@ -1976,12 +2027,12 @@ function sculptMuscle(b: CarMeshBatcher, m: CarMaterials): void {
   b.profile(
     [
       [-2.28, 0.28],
-      [2.24, 0.30],
+      [2.24, 0.3],
       [2.26, 0.84],
       [1.36, 0.92],
       [0.42, 0.84],
       [-0.86, 0.84],
-      [-2.20, 0.74],
+      [-2.2, 0.74],
       [-2.28, 0.46],
     ],
     1.98,
@@ -2011,7 +2062,7 @@ function sculptMuscle(b: CarMeshBatcher, m: CarMaterials): void {
       },
       m.secondary,
     );
-    b.box(0.24, 0.03, 0.86, sx, 0.88, 1.80, m.secondary, -0.08);
+    b.box(0.24, 0.03, 0.86, sx, 0.88, 1.8, m.secondary, -0.08);
   }
 
   // 3. Exposed gleaming chrome V8 supercharger blower + crimson triple butterfly scoop!
@@ -2021,7 +2072,7 @@ function sculptMuscle(b: CarMeshBatcher, m: CarMaterials): void {
       zBack: -0.86,
       yBottomFront: 0.78,
       yBottomBack: 0.82,
-      wBottomFront: 0.50,
+      wBottomFront: 0.5,
       wBottomBack: 0.54,
       yTopFront: 1.02,
       yTopBack: 1.02,
@@ -2047,9 +2098,9 @@ function sculptMuscle(b: CarMeshBatcher, m: CarMaterials): void {
     m.chrome,
   );
   // Recessed dark intake throat + 3 glowing crimson butterfly valves!
-  b.box(0.46, 0.13, 0.06, 0, 1.10, -1.62, m.dark);
+  b.box(0.46, 0.13, 0.06, 0, 1.1, -1.62, m.dark);
   for (const bx of [-0.14, 0.0, 0.14]) {
-    b.box(0.10, 0.10, 0.07, bx, 1.10, -1.64, m.accent);
+    b.box(0.1, 0.1, 0.07, bx, 1.1, -1.64, m.accent);
   }
 
   // 4. Sculpted sloped fastback greenhouse + iconic stepped rear window louvers!
@@ -2080,7 +2131,7 @@ function sculptMuscle(b: CarMeshBatcher, m: CarMaterials): void {
       wBottomBack: 1.22,
       yTopFront: 1.33,
       yTopBack: 1.32,
-      wTopFront: 1.20,
+      wTopFront: 1.2,
       wTopBack: 1.14,
     },
     m.primary,
@@ -2096,41 +2147,41 @@ function sculptMuscle(b: CarMeshBatcher, m: CarMaterials): void {
   }
 
   // 5. Recessed dark front grille with quad glowing headlights
-  b.box(1.78, 0.28, 0.10, 0, 0.58, -2.26, m.dark);
+  b.box(1.78, 0.28, 0.1, 0, 0.58, -2.26, m.dark);
   for (const hx of [-0.72, -0.46, 0.46, 0.72]) {
     b.box(0.18, 0.18, 0.09, hx, 0.58, -2.29, m.headlight);
   }
   // Chrome front & rear muscle bumper blades
-  b.box(1.94, 0.09, 0.12, 0, 0.36, -2.30, m.chrome);
+  b.box(1.94, 0.09, 0.12, 0, 0.36, -2.3, m.chrome);
   b.box(1.94, 0.09, 0.12, 0, 0.38, 2.28, m.chrome);
 
   // 6. Sculpted rear ducktail lip, tri-bar muscle tail lamps & dual chrome exhausts!
   b.tapered(
     {
       zFront: 2.04,
-      zBack: 2.30,
+      zBack: 2.3,
       yBottomFront: 0.84,
       yBottomBack: 0.84,
       wBottomFront: 1.88,
       wBottomBack: 1.86,
       yTopFront: 0.88,
-      yTopBack: 1.00,
+      yTopBack: 1.0,
       wTopFront: 1.86,
       wTopBack: 1.82,
     },
     m.dark,
   );
-  b.box(1.80, 0.24, 0.08, 0, 0.62, 2.24, m.dark);
+  b.box(1.8, 0.24, 0.08, 0, 0.62, 2.24, m.dark);
   for (const tx of [-0.72, -0.54, -0.36, 0.36, 0.54, 0.72]) {
     b.box(0.11, 0.18, 0.09, tx, 0.62, 2.27, m.brakeLight);
   }
   for (const s of [-1, 1] as const) {
-    b.cylinder(0.068, 0.072, 0.30, 6, s * 0.52, 0.28, 2.22, m.chrome, Math.PI / 2);
+    b.cylinder(0.068, 0.072, 0.3, 6, s * 0.52, 0.28, 2.22, m.chrome, Math.PI / 2);
   }
 
   // 7. Classic racing number roundels on doors
-  b.decal(0.46, 0.46, 1.00, 0.58, 0.12, 'right', m.decal, 0, 0, 0.06);
-  b.decal(0.46, 0.46, -1.00, 0.58, 0.12, 'left', m.decal, 0, 0, -0.06);
+  b.decal(0.46, 0.46, 1.0, 0.58, 0.12, 'right', m.decal, 0, 0, 0.06);
+  b.decal(0.46, 0.46, -1.0, 0.58, 0.12, 'left', m.decal, 0, 0, -0.06);
 }
 
 function sculptStockcar(b: CarMeshBatcher, m: CarMaterials): void {
@@ -2146,7 +2197,7 @@ function sculptStockcar(b: CarMeshBatcher, m: CarMaterials): void {
       yTopFront: 0.34,
       yTopBack: 0.36,
       wTopFront: 1.98,
-      wTopBack: 2.00,
+      wTopBack: 2.0,
     },
     m.secondary,
   );
@@ -2154,10 +2205,10 @@ function sculptStockcar(b: CarMeshBatcher, m: CarMaterials): void {
   // 2. Smooth sculpted superspeedway stock-car wedge body (Daytona USA Hornet vibes!)
   b.profile(
     [
-      [-2.26, 0.30],
+      [-2.26, 0.3],
       [2.24, 0.32],
       [2.24, 0.84],
-      [1.30, 0.86],
+      [1.3, 0.86],
       [-0.86, 0.84],
       [-1.92, 0.66],
       [-2.26, 0.44],
@@ -2166,7 +2217,7 @@ function sculptStockcar(b: CarMeshBatcher, m: CarMaterials): void {
     m.primary,
     (z, y) => {
       const topPinch = y > 0.58 ? 1.0 - (y - 0.58) * 0.24 : 1.0;
-      const noseRound = z < -1.70 ? 1.0 - (-1.70 - z) * 0.18 : 1.0;
+      const noseRound = z < -1.7 ? 1.0 - (-1.7 - z) * 0.18 : 1.0;
       return topPinch * noseRound;
     },
   );
@@ -2177,7 +2228,7 @@ function sculptStockcar(b: CarMeshBatcher, m: CarMaterials): void {
     // Side NASCAR boom-tube exhaust ports emerging under both rocker panels!
     b.cylinder(0.055, 0.055, 0.28, 6, s * 0.96, 0.22, 0.36, m.titanium, 0, s * 0.45, Math.PI / 2);
   }
-  b.box(1.10, 0.13, 0.08, 0, 0.28, -2.26, m.dark);
+  b.box(1.1, 0.13, 0.08, 0, 0.28, -2.26, m.dark);
 
   // 3. Heavily raked aero stock-car greenhouse + bold roof + driver window net!
   b.tapered(
@@ -2186,13 +2237,13 @@ function sculptStockcar(b: CarMeshBatcher, m: CarMaterials): void {
       zBack: 1.56,
       yBottomFront: 0.82,
       yBottomBack: 0.84,
-      wBottomFront: 1.60,
+      wBottomFront: 1.6,
       wBottomBack: 1.56,
       yTopFront: 1.28,
       yTopBack: 1.28,
       wTopFront: 1.32,
       wTopBack: 1.28,
-      zTopFront: -0.20,
+      zTopFront: -0.2,
       zTopBack: 0.64,
     },
     m.glass,
@@ -2208,7 +2259,7 @@ function sculptStockcar(b: CarMeshBatcher, m: CarMaterials): void {
       yTopFront: 1.34,
       yTopBack: 1.33,
       wTopFront: 1.24,
-      wTopBack: 1.20,
+      wTopBack: 1.2,
     },
     m.secondary,
   );
@@ -2218,30 +2269,30 @@ function sculptStockcar(b: CarMeshBatcher, m: CarMaterials): void {
     const wx = -0.75 + i * 0.04;
     b.box(0.03, 0.025, 0.66, wx, wy, 0.06, m.dark);
   }
-  for (const wz of [-0.12, 0.10, 0.30]) {
+  for (const wz of [-0.12, 0.1, 0.3]) {
     b.strut(-0.76, 0.88, wz, -0.66, 1.24, wz, 0.015, m.dark, 4);
   }
 
   // 4. Steep contoured NASCAR superspeedway ducktail spoiler blade + brace struts!
-  b.box(1.88, 0.30, 0.07, 0, 0.96, 2.20, m.secondary, -0.44);
+  b.box(1.88, 0.3, 0.07, 0, 0.96, 2.2, m.secondary, -0.44);
   for (const sx of [-0.66, 0.0, 0.66]) {
-    b.box(0.04, 0.22, 0.22, sx, 0.90, 2.10, m.dark);
+    b.box(0.04, 0.22, 0.22, sx, 0.9, 2.1, m.dark);
   }
 
   // 5. Flush racing headlight & tail-light graphic clusters
   for (const s of [-1, 1] as const) {
     b.tapered(
       {
-        zFront: -2.20,
+        zFront: -2.2,
         zBack: -1.96,
         yBottomFront: 0.44,
         yBottomBack: 0.56,
         wBottomFront: 0.42,
         wBottomBack: 0.44,
-        yTopFront: 0.50,
-        yTopBack: 0.60,
+        yTopFront: 0.5,
+        yTopBack: 0.6,
         wTopFront: 0.38,
-        wTopBack: 0.40,
+        wTopBack: 0.4,
         xOffset: s * 0.62,
       },
       m.headlight,
@@ -2252,8 +2303,8 @@ function sculptStockcar(b: CarMeshBatcher, m: CarMaterials): void {
   // 6. Bold Daytona-style NASCAR racing numbers on HOOD, ROOF, AND BOTH DOORS!
   b.decal(0.66, 0.66, 0, 0.77, -1.42, 'hood', m.decal, -0.17);
   b.decal(0.62, 0.62, 0, 1.355, 0.22, 'roof', m.decal);
-  b.decal(0.54, 0.54, 1.01, 0.60, 0.06, 'right', m.decal, 0, 0, 0.08);
-  b.decal(0.54, 0.54, -1.01, 0.60, 0.06, 'left', m.decal, 0, 0, -0.08);
+  b.decal(0.54, 0.54, 1.01, 0.6, 0.06, 'right', m.decal, 0, 0, 0.08);
+  b.decal(0.54, 0.54, -1.01, 0.6, 0.06, 'left', m.decal, 0, 0, -0.08);
 }
 
 function sculptRally(b: CarMeshBatcher, m: CarMaterials): void {
@@ -2262,10 +2313,10 @@ function sculptRally(b: CarMeshBatcher, m: CarMaterials): void {
     {
       zFront: -2.02,
       zBack: 1.98,
-      yBottomFront: 0.20,
+      yBottomFront: 0.2,
       yBottomBack: 0.22,
       wBottomFront: 1.88,
-      wBottomBack: 1.90,
+      wBottomBack: 1.9,
       yTopFront: 0.32,
       yTopBack: 0.32,
       wTopFront: 1.92,
@@ -2277,14 +2328,14 @@ function sculptRally(b: CarMeshBatcher, m: CarMaterials): void {
   // 2. Compact iconic Group-B hatchback wedge silhouette (Lancia Delta Integrale vibes!)
   b.profile(
     [
-      [-1.98, 0.30],
-      [1.96, 0.30],
+      [-1.98, 0.3],
+      [1.96, 0.3],
       [1.98, 0.86],
       [-0.78, 0.86],
       [-1.78, 0.74],
-      [-2.00, 0.56],
+      [-2.0, 0.56],
     ],
-    1.90,
+    1.9,
     m.primary,
     (_z, y) => (y > 0.62 ? 1.0 - (y - 0.62) * 0.22 : 1.0),
   );
@@ -2296,8 +2347,8 @@ function sculptRally(b: CarMeshBatcher, m: CarMaterials): void {
       {
         zFront: -1.68,
         zBack: -0.74,
-        yBottomFront: 0.30,
-        yBottomBack: 0.30,
+        yBottomFront: 0.3,
+        yBottomBack: 0.3,
         wBottomFront: 0.22,
         wBottomBack: 0.24,
         yTopFront: 0.72,
@@ -2313,19 +2364,19 @@ function sculptRally(b: CarMeshBatcher, m: CarMaterials): void {
       {
         zFront: 0.68,
         zBack: 1.66,
-        yBottomFront: 0.30,
+        yBottomFront: 0.3,
         yBottomBack: 0.32,
         wBottomFront: 0.24,
         wBottomBack: 0.22,
-        yTopFront: 0.80,
-        yTopBack: 0.80,
+        yTopFront: 0.8,
+        yTopBack: 0.8,
         wTopFront: 0.16,
         wTopBack: 0.14,
-        xOffset: s * 1.00,
+        xOffset: s * 1.0,
       },
       m.primary,
     );
-    b.box(0.16, 0.16, 0.08, s * 1.00, 0.48, 0.68, m.dark);
+    b.box(0.16, 0.16, 0.08, s * 1.0, 0.48, 0.68, m.dark);
     // Iconic Martini-style bold side rally livery stripes
     b.box(0.05, 0.13, 3.68, s * 0.96, 0.58, -0.02, m.secondary);
     b.box(0.05, 0.07, 3.68, s * 0.97, 0.47, -0.02, m.accent);
@@ -2370,7 +2421,7 @@ function sculptRally(b: CarMeshBatcher, m: CarMaterials): void {
   // Roof rally ventilation scoop
   b.tapered(
     {
-      zFront: -0.10,
+      zFront: -0.1,
       zBack: 0.44,
       yBottomFront: 1.43,
       yBottomBack: 1.43,
@@ -2393,11 +2444,11 @@ function sculptRally(b: CarMeshBatcher, m: CarMaterials): void {
       yBottomFront: 0.62,
       yBottomBack: 0.72,
       wBottomFront: 1.18,
-      wBottomBack: 1.10,
+      wBottomBack: 1.1,
       yTopFront: 0.82,
       yTopBack: 0.84,
       wTopFront: 1.12,
-      wTopBack: 1.00,
+      wTopBack: 1.0,
     },
     m.dark,
   );
@@ -2405,18 +2456,18 @@ function sculptRally(b: CarMeshBatcher, m: CarMaterials): void {
     b.cylinder(0.11, 0.11, 0.08, 6, fx, 0.72, -2.14, m.headlight, Math.PI / 2, 0, 0, false);
   }
   for (const s of [-1, 1] as const) {
-    b.box(0.32, 0.14, 0.08, s * 0.70, 0.62, -1.99, m.headlight);
+    b.box(0.32, 0.14, 0.08, s * 0.7, 0.62, -1.99, m.headlight);
   }
 
   // 6. Angled upper WRC bi-plane rear wing + twin rally exhausts + classic tail lamps
-  b.box(1.56, 0.08, 0.38, 0, 1.50, 1.62, m.accent, 0.24);
+  b.box(1.56, 0.08, 0.38, 0, 1.5, 1.62, m.accent, 0.24);
   b.box(1.52, 0.06, 0.24, 0, 1.32, 1.72, m.secondary, 0.16);
   for (const s of [-1, 1] as const) {
     b.profile(
       [
         [1.36, 1.24],
         [1.86, 1.24],
-        [1.90, 1.60],
+        [1.9, 1.6],
         [1.42, 1.56],
       ],
       0.06,
@@ -2425,7 +2476,7 @@ function sculptRally(b: CarMeshBatcher, m: CarMaterials): void {
       s * 0.78,
     );
     b.cylinder(0.062, 0.068, 0.26, 6, s * 0.44, 0.29, 1.94, m.chrome, Math.PI / 2);
-    b.box(0.48, 0.22, 0.08, s * 0.64, 0.70, 1.97, m.brakeLight);
+    b.box(0.48, 0.22, 0.08, s * 0.64, 0.7, 1.97, m.brakeLight);
   }
 
   // 7. Crisp WRC rally number plates (hood + both doors)
@@ -2441,7 +2492,7 @@ function sculptRaidtruck(b: CarMeshBatcher, m: CarMaterials): void {
       zFront: -2.06,
       zBack: 2.08,
       yBottomFront: 0.48,
-      yBottomBack: 0.50,
+      yBottomBack: 0.5,
       wBottomFront: 1.28,
       wBottomBack: 1.32,
       yTopFront: 0.72,
@@ -2453,10 +2504,10 @@ function sculptRaidtruck(b: CarMeshBatcher, m: CarMaterials): void {
   );
   // Long-travel Baja coilover springs & suspension arms (bright accent shock towers!)
   for (const s of [-1, 1] as const) {
-    b.strut(s * 0.58, 0.92, -1.36, s * 0.88, 0.50, -1.36, 0.042, m.accent, 5);
+    b.strut(s * 0.58, 0.92, -1.36, s * 0.88, 0.5, -1.36, 0.042, m.accent, 5);
     b.strut(s * 0.56, 0.56, -1.36, s * 0.88, 0.46, -1.36, 0.036, m.titanium, 4);
-    b.strut(s * 0.60, 0.96, 1.32, s * 0.90, 0.51, 1.32, 0.044, m.accent, 5);
-    b.strut(s * 0.58, 0.56, 1.32, s * 0.90, 0.47, 1.32, 0.036, m.titanium, 4);
+    b.strut(s * 0.6, 0.96, 1.32, s * 0.9, 0.51, 1.32, 0.044, m.accent, 5);
+    b.strut(s * 0.58, 0.56, 1.32, s * 0.9, 0.47, 1.32, 0.036, m.titanium, 4);
   }
 
   // 2. Angled heavy-duty metallic front skid plate + tubular bullbar bumper!
@@ -2468,18 +2519,18 @@ function sculptRaidtruck(b: CarMeshBatcher, m: CarMaterials): void {
       yBottomBack: 0.42,
       wBottomFront: 1.54,
       wBottomBack: 1.28,
-      yTopFront: 0.80,
-      yTopBack: 0.50,
+      yTopFront: 0.8,
+      yTopBack: 0.5,
       wTopFront: 1.56,
-      wTopBack: 1.30,
+      wTopBack: 1.3,
     },
     m.chrome,
   );
   // Tubular steel bullbar frame
-  b.strut(-0.76, 0.80, -2.24, 0.76, 0.80, -2.24, 0.042, m.dark, 5);
+  b.strut(-0.76, 0.8, -2.24, 0.76, 0.8, -2.24, 0.042, m.dark, 5);
   b.strut(-0.62, 1.06, -2.26, 0.62, 1.06, -2.26, 0.038, m.dark, 5);
-  b.strut(-0.76, 0.80, -2.24, -0.62, 1.06, -2.26, 0.038, m.dark, 5);
-  b.strut(0.76, 0.80, -2.24, 0.62, 1.06, -2.26, 0.038, m.dark, 5);
+  b.strut(-0.76, 0.8, -2.24, -0.62, 1.06, -2.26, 0.038, m.dark, 5);
+  b.strut(0.76, 0.8, -2.24, 0.62, 1.06, -2.26, 0.038, m.dark, 5);
 
   // 3. Sculpted Dakar trophy truck front body & flared desert fenders + side bed panels
   b.tapered(
@@ -2487,7 +2538,7 @@ function sculptRaidtruck(b: CarMeshBatcher, m: CarMaterials): void {
       zFront: -2.14,
       zBack: 0.52,
       yBottomFront: 0.76,
-      yBottomBack: 0.70,
+      yBottomBack: 0.7,
       wBottomFront: 1.88,
       wBottomBack: 1.98,
       yTopFront: 1.12,
@@ -2504,7 +2555,7 @@ function sculptRaidtruck(b: CarMeshBatcher, m: CarMaterials): void {
         [0.44, 0.72],
         [2.16, 0.78],
         [2.18, 1.22],
-        [1.36, 1.30],
+        [1.36, 1.3],
         [0.44, 1.26],
       ],
       0.34,
@@ -2545,20 +2596,20 @@ function sculptRaidtruck(b: CarMeshBatcher, m: CarMaterials): void {
       yTopFront: 1.84,
       yTopBack: 1.84,
       wTopFront: 1.38,
-      wTopBack: 1.40,
+      wTopBack: 1.4,
     },
     m.secondary,
   );
   // Roof LED lightbar housing + glowing LED strip
-  b.box(1.32, 0.11, 0.14, 0, 1.90, -0.48, m.dark);
-  b.box(1.22, 0.08, 0.08, 0, 1.90, -0.54, m.headlight);
+  b.box(1.32, 0.11, 0.14, 0, 1.9, -0.48, m.dark);
+  b.box(1.22, 0.08, 0.08, 0, 1.9, -0.54, m.headlight);
 
   // 5. Exposed tubular rear roll-cage + spare off-road tire mounted cleanly in rear bed!
   for (const s of [-1, 1] as const) {
     b.strut(s * 0.64, 1.76, 0.44, s * 0.72, 1.24, 2.04, 0.042, m.chrome, 5);
     b.strut(s * 0.64, 1.26, 0.54, s * 0.72, 1.48, 1.24, 0.036, m.chrome, 5);
   }
-  b.strut(-0.68, 1.50, 1.24, 0.68, 1.50, 1.24, 0.038, m.chrome, 5);
+  b.strut(-0.68, 1.5, 1.24, 0.68, 1.5, 1.24, 0.038, m.chrome, 5);
   b.strut(-0.72, 1.24, 2.04, 0.72, 1.24, 2.04, 0.038, m.chrome, 5);
   // Cleanly angled spare tire + metallic hub nestled inside the rear roll-cage bed!
   b.cylinder(0.46, 0.46, 0.36, 10, 0, 1.14, 1.36, m.tire, -0.52, 0, 0, false);
@@ -2566,15 +2617,15 @@ function sculptRaidtruck(b: CarMeshBatcher, m: CarMaterials): void {
 
   // 6. Headlights, vertical off-road brake lamps & high-mount dual exhausts
   for (const s of [-1, 1] as const) {
-    b.box(0.42, 0.20, 0.08, s * 0.66, 0.98, -2.14, m.headlight);
-    b.box(0.26, 0.34, 0.09, s * 0.84, 1.00, 2.18, m.brakeLight);
-    b.cylinder(0.070, 0.076, 0.34, 6, s * 0.48, 0.54, 2.08, m.chrome, Math.PI / 2);
+    b.box(0.42, 0.2, 0.08, s * 0.66, 0.98, -2.14, m.headlight);
+    b.box(0.26, 0.34, 0.09, s * 0.84, 1.0, 2.18, m.brakeLight);
+    b.cylinder(0.07, 0.076, 0.34, 6, s * 0.48, 0.54, 2.08, m.chrome, Math.PI / 2);
   }
 
   // 7. Bold Dakar Raid number plates (hood + both doors)
-  b.decal(0.54, 0.54, 0, 1.20, -1.48, 'hood', m.decal, -0.10);
-  b.decal(0.48, 0.48, 1.00, 1.02, -0.12, 'right', m.decal, 0, 0, 0.06);
-  b.decal(0.48, 0.48, -1.00, 1.02, -0.12, 'left', m.decal, 0, 0, -0.06);
+  b.decal(0.54, 0.54, 0, 1.2, -1.48, 'hood', m.decal, -0.1);
+  b.decal(0.48, 0.48, 1.0, 1.02, -0.12, 'right', m.decal, 0, 0, 0.06);
+  b.decal(0.48, 0.48, -1.0, 1.02, -0.12, 'left', m.decal, 0, 0, -0.06);
 }
 
 function sculptHyperev(b: CarMeshBatcher, m: CarMaterials): void {
@@ -2588,12 +2639,12 @@ function sculptHyperev(b: CarMeshBatcher, m: CarMaterials): void {
       zBack: 2.26,
       yBottomFront: 0.14,
       yBottomBack: 0.14,
-      wBottomFront: 2.00,
+      wBottomFront: 2.0,
       wBottomBack: 2.06,
       yTopFront: 0.21,
       yTopBack: 0.23,
       wTopFront: 2.06,
-      wTopBack: 2.10,
+      wTopBack: 2.1,
     },
     m.dark,
   );
@@ -2610,7 +2661,7 @@ function sculptHyperev(b: CarMeshBatcher, m: CarMaterials): void {
       yBottomBack: 0.21,
       wBottomFront: 1.64,
       wBottomBack: 1.94,
-      yTopFront: 0.40,
+      yTopFront: 0.4,
       yTopBack: 0.72,
       wTopFront: 1.38,
       wTopBack: 1.72,
@@ -2628,7 +2679,7 @@ function sculptHyperev(b: CarMeshBatcher, m: CarMaterials): void {
       wBottomBack: 1.48,
       yTopFront: 0.72,
       yTopBack: 0.76,
-      wTopFront: 1.30,
+      wTopFront: 1.3,
       wTopBack: 1.38,
     },
     m.secondary,
@@ -2641,7 +2692,7 @@ function sculptHyperev(b: CarMeshBatcher, m: CarMaterials): void {
       [
         [0.42, 0.24],
         [2.22, 0.28],
-        [2.24, 0.80],
+        [2.24, 0.8],
         [1.46, 0.86],
         [0.86, 0.76],
         [0.42, 0.44],
@@ -2673,7 +2724,7 @@ function sculptHyperev(b: CarMeshBatcher, m: CarMaterials): void {
     );
     // Glowing neon aero accent rails along lower skirts & flying buttresses (pops under Kawase bloom!)
     b.box(0.055, 0.055, 3.45, s * 1.02, 0.25, 0.02, neonA);
-    b.strut(s * 0.55, 1.09, 0.20, s * 0.83, 0.89, 1.62, 0.026, neonB, 4);
+    b.strut(s * 0.55, 1.09, 0.2, s * 0.83, 0.89, 1.62, 0.026, neonB, 4);
   }
 
   // 4. Jet-fighter wrap-around tinted visor canopy
@@ -2684,10 +2735,10 @@ function sculptHyperev(b: CarMeshBatcher, m: CarMaterials): void {
       yBottomFront: 0.66,
       yBottomBack: 0.74,
       wBottomFront: 1.32,
-      wBottomBack: 1.20,
-      yTopFront: 1.10,
+      wBottomBack: 1.2,
+      yTopFront: 1.1,
       yTopBack: 1.09,
-      wTopFront: 1.00,
+      wTopFront: 1.0,
       wTopBack: 0.86,
       zTopFront: -0.24,
       zTopBack: 0.44,
@@ -2714,20 +2765,20 @@ function sculptHyperev(b: CarMeshBatcher, m: CarMaterials): void {
 
   // 5. Aggressive twin-blade active rear wing + glowing magenta wing tips!
   for (const s of [-1, 1] as const) {
-    b.box(0.88, 0.065, 0.40, s * 0.56, 1.06, 2.02, m.primary, 0.14, s * -0.05);
-    b.box(0.88, 0.035, 0.06, s * 0.56, 1.10, 2.22, neonB);
-    b.box(0.06, 0.30, 0.24, s * 0.48, 0.90, 1.98, m.dark, 0.16);
+    b.box(0.88, 0.065, 0.4, s * 0.56, 1.06, 2.02, m.primary, 0.14, s * -0.05);
+    b.box(0.88, 0.035, 0.06, s * 0.56, 1.1, 2.22, neonB);
+    b.box(0.06, 0.3, 0.24, s * 0.48, 0.9, 1.98, m.dark, 0.16);
     b.box(0.05, 0.24, 0.44, s * 1.01, 1.08, 2.02, m.secondary);
   }
 
   // 6. Full-width razor LED front visor & futuristic glowing rear plasma tail bar
   b.box(1.76, 0.08, 0.09, 0, 0.46, -2.26, m.headlight);
   b.box(1.56, 0.04, 0.08, 0, 0.38, -2.28, neonA);
-  b.box(1.90, 0.10, 0.09, 0, 0.62, 2.24, m.brakeLight);
-  b.box(1.10, 0.05, 0.09, 0, 0.44, 2.24, neonB);
+  b.box(1.9, 0.1, 0.09, 0, 0.62, 2.24, m.brakeLight);
+  b.box(1.1, 0.05, 0.09, 0, 0.44, 2.24, neonB);
 
   // 7. Crisp futuristic number plates (sloped nose + rear fender flanks)
-  b.decal(0.42, 0.42, 0, 0.60, -1.42, 'hood', m.decal, -0.21);
+  b.decal(0.42, 0.42, 0, 0.6, -1.42, 'hood', m.decal, -0.21);
   b.decal(0.38, 0.38, 1.04, 0.54, 1.12, 'right', m.decal, 0, 0, 0.08);
   b.decal(0.38, 0.38, -1.04, 0.54, 1.12, 'left', m.decal, 0, 0, -0.08);
 }
@@ -2744,7 +2795,7 @@ function sculptCanam(b: CarMeshBatcher, m: CarMaterials): void {
       wBottomBack: 2.14,
       yTopFront: 0.22,
       yTopBack: 0.24,
-      wTopFront: 2.10,
+      wTopFront: 2.1,
       wTopBack: 2.16,
     },
     m.dark,
@@ -2753,13 +2804,13 @@ function sculptCanam(b: CarMeshBatcher, m: CarMaterials): void {
   // 2. Ultra-wide open-cockpit wedge Can-Am spyder hull + raised wheel pontoons!
   b.tapered(
     {
-      zFront: -2.20,
+      zFront: -2.2,
       zBack: 2.14,
       yBottomFront: 0.22,
       yBottomBack: 0.24,
       wBottomFront: 1.98,
       wBottomBack: 2.08,
-      yTopFront: 0.40,
+      yTopFront: 0.4,
       yTopBack: 0.66,
       wTopFront: 1.84,
       wTopBack: 1.96,
@@ -2779,7 +2830,7 @@ function sculptCanam(b: CarMeshBatcher, m: CarMaterials): void {
       ],
       0.56,
       m.primary,
-      (_z, y) => (y > 0.60 ? 0.88 : 1.0),
+      (_z, y) => (y > 0.6 ? 0.88 : 1.0),
       s * 0.78,
     );
     b.profile(
@@ -2803,13 +2854,13 @@ function sculptCanam(b: CarMeshBatcher, m: CarMaterials): void {
   b.box(0.76, 0.08, 0.56, 0, 0.52, -1.52, m.dark, 0.16);
 
   // 3. Open cockpit tub, low wrap-around windscreen, driver helmet & gleaming chrome rollbar hoop!
-  b.box(1.16, 0.12, 1.06, 0, 0.60, -0.14, m.dark);
+  b.box(1.16, 0.12, 1.06, 0, 0.6, -0.14, m.dark);
   b.tapered(
     {
       zFront: -0.74,
       zBack: -0.52,
-      yBottomFront: 0.60,
-      yBottomBack: 0.60,
+      yBottomFront: 0.6,
+      yBottomBack: 0.6,
       wBottomFront: 1.18,
       wBottomBack: 1.16,
       yTopFront: 0.76,
@@ -2821,19 +2872,19 @@ function sculptCanam(b: CarMeshBatcher, m: CarMaterials): void {
     m.glass,
   );
   // Offset driver helmet + dark visor
-  b.icosahedron(0.20, 0.22, 0.86, -0.14, m.secondary);
-  b.box(0.24, 0.08, 0.10, 0.22, 0.88, -0.30, m.glass);
+  b.icosahedron(0.2, 0.22, 0.86, -0.14, m.secondary);
+  b.box(0.24, 0.08, 0.1, 0.22, 0.88, -0.3, m.glass);
   // Sculpted tubular chrome rollbar hoop + rear diagonal brace behind helmet!
-  b.strut(-0.08, 0.64, 0.34, -0.04, 1.10, 0.34, 0.036, m.chrome, 5);
-  b.strut(0.52, 0.64, 0.34, 0.48, 1.10, 0.34, 0.036, m.chrome, 5);
-  b.strut(-0.04, 1.10, 0.34, 0.48, 1.10, 0.34, 0.036, m.chrome, 5);
+  b.strut(-0.08, 0.64, 0.34, -0.04, 1.1, 0.34, 0.036, m.chrome, 5);
+  b.strut(0.52, 0.64, 0.34, 0.48, 1.1, 0.34, 0.036, m.chrome, 5);
+  b.strut(-0.04, 1.1, 0.34, 0.48, 1.1, 0.34, 0.036, m.chrome, 5);
   b.strut(0.22, 1.08, 0.34, 0.22, 0.68, 0.88, 0.032, m.chrome, 5);
 
   // 4. EIGHT gleaming chrome velocity-stack V8 intake trumpets behind cockpit!
-  b.box(0.76, 0.10, 1.10, 0, 0.66, 1.06, m.dark);
+  b.box(0.76, 0.1, 1.1, 0, 0.66, 1.06, m.dark);
   for (const sx of [-0.21, 0.21]) {
-    for (const sz of [0.64, 0.90, 1.16, 1.42]) {
-      b.cylinder(0.068, 0.048, 0.30, 6, sx, 0.82, sz, m.chrome, 0, 0, sx * -0.25);
+    for (const sz of [0.64, 0.9, 1.16, 1.42]) {
+      b.cylinder(0.068, 0.048, 0.3, 6, sx, 0.82, sz, m.chrome, 0, 0, sx * -0.25);
     }
   }
 
@@ -2841,11 +2892,11 @@ function sculptCanam(b: CarMeshBatcher, m: CarMaterials): void {
   b.box(2.16, 0.09, 0.54, 0, 1.52, 1.84, m.primary, 0.15);
   for (const s of [-1, 1] as const) {
     // Tall gleaming airfoil struts
-    b.box(0.065, 0.94, 0.30, s * 0.62, 1.04, 1.80, m.chrome, 0.08);
+    b.box(0.065, 0.94, 0.3, s * 0.62, 1.04, 1.8, m.chrome, 0.08);
     // Big sculpted Can-Am endplates
     b.profile(
       [
-        [1.50, 1.34],
+        [1.5, 1.34],
         [2.16, 1.38],
         [2.18, 1.72],
         [1.56, 1.68],
@@ -2863,9 +2914,9 @@ function sculptCanam(b: CarMeshBatcher, m: CarMaterials): void {
   b.box(1.86, 0.13, 0.09, 0, 0.52, 2.15, m.brakeLight);
 
   // 6. Vintage Can-Am racing number roundels (sloped nose + wide pontoons)
-  b.decal(0.46, 0.46, 0, 0.49, -1.90, 'hood', m.decal, -0.18);
-  b.decal(0.44, 0.44, 1.07, 0.50, 0.04, 'right', m.decal, 0, 0, 0.06);
-  b.decal(0.44, 0.44, -1.07, 0.50, 0.04, 'left', m.decal, 0, 0, -0.06);
+  b.decal(0.46, 0.46, 0, 0.49, -1.9, 'hood', m.decal, -0.18);
+  b.decal(0.44, 0.44, 1.07, 0.5, 0.04, 'right', m.decal, 0, 0, 0.06);
+  b.decal(0.44, 0.44, -1.07, 0.5, 0.04, 'left', m.decal, 0, 0, -0.06);
 }
 
 function sculptKei(b: CarMeshBatcher, m: CarMaterials): void {
@@ -2880,8 +2931,8 @@ function sculptKei(b: CarMeshBatcher, m: CarMaterials): void {
       wBottomBack: 1.58,
       yTopFront: 0.24,
       yTopBack: 0.25,
-      wTopFront: 1.60,
-      wTopBack: 1.60,
+      wTopFront: 1.6,
+      wTopBack: 1.6,
     },
     m.dark,
   );
@@ -2890,8 +2941,8 @@ function sculptKei(b: CarMeshBatcher, m: CarMaterials): void {
   b.profile(
     [
       [-1.62, 0.24],
-      [1.60, 0.25],
-      [1.60, 0.78],
+      [1.6, 0.25],
+      [1.6, 0.78],
       [-0.64, 0.78],
       [-1.38, 0.64],
       [-1.62, 0.44],
@@ -2915,21 +2966,21 @@ function sculptKei(b: CarMeshBatcher, m: CarMaterials): void {
         yBottomBack: 0.24,
         wBottomFront: 0.18,
         wBottomBack: 0.18,
-        yTopFront: 0.60,
+        yTopFront: 0.6,
         yTopBack: 0.64,
         wTopFront: 0.11,
         wTopBack: 0.12,
-        xOffset: s * 0.80,
+        xOffset: s * 0.8,
       },
       m.primary,
     );
     b.tapered(
       {
         zFront: 0.62,
-        zBack: 1.40,
+        zBack: 1.4,
         yBottomFront: 0.25,
         yBottomBack: 0.26,
-        wBottomFront: 0.20,
+        wBottomFront: 0.2,
         wBottomBack: 0.18,
         yTopFront: 0.66,
         yTopBack: 0.66,
@@ -2939,11 +2990,11 @@ function sculptKei(b: CarMeshBatcher, m: CarMaterials): void {
       },
       m.primary,
     );
-    b.box(0.05, 0.10, 2.95, s * 0.79, 0.34, 0.0, m.accent);
+    b.box(0.05, 0.1, 2.95, s * 0.79, 0.34, 0.0, m.accent);
   }
   // Cheeky front mini intercooler smile grille
   b.box(0.84, 0.18, 0.09, 0, 0.34, -1.61, m.dark);
-  b.box(0.68, 0.11, 0.07, 0, 0.34, -1.60, m.chrome);
+  b.box(0.68, 0.11, 0.07, 0, 0.34, -1.6, m.chrome);
 
   // 4. Angled windshield & sporty angled rear hatch greenhouse
   b.tapered(
@@ -2982,13 +3033,13 @@ function sculptKei(b: CarMeshBatcher, m: CarMaterials): void {
   // 5. Oversized time-attack pocket-GT track wing + center-exit exhaust cannon!
   b.box(1.62, 0.07, 0.34, 0, 1.32, 1.54, m.secondary, 0.14);
   for (const s of [-1, 1] as const) {
-    b.box(0.055, 0.56, 0.20, s * 0.48, 1.04, 1.48, m.dark, 0.10);
+    b.box(0.055, 0.56, 0.2, s * 0.48, 1.04, 1.48, m.dark, 0.1);
     b.profile(
       [
-        [1.34, 1.20],
+        [1.34, 1.2],
         [1.76, 1.22],
         [1.78, 1.46],
-        [1.40, 1.42],
+        [1.4, 1.42],
       ],
       0.05,
       m.accent,
@@ -2997,18 +3048,18 @@ function sculptKei(b: CarMeshBatcher, m: CarMaterials): void {
     );
   }
   // Iconic single oversized center-exit metallic exhaust pipe!
-  b.cylinder(0.082, 0.088, 0.28, 6, 0, 0.28, 1.58, m.chrome, Math.PI / 2 - 0.10);
+  b.cylinder(0.082, 0.088, 0.28, 6, 0, 0.28, 1.58, m.chrome, Math.PI / 2 - 0.1);
 
   // 6. Cute-aggressive oversized headlights & chunky bright tail lamps
   for (const s of [-1, 1] as const) {
-    b.box(0.34, 0.22, 0.09, s * 0.50, 0.56, -1.58, m.headlight, -0.14);
-    b.box(0.42, 0.22, 0.09, s * 0.48, 0.60, 1.60, m.brakeLight);
+    b.box(0.34, 0.22, 0.09, s * 0.5, 0.56, -1.58, m.headlight, -0.14);
+    b.box(0.42, 0.22, 0.09, s * 0.48, 0.6, 1.6, m.brakeLight);
   }
 
   // 7. Bold charming circular number roundels (hood + doors)
   b.decal(0.42, 0.42, 0, 0.74, -1.04, 'hood', m.decal, -0.19);
-  b.decal(0.42, 0.42, 0.80, 0.54, 0.06, 'right', m.decal, 0, 0, 0.08);
-  b.decal(0.42, 0.42, -0.80, 0.54, 0.06, 'left', m.decal, 0, 0, -0.08);
+  b.decal(0.42, 0.42, 0.8, 0.54, 0.06, 'right', m.decal, 0, 0, 0.08);
+  b.decal(0.42, 0.42, -0.8, 0.54, 0.06, 'left', m.decal, 0, 0, -0.08);
 }
 
 function sculptClassicGp(b: CarMeshBatcher, m: CarMaterials): void {
@@ -3017,7 +3068,7 @@ function sculptClassicGp(b: CarMeshBatcher, m: CarMaterials): void {
     [
       { z: -2.32, yCenter: 0.45, rx: 0.22, ry: 0.18 },
       { z: -1.86, yCenter: 0.46, rx: 0.35, ry: 0.25, flatBottom: 0.23 },
-      { z: -0.95, yCenter: 0.50, rx: 0.44, ry: 0.28, flatBottom: 0.22 },
+      { z: -0.95, yCenter: 0.5, rx: 0.44, ry: 0.28, flatBottom: 0.22 },
       { z: 0.25, yCenter: 0.54, rx: 0.47, ry: 0.31, flatBottom: 0.22 },
       { z: 1.42, yCenter: 0.54, rx: 0.38, ry: 0.27, flatBottom: 0.26 },
       { z: 2.18, yCenter: 0.52, rx: 0.22, ry: 0.19 },
@@ -3051,7 +3102,7 @@ function sculptClassicGp(b: CarMeshBatcher, m: CarMaterials): void {
       yBottomBack: 0.77,
       wBottomFront: 0.14,
       wBottomBack: 0.18,
-      yTopFront: 0.70,
+      yTopFront: 0.7,
       yTopBack: 0.79,
       wTopFront: 0.14,
       wTopBack: 0.18,
@@ -3060,13 +3111,13 @@ function sculptClassicGp(b: CarMeshBatcher, m: CarMaterials): void {
   );
 
   // 2. Open vintage cockpit, small curved Brooklands flyscreen, driver helmet & chrome roll hoop!
-  b.box(0.54, 0.10, 0.84, 0, 0.78, -0.04, m.dark);
+  b.box(0.54, 0.1, 0.84, 0, 0.78, -0.04, m.dark);
   // Curved tiny Brooklands clear/tinted flyscreen (3 angled facets!)
   b.box(0.34, 0.18, 0.04, 0, 0.87, -0.54, m.glass, -0.52);
   b.box(0.18, 0.16, 0.04, -0.22, 0.86, -0.46, m.glass, -0.45, 0.55);
   b.box(0.18, 0.16, 0.04, 0.22, 0.86, -0.46, m.glass, -0.45, -0.55);
   // Vintage open-face helmet + dark racing goggles
-  b.icosahedron(0.20, 0, 0.96, -0.02, m.accent);
+  b.icosahedron(0.2, 0, 0.96, -0.02, m.accent);
   b.box(0.24, 0.07, 0.09, 0, 0.98, -0.19, m.dark);
   // Gleaming tubular chrome roll hoop behind driver
   b.strut(-0.22, 0.76, 0.44, -0.18, 1.12, 0.44, 0.032, m.chrome, 5);
@@ -3077,14 +3128,14 @@ function sculptClassicGp(b: CarMeshBatcher, m: CarMaterials): void {
   // 3. Exposed vintage chrome/steel suspension links to all 4 skinny spoked wheels!
   for (const s of [-1, 1] as const) {
     // Front wishbones & coilover strut
-    b.strut(s * 0.28, 0.50, -1.52, s * 0.82, 0.48, -1.38, 0.022, m.chrome, 4);
-    b.strut(s * 0.30, 0.50, -1.16, s * 0.82, 0.48, -1.38, 0.022, m.chrome, 4);
-    b.strut(s * 0.26, 0.28, -1.48, s * 0.82, 0.30, -1.38, 0.022, m.titanium, 4);
-    b.strut(s * 0.28, 0.28, -1.18, s * 0.82, 0.30, -1.38, 0.022, m.titanium, 4);
+    b.strut(s * 0.28, 0.5, -1.52, s * 0.82, 0.48, -1.38, 0.022, m.chrome, 4);
+    b.strut(s * 0.3, 0.5, -1.16, s * 0.82, 0.48, -1.38, 0.022, m.chrome, 4);
+    b.strut(s * 0.26, 0.28, -1.48, s * 0.82, 0.3, -1.38, 0.022, m.titanium, 4);
+    b.strut(s * 0.28, 0.28, -1.18, s * 0.82, 0.3, -1.38, 0.022, m.titanium, 4);
     // Rear suspension radius arms
-    b.strut(s * 0.32, 0.52, 1.10, s * 0.84, 0.50, 1.30, 0.024, m.chrome, 4);
-    b.strut(s * 0.28, 0.32, 1.08, s * 0.84, 0.34, 1.30, 0.024, m.titanium, 4);
-    b.strut(s * 0.26, 0.46, 1.56, s * 0.84, 0.44, 1.30, 0.024, m.chrome, 4);
+    b.strut(s * 0.32, 0.52, 1.1, s * 0.84, 0.5, 1.3, 0.024, m.chrome, 4);
+    b.strut(s * 0.28, 0.32, 1.08, s * 0.84, 0.34, 1.3, 0.024, m.titanium, 4);
+    b.strut(s * 0.26, 0.46, 1.56, s * 0.84, 0.44, 1.3, 0.024, m.chrome, 4);
   }
 
   // 4. Exposed gleaming chrome exhaust manifolds sweeping down BOTH flanks into megaphone tips!
@@ -3092,15 +3143,15 @@ function sculptClassicGp(b: CarMeshBatcher, m: CarMaterials): void {
     // Main side collector pipe running along engine bay flank
     b.cylinder(0.052, 0.064, 1.62, 6, s * 0.46, 0.48, 1.24, m.chrome, Math.PI / 2);
     // Swept upper header branch pipes from V12/V8 engine into side collector
-    b.strut(s * 0.32, 0.64, 0.54, s * 0.46, 0.50, 0.80, 0.032, m.chrome, 4);
-    b.strut(s * 0.30, 0.64, 0.86, s * 0.46, 0.50, 1.12, 0.032, m.chrome, 4);
+    b.strut(s * 0.32, 0.64, 0.54, s * 0.46, 0.5, 0.8, 0.032, m.chrome, 4);
+    b.strut(s * 0.3, 0.64, 0.86, s * 0.46, 0.5, 1.12, 0.032, m.chrome, 4);
     b.strut(s * 0.28, 0.62, 1.18, s * 0.44, 0.49, 1.44, 0.032, m.chrome, 4);
     // Flared chrome megaphone tailpipe tip
     b.cylinder(0.068, 0.052, 0.28, 6, s * 0.44, 0.46, 2.04, m.chrome, Math.PI / 2);
   }
 
   // 5. Classic round central tail/brake lamp at rear cigar tip
-  b.cylinder(0.085, 0.085, 0.08, 6, 0, 0.52, 2.20, m.brakeLight, Math.PI / 2, 0, 0, false);
+  b.cylinder(0.085, 0.085, 0.08, 6, 0, 0.52, 2.2, m.brakeLight, Math.PI / 2, 0, 0, false);
 
   // 6. Iconic white vintage racing roundels on cigar nose & BOTH flanks!
   b.decal(0.36, 0.36, 0, 0.78, -1.12, 'hood', m.decal, -0.08);
@@ -3111,6 +3162,581 @@ function sculptClassicGp(b: CarMeshBatcher, m: CarMaterials): void {
 // ============================================================================
 // Main Hero Car Visual Rig Builder
 // ============================================================================
+
+function createCarMaterials(
+  hero: HeroArchetype,
+  primaryHex: string,
+  secondaryHex: string,
+  accentHex: string,
+  theme: TrackThemePalette,
+  effectiveNum: number,
+  plateStyle: ArchetypeLayout['plateStyle'],
+): CarMaterials {
+  const primaryMat = createArcadeFacetMaterial(theme, {
+    color: primaryHex,
+    clearcoat: 0.85,
+    specStrength: 0.65,
+    shininess: 46,
+    rimStrength: 0.38,
+  });
+  const secondaryMat = createArcadeFacetMaterial(theme, {
+    color: secondaryHex,
+    clearcoat: 0.78,
+    specStrength: 0.56,
+    shininess: 42,
+    rimStrength: 0.32,
+  });
+  const accentMat = createArcadeFacetMaterial(theme, {
+    color: accentHex,
+    clearcoat: 0.82,
+    specStrength: 0.6,
+    shininess: 44,
+    rimStrength: 0.34,
+  });
+  const darkMat = createArcadeFacetMaterial(theme, {
+    color: '#171b26',
+    clearcoat: 0.22,
+    specStrength: 0.24,
+    shininess: 20,
+    rimStrength: 0.14,
+  });
+  const glassMat = createArcadeFacetMaterial(theme, {
+    color: '#142d4f',
+    emissive: '#061224',
+    clearcoat: 1.0,
+    specStrength: 1.0,
+    shininess: 90,
+    rimStrength: 0.5,
+  });
+  const chromeMat = createArcadeFacetMaterial(theme, {
+    color: '#dce6f4',
+    metallic: 0.85,
+    clearcoat: 0.6,
+    specStrength: 0.85,
+    shininess: 68,
+    rimStrength: 0.38,
+  });
+  const titaniumMat = createArcadeFacetMaterial(theme, {
+    color: '#9aa8bc',
+    metallic: 0.82,
+    clearcoat: 0.5,
+    specStrength: 0.78,
+    shininess: 60,
+    rimStrength: 0.34,
+  });
+  const tireMat = createArcadeFacetMaterial(theme, {
+    color: '#151820',
+    clearcoat: 0.04,
+    specStrength: 0.14,
+    shininess: 12,
+    rimStrength: 0.12,
+  });
+  const caliperMat = createArcadeFacetMaterial(theme, {
+    color: hero === 'hyperev' ? '#00f5d4' : '#e61d24',
+    emissive: hero === 'hyperev' ? '#005e50' : '#260404',
+    clearcoat: 0.65,
+    specStrength: 0.52,
+    shininess: 36,
+    rimStrength: 0.22,
+  });
+  const headlightMat = createArcadeFacetMaterial(theme, {
+    color: '#fffef4',
+    emissive: theme.isNight ? '#fff8cc' : '#a89c68',
+    clearcoat: 0.9,
+    specStrength: 0.65,
+    shininess: 64,
+    rimStrength: 0.24,
+  });
+  if (theme.isNight) {
+    headlightMat.uniforms.uEmissive.value.setRGB(1.55, 1.48, 1.18);
+  }
+  const brakeLightMat = createArcadeFacetMaterial(theme, {
+    color: '#ff2424',
+    emissive: '#6e0a0a',
+    clearcoat: 0.9,
+    specStrength: 0.5,
+    shininess: 56,
+    rimStrength: 0.2,
+  });
+  const decalMat = createArcadeFacetMaterial(theme, {
+    color: '#ffffff',
+    map: getNumberPlateTexture(effectiveNum, plateStyle),
+    alphaTest: 0.5,
+    clearcoat: 0.75,
+    specStrength: 0.52,
+    shininess: 40,
+    rimStrength: 0.25,
+  });
+
+  const mats: CarMaterials = {
+    primary: primaryMat,
+    secondary: secondaryMat,
+    accent: accentMat,
+    dark: darkMat,
+    glass: glassMat,
+    chrome: chromeMat,
+    titanium: titaniumMat,
+    tire: tireMat,
+    caliper: caliperMat,
+    headlight: headlightMat,
+    brakeLight: brakeLightMat,
+    decal: decalMat,
+  };
+
+  // Dedicated high-emissive HDR neon materials for Hyperion Volt-0 (pops under Kawase bloom!)
+  if (hero === 'hyperev') {
+    const neonPrimary = createArcadeFacetMaterial(theme, {
+      color: primaryHex,
+      emissive: primaryHex,
+      clearcoat: 0.9,
+      specStrength: 0.7,
+      shininess: 64,
+    });
+    neonPrimary.uniforms.uEmissive.value.multiplyScalar(theme.isNight ? 1.75 : 1.25);
+
+    const neonAccent = createArcadeFacetMaterial(theme, {
+      color: accentHex,
+      emissive: accentHex,
+      clearcoat: 0.9,
+      specStrength: 0.7,
+      shininess: 64,
+    });
+    neonAccent.uniforms.uEmissive.value.multiplyScalar(theme.isNight ? 1.75 : 1.25);
+
+    mats.neonPrimary = neonPrimary;
+    mats.neonAccent = neonAccent;
+  }
+
+  return mats;
+}
+
+function buildWheelAssemblies(
+  layout: ArchetypeLayout,
+  exteriorGroup: THREE.Group,
+  mats: CarMaterials,
+): { frontWheels: THREE.Group[]; allWheelMeshes: THREE.Mesh[] } {
+  const frontWheels: THREE.Group[] = [];
+  const allWheelMeshes: THREE.Mesh[] = [];
+
+  for (const wc of layout.wheels) {
+    const outerSign: 1 | -1 = wc.x >= 0 ? 1 : -1;
+    const pivot = new THREE.Group();
+    pivot.position.set(wc.x, wc.y, wc.z);
+
+    const tireGeo = createTireGeometry(wc.r, wc.w, outerSign, layout.knobbyTires);
+    tireGeo.computeVertexNormals();
+    const tire = new THREE.Mesh(tireGeo, mats.tire);
+
+    const rimGeo = createRimGeometry(wc.r, wc.w, outerSign, layout.rimStyle);
+    rimGeo.computeVertexNormals();
+    const rim = new THREE.Mesh(rimGeo, mats.chrome);
+    tire.add(rim);
+
+    // Stationary colored brake caliper peeking cleanly behind the spinning spokes!
+    if (layout.showCalipers) {
+      const calX = outerSign * (wc.w * 0.5 - Math.min(0.056, wc.w * 0.21));
+      const calZ = wc.front ? wc.r * 0.34 : -wc.r * 0.34;
+      const calGeo = new THREE.BoxGeometry(0.032, wc.r * 0.32, wc.r * 0.24);
+      const calMesh = new THREE.Mesh(calGeo, mats.caliper);
+      calMesh.position.set(calX, wc.r * 0.14, calZ);
+      pivot.add(calMesh);
+    }
+
+    pivot.add(tire);
+    exteriorGroup.add(pivot);
+    allWheelMeshes.push(tire);
+    if (wc.front) frontWheels.push(pivot);
+  }
+
+  return { frontWheels, allWheelMeshes };
+}
+
+const HERO_SCULPTORS: Record<HeroArchetype, (b: CarMeshBatcher, m: CarMaterials) => void> = {
+  formula: sculptFormula,
+  prototype: sculptPrototype,
+  supercar: sculptSupercar,
+  tuner: sculptTuner,
+  muscle: sculptMuscle,
+  stockcar: sculptStockcar,
+  rally: sculptRally,
+  raidtruck: sculptRaidtruck,
+  hyperev: sculptHyperev,
+  canam: sculptCanam,
+  kei: sculptKei,
+  classicgp: sculptClassicGp,
+};
+
+function buildBoostFlames(layout: ArchetypeLayout, bodyGroup: THREE.Group): THREE.Mesh[] {
+  const boostFlames: THREE.Mesh[] = [];
+  const outerFlameMat = new THREE.MeshBasicMaterial({
+    color: layout.flameOuterHex,
+    transparent: true,
+    opacity: 0.78,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const coreFlameMat = new THREE.MeshBasicMaterial({
+    color: layout.flameCoreHex,
+    transparent: true,
+    opacity: 0.96,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+
+  for (const ex of layout.exhausts) {
+    const s = ex.scale ?? 1.0;
+    const outerGeo = new THREE.ConeGeometry(0.145 * s, 0.95 * s, 6, 1, true);
+    outerGeo.rotateX(Math.PI / 2);
+    outerGeo.translate(0, 0, 0.475 * s); // Base anchored at z = 0 (inside exhaust mouth!)
+    const outerMesh = new THREE.Mesh(outerGeo, outerFlameMat);
+    outerMesh.position.set(ex.x, ex.y, ex.z);
+    outerMesh.visible = false;
+
+    const coreGeo = new THREE.ConeGeometry(0.08 * s, 0.62 * s, 6, 1, true);
+    coreGeo.rotateX(Math.PI / 2);
+    coreGeo.translate(0, 0, 0.31 * s);
+    const coreMesh = new THREE.Mesh(coreGeo, coreFlameMat);
+    outerMesh.add(coreMesh);
+
+    bodyGroup.add(outerMesh);
+    boostFlames.push(outerMesh);
+  }
+  return boostFlames;
+}
+
+function buildNightHeadlightBeams(
+  hero: HeroArchetype,
+  layout: ArchetypeLayout,
+  theme: TrackThemePalette,
+  bodyGroup: THREE.Group,
+): THREE.Mesh[] {
+  const headlightBeams: THREE.Mesh[] = [];
+  if (!theme.isNight || layout.headlightBeams.length === 0) return headlightBeams;
+
+  const beamMat = new THREE.MeshBasicMaterial({
+    map: getHeadlightBeamTexture(),
+    color: hero === 'hyperev' ? '#c8f8ff' : '#fff4d4',
+    transparent: true,
+    opacity: 0.11,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  for (const hb of layout.headlightBeams) {
+    const beamLen = 7.4;
+    const beamGeo = new THREE.ConeGeometry(0.92, beamLen, 8, 1, true);
+    beamGeo.rotateX(Math.PI / 2);
+    beamGeo.translate(0, 0, -beamLen * 0.5); // Apex at z = 0 (headlight lens), mouth at -Z!
+    const beam = new THREE.Mesh(beamGeo, beamMat);
+    beam.position.set(hb.x, hb.y, hb.z);
+    beam.rotation.x = -0.055; // Slight downward pitch skimming the tarmac
+    bodyGroup.add(beam);
+    headlightBeams.push(beam);
+  }
+  return headlightBeams;
+}
+
+function sculptCockpitHood(
+  cockpitBatcher: CarMeshBatcher,
+  hero: HeroArchetype,
+  isOpenWheel: boolean,
+  mats: CarMaterials,
+): void {
+  if (isOpenWheel) {
+    cockpitBatcher.tapered(
+      {
+        zFront: -2.28,
+        zBack: -0.96,
+        yBottomFront: 0.24,
+        yBottomBack: 0.34,
+        wBottomFront: 0.24,
+        wBottomBack: 0.62,
+        yTopFront: 0.38,
+        yTopBack: 0.66,
+        wTopFront: 0.18,
+        wTopBack: 0.52,
+      },
+      mats.primary,
+    );
+    cockpitBatcher.tapered(
+      {
+        zFront: -2.14,
+        zBack: -0.98,
+        yBottomFront: 0.38,
+        yBottomBack: 0.65,
+        wBottomFront: 0.1,
+        wBottomBack: 0.26,
+        yTopFront: 0.41,
+        yTopBack: 0.68,
+        wTopFront: 0.1,
+        wTopBack: 0.24,
+      },
+      mats.secondary,
+    );
+    // Exposed front tires & wishbone struts visible from the driver's seat!
+    for (const s of [-1, 1] as const) {
+      cockpitBatcher.cylinder(
+        0.35,
+        0.35,
+        0.34,
+        10,
+        s * 0.98,
+        0.35,
+        -1.42,
+        mats.tire,
+        0,
+        0,
+        Math.PI / 2,
+        false,
+      );
+      cockpitBatcher.strut(s * 0.24, 0.46, -1.36, s * 0.84, 0.42, -1.42, 0.025, mats.titanium, 4);
+    }
+    return;
+  }
+
+  // Sculpted sloping colored hood + raised left & right sculpted fender crests!
+  cockpitBatcher.tapered(
+    {
+      zFront: -2.18,
+      zBack: -0.94,
+      yBottomFront: 0.42,
+      yBottomBack: 0.52,
+      wBottomFront: 1.56,
+      wBottomBack: 1.68,
+      yTopFront: 0.52,
+      yTopBack: 0.68,
+      wTopFront: 1.44,
+      wTopBack: 1.58,
+    },
+    mats.primary,
+  );
+  for (const s of [-1, 1] as const) {
+    cockpitBatcher.tapered(
+      {
+        zFront: -2.12,
+        zBack: -0.96,
+        yBottomFront: 0.48,
+        yBottomBack: 0.58,
+        wBottomFront: 0.34,
+        wBottomBack: 0.38,
+        yTopFront: 0.58,
+        yTopBack: 0.74,
+        wTopFront: 0.24,
+        wTopBack: 0.28,
+        xOffset: s * 0.72,
+      },
+      mats.primary,
+    );
+  }
+  // Center livery stripe along visible hood
+  cockpitBatcher.tapered(
+    {
+      zFront: -2.14,
+      zBack: -0.96,
+      yBottomFront: 0.52,
+      yBottomBack: 0.68,
+      wBottomFront: 0.24,
+      wBottomBack: 0.3,
+      yTopFront: 0.54,
+      yTopBack: 0.7,
+      wTopFront: 0.24,
+      wTopBack: 0.3,
+    },
+    mats.secondary,
+  );
+  // Hero hood details visible from cockpit!
+  if (hero === 'muscle') {
+    cockpitBatcher.box(0.46, 0.24, 0.58, 0, 0.8, -1.38, mats.chrome);
+    cockpitBatcher.box(0.42, 0.11, 0.08, 0, 0.88, -1.68, mats.accent);
+  } else if (hero === 'rally') {
+    cockpitBatcher.box(1.06, 0.14, 0.22, 0, 0.64, -2.06, mats.dark);
+  }
+}
+
+function buildCockpitInterior(
+  hero: HeroArchetype,
+  cockpitGroup: THREE.Group,
+  steeringWheel: THREE.Group,
+  mats: CarMaterials,
+): {
+  cockpitShiftLedMats: THREE.MeshBasicMaterial[];
+  dashCanvas: HTMLCanvasElement;
+  dashCtx: CanvasRenderingContext2D | undefined;
+  dashTexture: THREE.CanvasTexture;
+} {
+  const isOpenWheel = hero === 'formula' || hero === 'classicgp';
+  const isOpenTop = isOpenWheel || hero === 'canam';
+  const isFormulaWheel = hero === 'formula' || hero === 'prototype' || hero === 'hyperev';
+  const cockpitBatcher = new CarMeshBatcher();
+
+  // Sculpted wrap-around matte carbon dash cowl
+  cockpitBatcher.tapered(
+    {
+      zFront: -1.12,
+      zBack: -0.46,
+      yBottomFront: 0.4,
+      yBottomBack: 0.42,
+      wBottomFront: 1.54,
+      wBottomBack: 1.44,
+      yTopFront: 0.68,
+      yTopBack: 0.72,
+      wTopFront: 1.44,
+      wTopBack: 1.38,
+    },
+    mats.dark,
+  );
+
+  // Archetype-accurate painted hood, sculpted fenders & hero nose details ahead of steering wheel!
+  sculptCockpitHood(cockpitBatcher, hero, isOpenWheel, mats);
+
+  // A-pillars & roof header (closed cars) or side mirrors (open-top racers)
+  if (!isOpenTop) {
+    cockpitBatcher.box(0.065, 0.7, 0.075, -0.72, 1.08, -0.72, mats.dark, -0.32, 0, -0.14);
+    cockpitBatcher.box(0.065, 0.7, 0.075, 0.72, 1.08, -0.72, mats.dark, -0.32, 0, 0.14);
+    cockpitBatcher.box(1.44, 0.08, 0.12, 0, 1.38, -0.58, mats.dark);
+    // Colored A-pillar exterior accents
+    cockpitBatcher.box(0.18, 0.09, 0.1, -0.82, 0.82, -0.84, mats.primary);
+    cockpitBatcher.box(0.18, 0.09, 0.1, 0.82, 0.82, -0.84, mats.primary);
+  } else {
+    cockpitBatcher.box(0.22, 0.11, 0.11, -0.68, 0.8, -0.82, mats.accent);
+    cockpitBatcher.box(0.22, 0.11, 0.11, 0.68, 0.8, -0.82, mats.accent);
+  }
+  cockpitBatcher.flush(cockpitGroup);
+
+  // Diegetic digital telemetry dash screen cleanly above cowl
+  const dashCanvas = document.createElement('canvas');
+  dashCanvas.width = 256;
+  dashCanvas.height = 96;
+  const dashCtx = dashCanvas.getContext('2d') ?? undefined;
+  const dashTexture = new THREE.CanvasTexture(dashCanvas);
+  const dashPlane = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.46, 0.17),
+    new THREE.MeshBasicMaterial({ map: dashTexture }),
+  );
+  dashPlane.position.set(0, 0.82, -0.76);
+  dashPlane.rotation.x = -0.18;
+  cockpitGroup.add(dashPlane);
+
+  // Sculpted steering wheel assembly + live 5-LED redline shift-light strip on wheel top!
+  steeringWheel.position.set(0, 0.72, -0.48);
+  steeringWheel.rotation.x = -0.22;
+
+  const wheelBatcher = new CarMeshBatcher();
+  if (isFormulaWheel) {
+    // Modern F1/LMP butterfly racing yoke
+    wheelBatcher.box(0.3, 0.045, 0.032, 0, 0.115, 0, mats.dark);
+    wheelBatcher.box(0.26, 0.042, 0.032, 0, -0.105, 0, mats.dark);
+    wheelBatcher.box(0.048, 0.24, 0.036, -0.145, 0.005, 0, mats.dark);
+    wheelBatcher.box(0.048, 0.24, 0.036, 0.145, 0.005, 0, mats.dark);
+    wheelBatcher.box(0.22, 0.11, 0.028, 0, 0.0, 0, mats.titanium);
+  } else {
+    const wheelRimGeo = new THREE.TorusGeometry(0.16, 0.022, 6, 14);
+    wheelBatcher.addGeometry(wheelRimGeo, mats.dark);
+    wheelBatcher.box(0.28, 0.038, 0.026, 0, 0, 0, mats.chrome);
+    wheelBatcher.box(0.044, 0.14, 0.026, 0, -0.07, 0, mats.chrome);
+  }
+  // Center boss + top alignment marker
+  wheelBatcher.cylinder(0.045, 0.048, 0.04, 6, 0, 0, 0.005, mats.dark, Math.PI / 2, 0, 0, false);
+  wheelBatcher.box(0.032, 0.044, 0.044, 0, isFormulaWheel ? 0.12 : 0.16, 0, mats.accent);
+  wheelBatcher.flush(steeringWheel);
+
+  // 5-LED redline shift-light bar right along the top crown of the steering wheel!
+  const cockpitShiftLedMats: THREE.MeshBasicMaterial[] = [];
+  const ledY = isFormulaWheel ? 0.142 : 0.172;
+  for (let i = 0; i < 5; i++) {
+    const ledMat = new THREE.MeshBasicMaterial({ color: '#182234' });
+    const led = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.014, 0.026), ledMat);
+    led.position.set((i - 2) * 0.03, ledY, 0.012);
+    steeringWheel.add(led);
+    cockpitShiftLedMats.push(ledMat);
+  }
+
+  cockpitGroup.add(steeringWheel);
+  return { cockpitShiftLedMats, dashCanvas, dashCtx, dashTexture };
+}
+
+function drawNameplateBadge(
+  ctx: CanvasRenderingContext2D | null,
+  width: number,
+  height: number,
+  cleanTag: string,
+  borderColor: string,
+  ghostStyle: boolean,
+  avatarImg?: HTMLImageElement,
+): void {
+  if (!ctx) return;
+  ctx.clearRect(0, 0, width, height);
+  ctx.fillStyle = ghostStyle ? 'rgba(5, 22, 52, 0.78)' : 'rgba(5, 16, 40, 0.90)';
+  ctx.fillRect(6, 10, 348, 56);
+  ctx.strokeStyle = borderColor;
+  ctx.lineWidth = 3;
+  ctx.strokeRect(6, 10, 348, 56);
+
+  const hasAvatar = Boolean(avatarImg);
+  if (avatarImg) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(40, 38, 20, 0, Math.PI * 2);
+    ctx.closePath();
+    ctx.clip();
+    ctx.drawImage(avatarImg, 20, 18, 40, 40);
+    ctx.restore();
+    ctx.beginPath();
+    ctx.arc(40, 38, 20, 0, Math.PI * 2);
+    ctx.strokeStyle = borderColor;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = '#e0f7ff';
+  ctx.font = 'bold 24px monospace';
+  ctx.textAlign = hasAvatar ? 'left' : 'center';
+  ctx.textBaseline = 'middle';
+  const labelStr = cleanTag.slice(0, hasAvatar ? 18 : 21);
+  ctx.fillText(labelStr, hasAvatar ? 70 : 180, 39);
+}
+
+function attachNameplateSprite(
+  exteriorGroup: THREE.Group,
+  nameplateLabel: string,
+  nameplateAvatarUrl: string | undefined,
+  ghostStyle: boolean,
+): void {
+  const cleanTag = nameplateLabel.startsWith('@') ? nameplateLabel : `@${nameplateLabel}`;
+  const c = document.createElement('canvas');
+  c.width = 360;
+  c.height = 76;
+  const ctx = c.getContext('2d');
+  const borderColor = ghostStyle ? '#7dd3fc' : '#00f5ff';
+
+  drawNameplateBadge(ctx, c.width, c.height, cleanTag, borderColor, ghostStyle);
+  const tex = new THREE.CanvasTexture(c);
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+  const sprite = new THREE.Sprite(mat);
+  sprite.position.set(0, 2.18, 0);
+  sprite.scale.set(3.15, 0.66, 1);
+  exteriorGroup.add(sprite);
+
+  if (!nameplateAvatarUrl) return;
+  try {
+    const u = new URL(nameplateAvatarUrl);
+    if (u.protocol === 'https:' && u.hostname === 'cdn.bsky.app') {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.addEventListener(
+        'load',
+        () => {
+          drawNameplateBadge(ctx, c.width, c.height, cleanTag, borderColor, ghostStyle, img);
+          tex.needsUpdate = true;
+        },
+        { once: true },
+      );
+      img.src = u.href;
+    }
+  } catch {
+    // Ignore invalid avatar URL
+  }
+}
 
 /**
  * Build a hyper-crisp sculpted '94 Sega Arcade low-poly car rig (+X right, +Y up, -Z forward).
@@ -3160,537 +3786,40 @@ export function buildCarVisualRig(
   root.add(shadowMesh);
 
   // Candy-enamel, metallic alloy, reflective canopy & HDR bloom-ready materials (rig-local!)
-  const primaryMat = createArcadeFacetMaterial(theme, {
-    color: primaryHex,
-    clearcoat: 0.85,
-    specStrength: 0.65,
-    shininess: 46,
-    rimStrength: 0.38,
-  });
-  const secondaryMat = createArcadeFacetMaterial(theme, {
-    color: secondaryHex,
-    clearcoat: 0.78,
-    specStrength: 0.56,
-    shininess: 42,
-    rimStrength: 0.32,
-  });
-  const accentMat = createArcadeFacetMaterial(theme, {
-    color: accentHex,
-    clearcoat: 0.82,
-    specStrength: 0.60,
-    shininess: 44,
-    rimStrength: 0.34,
-  });
-  const darkMat = createArcadeFacetMaterial(theme, {
-    color: '#171b26',
-    clearcoat: 0.22,
-    specStrength: 0.24,
-    shininess: 20,
-    rimStrength: 0.14,
-  });
-  const glassMat = createArcadeFacetMaterial(theme, {
-    color: '#142d4f',
-    emissive: '#061224',
-    clearcoat: 1.0,
-    specStrength: 1.0,
-    shininess: 90,
-    rimStrength: 0.50,
-  });
-  const chromeMat = createArcadeFacetMaterial(theme, {
-    color: '#dce6f4',
-    metallic: 0.85,
-    clearcoat: 0.60,
-    specStrength: 0.85,
-    shininess: 68,
-    rimStrength: 0.38,
-  });
-  const titaniumMat = createArcadeFacetMaterial(theme, {
-    color: '#9aa8bc',
-    metallic: 0.82,
-    clearcoat: 0.50,
-    specStrength: 0.78,
-    shininess: 60,
-    rimStrength: 0.34,
-  });
-  const tireMat = createArcadeFacetMaterial(theme, {
-    color: '#151820',
-    clearcoat: 0.04,
-    specStrength: 0.14,
-    shininess: 12,
-    rimStrength: 0.12,
-  });
-  const caliperMat = createArcadeFacetMaterial(theme, {
-    color: hero === 'hyperev' ? '#00f5d4' : '#e61d24',
-    emissive: hero === 'hyperev' ? '#005e50' : '#260404',
-    clearcoat: 0.65,
-    specStrength: 0.52,
-    shininess: 36,
-    rimStrength: 0.22,
-  });
-  const headlightMat = createArcadeFacetMaterial(theme, {
-    color: '#fffef4',
-    emissive: theme.isNight ? '#fff8cc' : '#a89c68',
-    clearcoat: 0.90,
-    specStrength: 0.65,
-    shininess: 64,
-    rimStrength: 0.24,
-  });
-  if (theme.isNight) {
-    headlightMat.uniforms.uEmissive.value.setRGB(1.55, 1.48, 1.18);
-  }
-  const brakeLightMat = createArcadeFacetMaterial(theme, {
-    color: '#ff2424',
-    emissive: '#6e0a0a',
-    clearcoat: 0.90,
-    specStrength: 0.50,
-    shininess: 56,
-    rimStrength: 0.20,
-  });
-  const decalMat = createArcadeFacetMaterial(theme, {
-    color: '#ffffff',
-    map: getNumberPlateTexture(effectiveNum, layout.plateStyle),
-    alphaTest: 0.5,
-    clearcoat: 0.75,
-    specStrength: 0.52,
-    shininess: 40,
-    rimStrength: 0.25,
-  });
-
-  const mats: CarMaterials = {
-    primary: primaryMat,
-    secondary: secondaryMat,
-    accent: accentMat,
-    dark: darkMat,
-    glass: glassMat,
-    chrome: chromeMat,
-    titanium: titaniumMat,
-    tire: tireMat,
-    caliper: caliperMat,
-    headlight: headlightMat,
-    brakeLight: brakeLightMat,
-    decal: decalMat,
-  };
-
-  // Dedicated high-emissive HDR neon materials for Hyperion Volt-0 (pops under Kawase bloom!)
-  if (hero === 'hyperev') {
-    const neonPrimary = createArcadeFacetMaterial(theme, {
-      color: primaryHex,
-      emissive: primaryHex,
-      clearcoat: 0.9,
-      specStrength: 0.7,
-      shininess: 64,
-    });
-    neonPrimary.uniforms.uEmissive.value.multiplyScalar(theme.isNight ? 1.75 : 1.25);
-
-    const neonAccent = createArcadeFacetMaterial(theme, {
-      color: accentHex,
-      emissive: accentHex,
-      clearcoat: 0.9,
-      specStrength: 0.7,
-      shininess: 64,
-    });
-    neonAccent.uniforms.uEmissive.value.multiplyScalar(theme.isNight ? 1.75 : 1.25);
-
-    mats.neonPrimary = neonPrimary;
-    mats.neonAccent = neonAccent;
-  }
+  const mats = createCarMaterials(
+    hero,
+    primaryHex,
+    secondaryHex,
+    accentHex,
+    theme,
+    effectiveNum,
+    layout.plateStyle,
+  );
 
   // 1. Upgraded 12-segment recessed wheels + 5-spoke/classic/off-road metallic hubs + calipers
-  const frontWheels: THREE.Group[] = [];
-  const allWheelMeshes: THREE.Mesh[] = [];
-
-  for (const wc of layout.wheels) {
-    const outerSign: 1 | -1 = wc.x >= 0 ? 1 : -1;
-    const pivot = new THREE.Group();
-    pivot.position.set(wc.x, wc.y, wc.z);
-
-    const tireGeo = createTireGeometry(wc.r, wc.w, outerSign, layout.knobbyTires);
-    tireGeo.computeVertexNormals();
-    const tire = new THREE.Mesh(tireGeo, tireMat);
-
-    const rimGeo = createRimGeometry(wc.r, wc.w, outerSign, layout.rimStyle);
-    rimGeo.computeVertexNormals();
-    const rim = new THREE.Mesh(rimGeo, chromeMat);
-    tire.add(rim);
-
-    // Stationary colored brake caliper peeking cleanly behind the spinning spokes!
-    if (layout.showCalipers) {
-      const calX = outerSign * (wc.w * 0.5 - Math.min(0.056, wc.w * 0.21));
-      const calZ = wc.front ? wc.r * 0.34 : -wc.r * 0.34;
-      const calGeo = new THREE.BoxGeometry(0.032, wc.r * 0.32, wc.r * 0.24);
-      const calMesh = new THREE.Mesh(calGeo, caliperMat);
-      calMesh.position.set(calX, wc.r * 0.14, calZ);
-      pivot.add(calMesh);
-    }
-
-    pivot.add(tire);
-    exteriorGroup.add(pivot);
-    allWheelMeshes.push(tire);
-    if (wc.front) frontWheels.push(pivot);
-  }
+  const { frontWheels, allWheelMeshes } = buildWheelAssemblies(layout, exteriorGroup, mats);
 
   // 2. Sculpted archetype exterior geometry batched cleanly per material (~8-10 draw calls!)
   const batcher = new CarMeshBatcher();
-  switch (hero) {
-    case 'formula':
-      sculptFormula(batcher, mats);
-      break;
-    case 'prototype':
-      sculptPrototype(batcher, mats);
-      break;
-    case 'supercar':
-      sculptSupercar(batcher, mats);
-      break;
-    case 'tuner':
-      sculptTuner(batcher, mats);
-      break;
-    case 'muscle':
-      sculptMuscle(batcher, mats);
-      break;
-    case 'stockcar':
-      sculptStockcar(batcher, mats);
-      break;
-    case 'rally':
-      sculptRally(batcher, mats);
-      break;
-    case 'raidtruck':
-      sculptRaidtruck(batcher, mats);
-      break;
-    case 'hyperev':
-      sculptHyperev(batcher, mats);
-      break;
-    case 'canam':
-      sculptCanam(batcher, mats);
-      break;
-    case 'kei':
-      sculptKei(batcher, mats);
-      break;
-    case 'classicgp':
-      sculptClassicGp(batcher, mats);
-      break;
-  }
+  HERO_SCULPTORS[hero](batcher, mats);
   batcher.flush(exteriorGroup);
 
   // 3. Glowing dual-layer additive boost flames pinned at exact archetype exhaust ports!
   // Mounted on bodyGroup (not exteriorGroup) so Garage thumbnail Box3 auto-framing stays laser-accurate!
-  const boostFlames: THREE.Mesh[] = [];
-  const outerFlameMat = new THREE.MeshBasicMaterial({
-    color: layout.flameOuterHex,
-    transparent: true,
-    opacity: 0.78,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const coreFlameMat = new THREE.MeshBasicMaterial({
-    color: layout.flameCoreHex,
-    transparent: true,
-    opacity: 0.96,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-
-  for (const ex of layout.exhausts) {
-    const s = ex.scale ?? 1.0;
-    const outerGeo = new THREE.ConeGeometry(0.145 * s, 0.95 * s, 6, 1, true);
-    outerGeo.rotateX(Math.PI / 2);
-    outerGeo.translate(0, 0, 0.475 * s); // Base anchored at z = 0 (inside exhaust mouth!)
-    const outerMesh = new THREE.Mesh(outerGeo, outerFlameMat);
-    outerMesh.position.set(ex.x, ex.y, ex.z);
-    outerMesh.visible = false;
-
-    const coreGeo = new THREE.ConeGeometry(0.08 * s, 0.62 * s, 6, 1, true);
-    coreGeo.rotateX(Math.PI / 2);
-    coreGeo.translate(0, 0, 0.31 * s);
-    const coreMesh = new THREE.Mesh(coreGeo, coreFlameMat);
-    outerMesh.add(coreMesh);
-
-    bodyGroup.add(outerMesh);
-    boostFlames.push(outerMesh);
-  }
+  const boostFlames = buildBoostFlames(layout, bodyGroup);
 
   // 4. Night / Frost additive tapered headlight light-cones cutting through night fog!
-  const headlightBeams: THREE.Mesh[] = [];
-  if (theme.isNight && layout.headlightBeams.length > 0) {
-    const beamMat = new THREE.MeshBasicMaterial({
-      map: getHeadlightBeamTexture(),
-      color: hero === 'hyperev' ? '#c8f8ff' : '#fff4d4',
-      transparent: true,
-      opacity: 0.11,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    for (const hb of layout.headlightBeams) {
-      const beamLen = 7.4;
-      const beamGeo = new THREE.ConeGeometry(0.92, beamLen, 8, 1, true);
-      beamGeo.rotateX(Math.PI / 2);
-      beamGeo.translate(0, 0, -beamLen * 0.5); // Apex at z = 0 (headlight lens), mouth at -Z!
-      const beam = new THREE.Mesh(beamGeo, beamMat);
-      beam.position.set(hb.x, hb.y, hb.z);
-      beam.rotation.x = -0.055; // Slight downward pitch skimming the tarmac
-      bodyGroup.add(beam);
-      headlightBeams.push(beam);
-    }
-  }
+  const headlightBeams = buildNightHeadlightBeams(hero, layout, theme, bodyGroup);
 
   // 5. Upgraded Interactive Cockpit Interior (sculpted hood/fender silhouette + redline LED wheel strip!)
   const steeringWheel = new THREE.Group();
-  let cockpitShiftLedMats: THREE.MeshBasicMaterial[] | undefined;
-  let dashCanvas: HTMLCanvasElement | undefined;
-  let dashCtx: CanvasRenderingContext2D | undefined;
-  let dashTexture: THREE.CanvasTexture | undefined;
-
-  if (includeCockpit) {
-    const isOpenWheel = hero === 'formula' || hero === 'classicgp';
-    const isOpenTop = isOpenWheel || hero === 'canam';
-    const isFormulaWheel = hero === 'formula' || hero === 'prototype' || hero === 'hyperev';
-    const cockpitBatcher = new CarMeshBatcher();
-
-    // Sculpted wrap-around matte carbon dash cowl
-    cockpitBatcher.tapered(
-      {
-        zFront: -1.12,
-        zBack: -0.46,
-        yBottomFront: 0.40,
-        yBottomBack: 0.42,
-        wBottomFront: 1.54,
-        wBottomBack: 1.44,
-        yTopFront: 0.68,
-        yTopBack: 0.72,
-        wTopFront: 1.44,
-        wTopBack: 1.38,
-      },
-      darkMat,
-    );
-
-    // Archetype-accurate painted hood, sculpted fenders & hero nose details ahead of steering wheel!
-    if (isOpenWheel) {
-      cockpitBatcher.tapered(
-        {
-          zFront: -2.28,
-          zBack: -0.96,
-          yBottomFront: 0.24,
-          yBottomBack: 0.34,
-          wBottomFront: 0.24,
-          wBottomBack: 0.62,
-          yTopFront: 0.38,
-          yTopBack: 0.66,
-          wTopFront: 0.18,
-          wTopBack: 0.52,
-        },
-        primaryMat,
-      );
-      cockpitBatcher.tapered(
-        {
-          zFront: -2.14,
-          zBack: -0.98,
-          yBottomFront: 0.38,
-          yBottomBack: 0.65,
-          wBottomFront: 0.10,
-          wBottomBack: 0.26,
-          yTopFront: 0.41,
-          yTopBack: 0.68,
-          wTopFront: 0.10,
-          wTopBack: 0.24,
-        },
-        secondaryMat,
-      );
-      // Exposed front tires & wishbone struts visible from the driver's seat!
-      for (const s of [-1, 1] as const) {
-        cockpitBatcher.cylinder(0.35, 0.35, 0.34, 10, s * 0.98, 0.35, -1.42, tireMat, 0, 0, Math.PI / 2, false);
-        cockpitBatcher.strut(s * 0.24, 0.46, -1.36, s * 0.84, 0.42, -1.42, 0.025, titaniumMat, 4);
-      }
-    } else {
-      // Sculpted sloping colored hood + raised left & right sculpted fender crests!
-      cockpitBatcher.tapered(
-        {
-          zFront: -2.18,
-          zBack: -0.94,
-          yBottomFront: 0.42,
-          yBottomBack: 0.52,
-          wBottomFront: 1.56,
-          wBottomBack: 1.68,
-          yTopFront: 0.52,
-          yTopBack: 0.68,
-          wTopFront: 1.44,
-          wTopBack: 1.58,
-        },
-        primaryMat,
-      );
-      for (const s of [-1, 1] as const) {
-        cockpitBatcher.tapered(
-          {
-            zFront: -2.12,
-            zBack: -0.96,
-            yBottomFront: 0.48,
-            yBottomBack: 0.58,
-            wBottomFront: 0.34,
-            wBottomBack: 0.38,
-            yTopFront: 0.58,
-            yTopBack: 0.74,
-            wTopFront: 0.24,
-            wTopBack: 0.28,
-            xOffset: s * 0.72,
-          },
-          primaryMat,
-        );
-      }
-      // Center livery stripe along visible hood
-      cockpitBatcher.tapered(
-        {
-          zFront: -2.14,
-          zBack: -0.96,
-          yBottomFront: 0.52,
-          yBottomBack: 0.68,
-          wBottomFront: 0.24,
-          wBottomBack: 0.30,
-          yTopFront: 0.54,
-          yTopBack: 0.70,
-          wTopFront: 0.24,
-          wTopBack: 0.30,
-        },
-        secondaryMat,
-      );
-      // Hero hood details visible from cockpit!
-      if (hero === 'muscle') {
-        cockpitBatcher.box(0.46, 0.24, 0.58, 0, 0.80, -1.38, chromeMat);
-        cockpitBatcher.box(0.42, 0.11, 0.08, 0, 0.88, -1.68, accentMat);
-      } else if (hero === 'rally') {
-        cockpitBatcher.box(1.06, 0.14, 0.22, 0, 0.64, -2.06, darkMat);
-      }
-    }
-
-    // A-pillars & roof header (closed cars) or side mirrors (open-top racers)
-    if (!isOpenTop) {
-      cockpitBatcher.box(0.065, 0.70, 0.075, -0.72, 1.08, -0.72, darkMat, -0.32, 0, -0.14);
-      cockpitBatcher.box(0.065, 0.70, 0.075, 0.72, 1.08, -0.72, darkMat, -0.32, 0, 0.14);
-      cockpitBatcher.box(1.44, 0.08, 0.12, 0, 1.38, -0.58, darkMat);
-      // Colored A-pillar exterior accents
-      cockpitBatcher.box(0.18, 0.09, 0.10, -0.82, 0.82, -0.84, primaryMat);
-      cockpitBatcher.box(0.18, 0.09, 0.10, 0.82, 0.82, -0.84, primaryMat);
-    } else {
-      cockpitBatcher.box(0.22, 0.11, 0.11, -0.68, 0.80, -0.82, accentMat);
-      cockpitBatcher.box(0.22, 0.11, 0.11, 0.68, 0.80, -0.82, accentMat);
-    }
-    cockpitBatcher.flush(cockpitGroup);
-
-    // Diegetic digital telemetry dash screen cleanly above cowl
-    dashCanvas = document.createElement('canvas');
-    dashCanvas.width = 256;
-    dashCanvas.height = 96;
-    dashCtx = dashCanvas.getContext('2d') ?? undefined;
-    dashTexture = new THREE.CanvasTexture(dashCanvas);
-    const dashPlane = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.46, 0.17),
-      new THREE.MeshBasicMaterial({ map: dashTexture }),
-    );
-    dashPlane.position.set(0, 0.82, -0.76);
-    dashPlane.rotation.x = -0.18;
-    cockpitGroup.add(dashPlane);
-
-    // Sculpted steering wheel assembly + live 5-LED redline shift-light strip on wheel top!
-    steeringWheel.position.set(0, 0.72, -0.48);
-    steeringWheel.rotation.x = -0.22;
-
-    const wheelBatcher = new CarMeshBatcher();
-    if (isFormulaWheel) {
-      // Modern F1/LMP butterfly racing yoke
-      wheelBatcher.box(0.30, 0.045, 0.032, 0, 0.115, 0, darkMat);
-      wheelBatcher.box(0.26, 0.042, 0.032, 0, -0.105, 0, darkMat);
-      wheelBatcher.box(0.048, 0.24, 0.036, -0.145, 0.005, 0, darkMat);
-      wheelBatcher.box(0.048, 0.24, 0.036, 0.145, 0.005, 0, darkMat);
-      wheelBatcher.box(0.22, 0.11, 0.028, 0, 0.0, 0, titaniumMat);
-    } else {
-      const wheelRimGeo = new THREE.TorusGeometry(0.16, 0.022, 6, 14);
-      wheelBatcher.addGeometry(wheelRimGeo, darkMat);
-      wheelBatcher.box(0.28, 0.038, 0.026, 0, 0, 0, chromeMat);
-      wheelBatcher.box(0.044, 0.14, 0.026, 0, -0.07, 0, chromeMat);
-    }
-    // Center boss + top alignment marker
-    wheelBatcher.cylinder(0.045, 0.048, 0.04, 6, 0, 0, 0.005, darkMat, Math.PI / 2, 0, 0, false);
-    wheelBatcher.box(0.032, 0.044, 0.044, 0, isFormulaWheel ? 0.12 : 0.16, 0, accentMat);
-    wheelBatcher.flush(steeringWheel);
-
-    // 5-LED redline shift-light bar right along the top crown of the steering wheel!
-    cockpitShiftLedMats = [];
-    const ledY = isFormulaWheel ? 0.142 : 0.172;
-    for (let i = 0; i < 5; i++) {
-      const ledMat = new THREE.MeshBasicMaterial({ color: '#182234' });
-      const led = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.014, 0.026), ledMat);
-      led.position.set((i - 2) * 0.030, ledY, 0.012);
-      steeringWheel.add(led);
-      cockpitShiftLedMats.push(ledMat);
-    }
-
-    cockpitGroup.add(steeringWheel);
-  }
+  const cockpitData = includeCockpit
+    ? buildCockpitInterior(hero, cockpitGroup, steeringWheel, mats)
+    : undefined;
 
   // 6. Floating multiplayer nameplate badge (with verified cdn.bsky.app avatar loading)
   if (nameplateLabel) {
-    const cleanTag = nameplateLabel.startsWith('@') ? nameplateLabel : `@${nameplateLabel}`;
-    const c = document.createElement('canvas');
-    c.width = 360;
-    c.height = 76;
-    const ctx = c.getContext('2d');
-    const borderColor = ghostStyle ? '#7dd3fc' : '#00f5ff';
-
-    const drawBadge = (avatarImg?: HTMLImageElement) => {
-      if (!ctx) return;
-      ctx.clearRect(0, 0, c.width, c.height);
-      ctx.fillStyle = ghostStyle ? 'rgba(5, 22, 52, 0.78)' : 'rgba(5, 16, 40, 0.90)';
-      ctx.fillRect(6, 10, 348, 56);
-      ctx.strokeStyle = borderColor;
-      ctx.lineWidth = 3;
-      ctx.strokeRect(6, 10, 348, 56);
-
-      const hasAvatar = Boolean(avatarImg);
-      if (avatarImg) {
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(40, 38, 20, 0, Math.PI * 2);
-        ctx.closePath();
-        ctx.clip();
-        ctx.drawImage(avatarImg, 20, 18, 40, 40);
-        ctx.restore();
-        ctx.beginPath();
-        ctx.arc(40, 38, 20, 0, Math.PI * 2);
-        ctx.strokeStyle = borderColor;
-        ctx.lineWidth = 2.5;
-        ctx.stroke();
-      }
-
-      ctx.fillStyle = '#e0f7ff';
-      ctx.font = 'bold 24px monospace';
-      ctx.textAlign = hasAvatar ? 'left' : 'center';
-      ctx.textBaseline = 'middle';
-      const labelStr = cleanTag.slice(0, hasAvatar ? 18 : 21);
-      ctx.fillText(labelStr, hasAvatar ? 70 : 180, 39);
-    };
-
-    drawBadge();
-    const tex = new THREE.CanvasTexture(c);
-    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
-    const sprite = new THREE.Sprite(mat);
-    sprite.position.set(0, 2.18, 0);
-    sprite.scale.set(3.15, 0.66, 1);
-    exteriorGroup.add(sprite);
-
-    if (nameplateAvatarUrl) {
-      try {
-        const u = new URL(nameplateAvatarUrl);
-        if (u.protocol === 'https:' && u.hostname === 'cdn.bsky.app') {
-          const img = new Image();
-          img.crossOrigin = 'anonymous';
-          img.onload = () => {
-            drawBadge(img);
-            tex.needsUpdate = true;
-          };
-          img.src = u.href;
-        }
-      } catch {
-        // Ignore invalid avatar URL
-      }
-    }
+    attachNameplateSprite(exteriorGroup, nameplateLabel, nameplateAvatarUrl, ghostStyle);
   }
 
   return {
@@ -3702,13 +3831,13 @@ export function buildCarVisualRig(
     steeringWheel,
     frontWheels,
     allWheelMeshes,
-    brakeLightMat,
+    brakeLightMat: mats.brakeLight,
     boostFlames,
     headlightBeams,
-    cockpitShiftLedMats,
-    dashCanvas,
-    dashCtx,
-    dashTexture,
+    cockpitShiftLedMats: cockpitData?.cockpitShiftLedMats,
+    dashCanvas: cockpitData?.dashCanvas,
+    dashCtx: cockpitData?.dashCtx,
+    dashTexture: cockpitData?.dashTexture,
     lastDashUpdate: 0,
   };
 }
@@ -3730,6 +3859,66 @@ export interface InterpolatedCarPose {
   bodyRoll: number;
   bodyPitch: number;
   wheelSpin: number;
+}
+
+function updateCockpitTelemetry(
+  rig: CarVisualRig,
+  car: CarState,
+  speedUnit: 'kmh' | 'mph',
+  nowMs: number,
+): void {
+  rig.steeringWheel.rotation.z = car.steerVisual * 1.15;
+  const rpmRatio = Math.min(1, car.rpm / car.spec.maxRpm);
+
+  if (rig.cockpitShiftLedMats) {
+    const flashRed = rpmRatio > 0.92 && Math.floor(nowMs / 65) % 2 === 0;
+    for (let i = 0; i < rig.cockpitShiftLedMats.length; i++) {
+      const threshold = 0.66 + i * 0.065;
+      const mat = rig.cockpitShiftLedMats[i];
+      if (flashRed) {
+        mat.color.set('#ff1e38');
+      } else if (rpmRatio >= threshold) {
+        mat.color.set(i >= 4 ? '#ff243c' : i >= 2 ? '#ffd000' : '#00f59b');
+      } else {
+        mat.color.set('#182234');
+      }
+    }
+  }
+
+  if (!rig.dashCtx || !rig.dashTexture || nowMs - rig.lastDashUpdate <= 33) return;
+  rig.lastDashUpdate = nowMs;
+  const ctx = rig.dashCtx;
+  ctx.fillStyle = '#070b14';
+  ctx.fillRect(0, 0, 256, 96);
+
+  // RPM LED strip across top
+  const leds = 14;
+  for (let i = 0; i < leds; i++) {
+    const lit = i / leds < rpmRatio;
+    ctx.fillStyle = !lit ? '#1a2438' : i >= 11 ? '#ff2a3c' : i >= 8 ? '#ffd000' : '#00f0ff';
+    ctx.fillRect(10 + i * 17, 10, 13, 14);
+  }
+
+  // Speed readout
+  const speedVal = Math.round(car.speed * (speedUnit === 'mph' ? 2.23694 : 3.6));
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 44px monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText(String(speedVal).padStart(3, '0'), 14, 74);
+
+  ctx.fillStyle = '#7dd3fc';
+  ctx.font = 'bold 14px monospace';
+  ctx.fillText(speedUnit.toUpperCase(), 102, 74);
+
+  // Gear box
+  ctx.fillStyle = '#0f2544';
+  ctx.fillRect(184, 32, 58, 52);
+  ctx.fillStyle = '#ffd43b';
+  ctx.font = 'bold 42px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(String(car.gear), 213, 73);
+
+  rig.dashTexture.needsUpdate = true;
 }
 
 /**
@@ -3791,7 +3980,8 @@ export function updateCarVisualRig(
     f.visible = boosting;
     if (boosting) {
       const boostFade = Math.min(1.0, car.boostTimer * 3.5);
-      const lenPulse = (0.95 + Math.sin(nowMs * 0.075 + i * 1.9) * 0.38) * (0.55 + 0.65 * boostFade);
+      const lenPulse =
+        (0.95 + Math.sin(nowMs * 0.075 + i * 1.9) * 0.38) * (0.55 + 0.65 * boostFade);
       const widPulse = 0.88 + Math.cos(nowMs * 0.09 + i) * 0.16;
       f.scale.set(widPulse, widPulse, lenPulse);
       const core = f.children[0];
@@ -3804,65 +3994,7 @@ export function updateCarVisualRig(
 
   // Live Cockpit wheel rotation + steering-wheel redline LEDs + 30 Hz diegetic telemetry dash
   if (isCockpitView) {
-    rig.steeringWheel.rotation.z = car.steerVisual * 1.15;
-    const rpmRatio = Math.min(1, car.rpm / car.spec.maxRpm);
-
-    if (rig.cockpitShiftLedMats) {
-      const flashRed = rpmRatio > 0.92 && Math.floor(nowMs / 65) % 2 === 0;
-      for (let i = 0; i < rig.cockpitShiftLedMats.length; i++) {
-        const threshold = 0.66 + i * 0.065;
-        const mat = rig.cockpitShiftLedMats[i];
-        if (flashRed) {
-          mat.color.set('#ff1e38');
-        } else if (rpmRatio >= threshold) {
-          mat.color.set(i >= 4 ? '#ff243c' : i >= 2 ? '#ffd000' : '#00f59b');
-        } else {
-          mat.color.set('#182234');
-        }
-      }
-    }
-
-    if (rig.dashCtx && rig.dashTexture && nowMs - rig.lastDashUpdate > 33) {
-      rig.lastDashUpdate = nowMs;
-      const ctx = rig.dashCtx;
-      ctx.fillStyle = '#070b14';
-      ctx.fillRect(0, 0, 256, 96);
-
-      // RPM LED strip across top
-      const leds = 14;
-      for (let i = 0; i < leds; i++) {
-        const lit = i / leds < rpmRatio;
-        ctx.fillStyle = !lit
-          ? '#1a2438'
-          : i >= 11
-            ? '#ff2a3c'
-            : i >= 8
-              ? '#ffd000'
-              : '#00f0ff';
-        ctx.fillRect(10 + i * 17, 10, 13, 14);
-      }
-
-      // Speed readout
-      const speedVal = Math.round(car.speed * (speedUnit === 'mph' ? 2.23694 : 3.6));
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 44px monospace';
-      ctx.textAlign = 'left';
-      ctx.fillText(String(speedVal).padStart(3, '0'), 14, 74);
-
-      ctx.fillStyle = '#7dd3fc';
-      ctx.font = 'bold 14px monospace';
-      ctx.fillText(speedUnit.toUpperCase(), 102, 74);
-
-      // Gear box
-      ctx.fillStyle = '#0f2544';
-      ctx.fillRect(184, 32, 58, 52);
-      ctx.fillStyle = '#ffd43b';
-      ctx.font = 'bold 42px monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText(String(car.gear), 213, 73);
-
-      rig.dashTexture.needsUpdate = true;
-    }
+    updateCockpitTelemetry(rig, car, speedUnit, nowMs);
   }
 }
 
@@ -3895,7 +4027,7 @@ export function buildGhostCarRig(
   const bodyMat = new THREE.MeshBasicMaterial({
     color: accentHex,
     transparent: true,
-    opacity: 0.30,
+    opacity: 0.3,
     depthWrite: false,
   });
   const wireMat = new THREE.MeshBasicMaterial({
@@ -3921,8 +4053,8 @@ export function buildGhostCarRig(
         zFront: -2.26,
         zBack: -0.52,
         yBottomFront: 0.21,
-        yBottomBack: 0.20,
-        wBottomFront: 0.20,
+        yBottomBack: 0.2,
+        wBottomFront: 0.2,
         wBottomBack: 0.68,
         yTopFront: 0.33,
         yTopBack: 0.66,
@@ -3935,7 +4067,7 @@ export function buildGhostCarRig(
       {
         zFront: -0.52,
         zBack: 1.88,
-        yBottomFront: 0.20,
+        yBottomFront: 0.2,
         yBottomBack: 0.24,
         wBottomFront: 1.56,
         wBottomBack: 0.68,
@@ -3952,7 +4084,7 @@ export function buildGhostCarRig(
     holoBatch.loft(
       [
         { z: -2.32, yCenter: 0.45, rx: 0.22, ry: 0.18 },
-        { z: -1.30, yCenter: 0.49, rx: 0.42, ry: 0.27 },
+        { z: -1.3, yCenter: 0.49, rx: 0.42, ry: 0.27 },
         { z: 0.15, yCenter: 0.54, rx: 0.47, ry: 0.31 },
         { z: 1.48, yCenter: 0.54, rx: 0.38, ry: 0.27 },
         { z: 2.18, yCenter: 0.52, rx: 0.22, ry: 0.19 },
@@ -3997,8 +4129,8 @@ export function buildGhostCarRig(
     holoBatch.profile(
       [
         [-1.62, 0.24],
-        [1.60, 0.25],
-        [1.60, 0.78],
+        [1.6, 0.25],
+        [1.6, 0.78],
         [-0.64, 0.78],
         [-1.38, 0.64],
         [-1.62, 0.44],
@@ -4030,9 +4162,9 @@ export function buildGhostCarRig(
         [-2.32, 0.22],
         [2.28, 0.26],
         [2.28, 0.78],
-        [1.10, 0.80],
-        [-0.86, 0.70],
-        [-1.96, 0.50],
+        [1.1, 0.8],
+        [-0.86, 0.7],
+        [-1.96, 0.5],
         [-2.32, 0.34],
       ],
       1.98,
@@ -4049,9 +4181,9 @@ export function buildGhostCarRig(
         yTopFront: 1.08,
         yTopBack: 1.08,
         wTopFront: 0.92,
-        wTopBack: 0.80,
+        wTopBack: 0.8,
         zTopFront: -0.24,
-        zTopBack: 0.40,
+        zTopBack: 0.4,
       },
       bodyMat,
     );
@@ -4059,7 +4191,7 @@ export function buildGhostCarRig(
   } else if (hero === 'canam') {
     holoBatch.tapered(
       {
-        zFront: -2.20,
+        zFront: -2.2,
         zBack: 2.14,
         yBottomFront: 0.22,
         yBottomBack: 0.24,
@@ -4077,12 +4209,12 @@ export function buildGhostCarRig(
     // Sleek sculpted GT / Tuner / Muscle / Stockcar / Rally wedge silhouette
     holoBatch.profile(
       [
-        [-2.20, 0.24],
+        [-2.2, 0.24],
         [2.16, 0.26],
-        [2.18, 0.80],
+        [2.18, 0.8],
         [-0.86, 0.78],
-        [-1.84, 0.60],
-        [-2.20, 0.40],
+        [-1.84, 0.6],
+        [-2.2, 0.4],
       ],
       1.94,
       bodyMat,
@@ -4105,7 +4237,7 @@ export function buildGhostCarRig(
       bodyMat,
     );
     if (hero !== 'stockcar' && hero !== 'muscle') {
-      holoBatch.box(1.94, 0.07, 0.38, 0, 1.18, 1.92, bodyMat, 0.10);
+      holoBatch.box(1.94, 0.07, 0.38, 0, 1.18, 1.92, bodyMat, 0.1);
     }
   }
 
@@ -4149,7 +4281,11 @@ export function buildGhostCarRig(
     ctx.fillText(label.slice(0, 16).toUpperCase(), 128, 33);
   }
   const spriteTex = new THREE.CanvasTexture(c);
-  const spriteMat = new THREE.SpriteMaterial({ map: spriteTex, transparent: true, depthTest: false });
+  const spriteMat = new THREE.SpriteMaterial({
+    map: spriteTex,
+    transparent: true,
+    depthTest: false,
+  });
   const labelSprite = new THREE.Sprite(spriteMat);
   labelSprite.position.set(0, 2.35, 0);
   labelSprite.scale.set(3.4, 0.85, 1);

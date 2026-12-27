@@ -21,10 +21,10 @@ const DRAND_MIRRORS = [
 const DAILY_CACHE_KEY = 'bsc_drand_daily_cache_v1';
 
 export interface DailyChallengeInfo {
-  dateUtc: string;       // e.g. "2026-12-24"
-  round: number;         // exact drand quicknet round at 00:00:00 UTC
-  randomness: string;    // 64-char hex beacon output
-  anchored: boolean;     // true when fetched from live drand beacon; false if offline fallback
+  dateUtc: string; // e.g. "2026-12-24"
+  round: number; // exact drand quicknet round at 00:00:00 UTC
+  randomness: string; // 64-char hex beacon output
+  anchored: boolean; // true when fetched from live drand beacon; false if offline fallback
   /** Cryptographic anchor string bound into BSC2 ExecutionChainHasher H_0 ("drand:<round>:<16hex>") */
   anchor: string;
   track: TrackDefinition;
@@ -71,7 +71,9 @@ export function deriveDailyChallengeFromBeacon(
   anchored: boolean,
   nextRolloverMs: number,
 ): DailyChallengeInfo {
-  const trBytes = sha256Bytes(new TextEncoder().encode(`BSC-DAILY-TRACK|${round}|${randomnessHex}`));
+  const trBytes = sha256Bytes(
+    new TextEncoder().encode(`BSC-DAILY-TRACK|${round}|${randomnessHex}`),
+  );
   const carBytes = sha256Bytes(new TextEncoder().encode(`BSC-DAILY-CAR|${round}|${randomnessHex}`));
   const trIdx = new DataView(trBytes.buffer).getUint32(0, false) % ALL_TRACKS.length;
   const carIdx = new DataView(carBytes.buffer).getUint32(0, false) % PROGRESS_CARS.length;
@@ -142,7 +144,13 @@ export async function loadTodayDailyChallenge(opts?: {
           typeof cached.randomness === 'string' &&
           /^[0-9a-f]{64}$/.test(cached.randomness)
         ) {
-          return deriveDailyChallengeFromBeacon(dateUtc, round, cached.randomness, true, nextRolloverMs);
+          return deriveDailyChallengeFromBeacon(
+            dateUtc,
+            round,
+            cached.randomness,
+            true,
+            nextRolloverMs,
+          );
         }
       }
     } catch {
@@ -163,7 +171,13 @@ export async function loadTodayDailyChallenge(opts?: {
         // ignore quota
       }
     }
-    return deriveDailyChallengeFromBeacon(dateUtc, live.round, live.randomness, true, nextRolloverMs);
+    return deriveDailyChallengeFromBeacon(
+      dateUtc,
+      live.round,
+      live.randomness,
+      true,
+      nextRolloverMs,
+    );
   }
 
   // 3. Offline deterministic fallback (marked `anchored: false`)
