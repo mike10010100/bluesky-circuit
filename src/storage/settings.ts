@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../sim/codecUtils';
 import { SIM_VERSION, type GameSettings, type LapRecord } from '../sim/types';
 
 const SETTINGS_KEY = 'bsc_settings_v1';
@@ -41,7 +42,7 @@ export function loadSettings(): GameSettings {
     const parsed = JSON.parse(raw) as Partial<GameSettings>;
     const merged: GameSettings = { ...DEFAULT_SETTINGS, ...parsed };
     // Auto-upgrade pre-deployment empty refereeUrl or the legacy *.workers.dev default to circuit-ref.mike10010100.com
-    const normalizedRef = merged.refereeUrl.replace(/\/+$/, '');
+    const normalizedRef = stripTrailingSlashes(merged.refereeUrl);
     if (
       normalizedRef === LEGACY_WORKERS_DEV_REFEREE_URL ||
       (normalizedRef === '' && !localStorage.getItem(REFEREE_DEFAULT_MIGRATED_KEY))

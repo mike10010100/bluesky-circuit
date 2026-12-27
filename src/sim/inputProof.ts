@@ -3,6 +3,7 @@ import {
   deflateRaw,
   fromBase64Url,
   inflateRawBounded,
+  sanitizeSectorMs,
   toBase64Url,
   unpackInputPlanes,
 } from './codecUtils';
@@ -246,14 +247,7 @@ export async function decodeInputProof(code: string): Promise<InputProofData> {
     throw new Error('Input proof metadata failed validation');
   }
 
-  const sectorMs = Array.isArray(header.sec)
-    ? header.sec
-        .slice(0, 10)
-        .filter(
-          (v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 600_000,
-        )
-        .map((v) => Math.round(v))
-    : [];
+  const sectorMs = sanitizeSectorMs(header.sec);
 
   const payloadSlice = full.subarray(2 + headerLen, bodyLen);
   const raw =

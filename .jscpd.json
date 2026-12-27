@@ -1,5 +1,5 @@
 {
-  "threshold": 1.5,
+  "threshold": 0.25,
   "minLines": 12,
   "minTokens": 80,
   "reporters": ["consoleFull"],

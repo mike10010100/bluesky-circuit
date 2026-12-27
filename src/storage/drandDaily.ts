@@ -1,5 +1,6 @@
 import { PROGRESS_CARS } from '../content/cars';
 import { ALL_TRACKS } from '../content/tracks';
+import { stripTrailingSlashes } from '../sim/codecUtils';
 import { sha256Bytes, sha256Hex } from '../sim/sha256';
 import type { CarSpec, TrackDefinition } from '../sim/types';
 
@@ -102,7 +103,7 @@ export async function fetchDrandRound(
 ): Promise<{ round: number; randomness: string } | null> {
   const mirrors = overrideBaseUrl ? [overrideBaseUrl] : DRAND_MIRRORS;
   for (const base of mirrors) {
-    const clean = base.replace(/\/+$/, '');
+    const clean = stripTrailingSlashes(base);
     const url = `${clean}/${DRAND_QUICKNET_CHAIN_HASH}/public/${round}`;
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(4000) });

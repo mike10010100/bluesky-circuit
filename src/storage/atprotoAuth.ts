@@ -1,10 +1,11 @@
 import type { BrowserOAuthClient, OAuthSession } from '@atproto/oauth-client-browser';
-import { readJsonBounded } from '../sim/codecUtils';
+import { readJsonBounded, stripTrailingSlashes } from '../sim/codecUtils';
 import { ALLOWED_SIM_VERSIONS, getCanonicalCar, getCanonicalTrack } from '../sim/ghostVerifier';
 import type { LapRecord, TrackDefinition } from '../sim/types';
 import { ATPROTO_TRACK_NSID, encodeTrackCode, validateAndBuildCustomTrack } from './customTracks';
 import { computeLapVerificationHash } from './ghostCodec';
 import { ATPROTO_LAP_NSID } from './leaderboard';
+import { isBenignBackgroundIdbError } from './telemetry';
 
 export const DEFAULT_PUBLIC_APPVIEW = 'https://public.api.bsky.app';
 export const DEFAULT_PLC_DIRECTORY = 'https://plc.directory';
@@ -93,7 +94,7 @@ async function fetchAtRecordWithSlingshotFallback(
 
   const slingshot = endpoints?.pdsOverrideUrl
     ? ''
-    : (endpoints?.slingshotUrl ?? DEFAULT_SLINGSHOT_URL).replace(/\/+$/, '');
+    : stripTrailingSlashes(endpoints?.slingshotUrl ?? DEFAULT_SLINGSHOT_URL);
   const query = `repo=${encodeURIComponent(did)}&collection=${encodeURIComponent(collection)}&rkey=${encodeURIComponent(rkey)}`;
 
   if (slingshot) {
@@ -353,7 +354,7 @@ export async function resolveHandleToDid(
   if (!clean) throw new Error('Enter a Bluesky handle (e.g. alice.bsky.social)');
   if (clean.startsWith('did:')) return clean;
 
-  const base = appViewUrl.replace(/\/+$/, '');
+  const base = stripTrailingSlashes(appViewUrl);
   const url = `${base}/xrpc/com.atproto.identity.resolveHandle?handle=${encodeURIComponent(clean)}`;
   const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
   if (!res.ok) {
@@ -372,7 +373,7 @@ export async function resolveDidToPds(
 ): Promise<string> {
   let docUrl: string;
   if (did.startsWith('did:plc:')) {
-    docUrl = `${plcDirectoryUrl.replace(/\/+$/, '')}/${encodeURIComponent(did)}`;
+    docUrl = `${stripTrailingSlashes(plcDirectoryUrl)}/${encodeURIComponent(did)}`;
   } else if (did.startsWith('did:web:')) {
     const domain = did.slice('did:web:'.length);
     if (!domain || !/^[a-z0-9.-]+$/i.test(domain) || domain.includes('..')) {
@@ -396,7 +397,7 @@ export async function resolveDidToPds(
   if (!pdsSvc?.serviceEndpoint || !isSafePdsUrl(pdsSvc.serviceEndpoint)) {
     throw new Error(`No valid HTTPS AtprotoPersonalDataServer endpoint found for ${did}`);
   }
-  return pdsSvc.serviceEndpoint.replace(/\/+$/, '');
+  return stripTrailingSlashes(pdsSvc.serviceEndpoint);
 }
 
 /**
@@ -412,11 +413,11 @@ export async function resolveMiniDoc(
     return {
       did: clean,
       handle: clean.slice(0, 22),
-      pdsUrl: endpoints.pdsOverrideUrl.replace(/\/+$/, ''),
+      pdsUrl: stripTrailingSlashes(endpoints.pdsOverrideUrl),
     };
   }
 
-  const slingshot = (endpoints?.slingshotUrl ?? DEFAULT_SLINGSHOT_URL).replace(/\/+$/, '');
+  const slingshot = stripTrailingSlashes(endpoints?.slingshotUrl ?? DEFAULT_SLINGSHOT_URL);
   if (slingshot) {
     try {
       const res = await fetch(
@@ -432,7 +433,7 @@ export async function resolveMiniDoc(
           return {
             did: doc.did,
             handle: sanitizeHandleText(doc.handle || doc.did),
-            pdsUrl: doc.pds.replace(/\/+$/, ''),
+            pdsUrl: stripTrailingSlashes(doc.pds),
           };
         }
       }
@@ -461,7 +462,7 @@ export async function fetchPublicProfile(
 ): Promise<{ did: string; handle: string; displayName?: string; avatar?: string } | null> {
   if (!appViewUrl) return null;
   try {
-    const base = appViewUrl.replace(/\/+$/, '');
+    const base = stripTrailingSlashes(appViewUrl);
     const url = `${base}/xrpc/app.bsky.actor.getProfile?actor=${encodeURIComponent(actor)}`;
     const res = await fetch(url, { signal: AbortSignal.timeout(4000) });
     if (!res.ok) return null;
@@ -492,7 +493,7 @@ export async function fetchUserFollowDids(
   appViewUrl = DEFAULT_PUBLIC_APPVIEW,
 ): Promise<string[]> {
   if (!appViewUrl) return [];
-  const base = appViewUrl.replace(/\/+$/, '');
+  const base = stripTrailingSlashes(appViewUrl);
   const dids: string[] = [];
   let cursor: string | undefined;
 
@@ -532,7 +533,7 @@ export async function listGlobalCollectionDids(params: {
   cursor?: string;
   limit?: number;
 }): Promise<{ dids: string[]; cursor?: string }> {
-  const base = (params.relayUrl || DEFAULT_RELAY_URL).replace(/\/+$/, '');
+  const base = stripTrailingSlashes(params.relayUrl || DEFAULT_RELAY_URL);
   const limit = Math.max(1, Math.min(500, params.limit ?? 200));
   const qs = new URLSearchParams({
     collection: params.collection,
@@ -587,7 +588,7 @@ export async function listRepoCustomTracks(
   if (!isSafePdsUrl(pdsUrl, Boolean(opts?.allowLocalPds))) {
     return { tracks: [], rateLimited: false };
   }
-  const base = pdsUrl.replace(/\/+$/, '');
+  const base = stripTrailingSlashes(pdsUrl);
   const qs = new URLSearchParams({
     repo: did,
     collection: ATPROTO_TRACK_NSID,
@@ -664,6 +665,42 @@ export async function fetchAtUriCustomTrack(
   return res.track;
 }
 
+function buildLapRecordFromValidated(params: {
+  id: string;
+  uri?: string;
+  cid?: string;
+  did: string;
+  handle: string;
+  displayName?: string;
+  avatar?: string;
+  valid: ValidatedLapPayload;
+}): LapRecord {
+  const { valid } = params;
+  return {
+    id: params.id,
+    $type: ATPROTO_LAP_NSID,
+    uri: params.uri,
+    cid: params.cid,
+    did: params.did,
+    handle: params.handle,
+    displayName: params.displayName,
+    avatar: params.avatar,
+    trackId: valid.trackId,
+    carId: valid.carId,
+    lapMs: valid.lapMs,
+    sectorMs: valid.sectorMs,
+    simVersion: valid.simVersion,
+    ghostCode: valid.ghostCode,
+    inputProof: valid.inputProof,
+    proofHash: valid.proofHash,
+    anchor: valid.anchor,
+    refereeStamp: valid.refereeStamp,
+    replayBlob: valid.replayBlob,
+    verifiedHash: valid.verifiedHash,
+    createdAt: valid.createdAt,
+  };
+}
+
 /**
  * Fetch & strictly validate a player's `com.mike10010100.blueskycircuit.lap` records straight from their sovereign PDS.
  */
@@ -677,7 +714,7 @@ export async function listRepoLapRecords(
   if (!isSafePdsUrl(pdsUrl, Boolean(opts?.allowLocalPds))) {
     return { records: [], rateLimited: false };
   }
-  const base = pdsUrl.replace(/\/+$/, '');
+  const base = stripTrailingSlashes(pdsUrl);
   const qs = new URLSearchParams({
     repo: did,
     collection: ATPROTO_LAP_NSID,
@@ -710,27 +747,16 @@ export async function listRepoLapRecords(
         : safeResolvedHandle.startsWith('did:')
           ? `${did.slice(0, 18)}…`
           : safeResolvedHandle;
-    out.push({
-      id: item.uri,
-      $type: ATPROTO_LAP_NSID,
-      uri: item.uri,
-      cid: item.cid,
-      did,
-      handle: displayHandle,
-      trackId: valid.trackId,
-      carId: valid.carId,
-      lapMs: valid.lapMs,
-      sectorMs: valid.sectorMs,
-      simVersion: valid.simVersion,
-      ghostCode: valid.ghostCode,
-      inputProof: valid.inputProof,
-      proofHash: valid.proofHash,
-      anchor: valid.anchor,
-      refereeStamp: valid.refereeStamp,
-      replayBlob: valid.replayBlob,
-      verifiedHash: valid.verifiedHash,
-      createdAt: valid.createdAt,
-    });
+    out.push(
+      buildLapRecordFromValidated({
+        id: item.uri,
+        uri: item.uri,
+        cid: item.cid,
+        did,
+        handle: displayHandle,
+        valid,
+      }),
+    );
   }
   return { records: out, rateLimited: false };
 }
@@ -782,29 +808,16 @@ export async function fetchAtUriLapRecord(
       ? valid.handleHint
       : sanitizeHandleText(resolvedHandle));
 
-  return {
+  return buildLapRecordFromValidated({
     id: data.uri ?? atUri,
-    $type: ATPROTO_LAP_NSID,
     uri: data.uri ?? atUri,
     cid: data.cid,
     did,
     handle: finalHandle,
     displayName: profile?.displayName,
     avatar: profile?.avatar,
-    trackId: valid.trackId,
-    carId: valid.carId,
-    lapMs: valid.lapMs,
-    sectorMs: valid.sectorMs,
-    simVersion: valid.simVersion,
-    ghostCode: valid.ghostCode,
-    inputProof: valid.inputProof,
-    proofHash: valid.proofHash,
-    anchor: valid.anchor,
-    refereeStamp: valid.refereeStamp,
-    replayBlob: valid.replayBlob,
-    verifiedHash: valid.verifiedHash,
-    createdAt: valid.createdAt,
-  };
+    valid,
+  });
 }
 
 /**
@@ -976,7 +989,7 @@ export class AtprotoAuthManager {
     // Dynamically import OAuth client ONLY in secure contexts with WebCrypto CryptoSubtle!
     const { BrowserOAuthClient } = await import('@atproto/oauth-client-browser');
 
-    const origin = window.location.origin.replace(/\/+$/, '');
+    const origin = stripTrailingSlashes(window.location.origin);
     const redirectUri = `${origin}/`;
 
     if (avail.mode === 'loopback') {
@@ -1203,7 +1216,19 @@ export class AtprotoAuthManager {
 
   private async pdsFetch(path: `/${string}`, init: RequestInit): Promise<Response> {
     if (this.oauthSession) {
-      return this.oauthSession.fetchHandler(path, init);
+      try {
+        return await this.oauthSession.fetchHandler(path, init);
+      } catch (err) {
+        // Recover transparently if iOS Safari/WebKit closed IndexedDB while the tab was backgrounded
+        if (isBenignBackgroundIdbError(err) && this.sessionInfo?.did) {
+          this.oauthClient = null;
+          const client = await this.ensureOAuthClient();
+          const restored = await client.restore(this.sessionInfo.did);
+          this.oauthSession = restored;
+          return await restored.fetchHandler(path, init);
+        }
+        throw err;
+      }
     }
     if (!this.appPassSession) {
       throw new Error('Sign in with Bluesky first');

@@ -9,8 +9,8 @@ jobs:
   quality:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -18,6 +18,7 @@ jobs:
       - run: npm run audit:check
       - run: npm run typecheck
       - run: npm run typecheck:worker
+      - run: npm run worker:bundle-check
       - run: npm run lint
       - run: npm run complexity:check
       - run: npm run duplication:check
@@ -39,14 +40,14 @@ jobs:
         suite: [browser, mobile, p2p]
     name: e2e (${{ matrix.suite }})
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
       - run: npm ci
       - name: Cache Playwright Chromium
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}

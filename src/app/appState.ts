@@ -1,0 +1,75 @@
+import { PROGRESS_CARS } from '../content/cars';
+import { ALL_TRACKS, TRACK_CUPS } from '../content/tracks';
+import type {
+  CarClass,
+  GameMode,
+  GameSettings,
+  GhostReplayData,
+  GhostTargetKind,
+  LapRecord,
+  SaveProgressData,
+  TrackSurfaceKind,
+} from '../sim/types';
+import { loadSaveData } from '../storage/saveData';
+import { loadLocalBestRecords, loadSettings } from '../storage/settings';
+import type { LeaderboardScope } from '../ui/menus';
+
+type AppMode = 'menu' | 'race';
+
+export interface AppRuntimeState {
+  mode: AppMode;
+  gameMode: GameMode;
+  paused: boolean;
+  selectedCupId: string;
+  trackSurfaceFilter: TrackSurfaceKind | 'ALL';
+  selectedTrackId: string;
+  selectedCarId: string;
+  carClassFilter: CarClass | 'ALL';
+  leaderboardScope: LeaderboardScope;
+  leaderboardTrackFilter: string;
+  splitCarIds: string[];
+  splitAiCount: number;
+  p2pAiCount: number;
+  p2pLaps: number;
+  p2pNoContact: boolean;
+  pendingRaceAtUri: string | null;
+  ghostTarget: GhostTargetKind;
+  importedGhost: GhostReplayData | null;
+  latestGhostCode: string | null;
+  statusBanner: string | null;
+  lastPublishNotice: { text: string; kind: 'info' | 'ok' | 'err' } | null;
+  settings: GameSettings;
+  saveData: SaveProgressData;
+  bestRecords: Record<string, LapRecord>;
+  vrSupported: boolean;
+}
+
+export function createInitialAppState(): AppRuntimeState {
+  return {
+    mode: 'menu',
+    gameMode: 'quick-race',
+    paused: false,
+    selectedCupId: TRACK_CUPS[0].id,
+    trackSurfaceFilter: 'ALL',
+    selectedTrackId: ALL_TRACKS[0].id,
+    selectedCarId: PROGRESS_CARS.find((c) => c.id === 'vectra-f94')?.id ?? PROGRESS_CARS[0].id,
+    carClassFilter: 'ALL',
+    leaderboardScope: 'global',
+    leaderboardTrackFilter: ALL_TRACKS[0].id,
+    splitCarIds: ['vectra-f94', 'corsa-stratos', 'banzai-rspec', 'rallye-delta'],
+    splitAiCount: 10,
+    p2pAiCount: 8,
+    p2pLaps: 3,
+    p2pNoContact: false,
+    pendingRaceAtUri: null,
+    ghostTarget: 'gold',
+    importedGhost: null,
+    latestGhostCode: null,
+    statusBanner: null,
+    lastPublishNotice: null,
+    settings: loadSettings(),
+    saveData: loadSaveData(ALL_TRACKS, PROGRESS_CARS),
+    bestRecords: loadLocalBestRecords(),
+    vrSupported: false,
+  };
+}

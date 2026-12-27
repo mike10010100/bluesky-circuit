@@ -9,10 +9,10 @@ import { resolve } from 'node:path';
  *   node scripts/complexity-report.mjs --check   # Enforce regression ceiling in CI
  *
  * Ratchet ceilings below reflect the post-hardening ceiling (down from
- * 255 max [5 separate 255-score hotspots] initially to 54 max / 154 functions > 15).
+ * 255 max [5 separate 255-score hotspots] -> 54 max -> 35 max / 95 functions > 15).
  */
-const MAX_SINGLE_FUNCTION_SCORE = 56;
-const MAX_FUNCTIONS_OVER_THRESHOLD = 158;
+const MAX_SINGLE_FUNCTION_SCORE = 36;
+const MAX_FUNCTIONS_OVER_THRESHOLD = 98;
 const CHECK_MODE = process.argv.includes('--check');
 
 const biomeBin = resolve(

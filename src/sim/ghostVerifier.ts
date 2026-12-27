@@ -163,6 +163,77 @@ interface GhostSegmentKinematicsResult {
   stepVz: Float64Array;
 }
 
+function validateGhostSampleScalars(
+  smp: GhostReplayData['samples'][number],
+  L: number,
+  minAltitude: number,
+  maxAltitude: number,
+): string | null {
+  if (
+    !Number.isFinite(smp.s) ||
+    !Number.isFinite(smp.d) ||
+    !Number.isFinite(smp.yOffset) ||
+    !Number.isFinite(smp.psi) ||
+    smp.s < -0.5 ||
+    smp.s > L + 0.5
+  ) {
+    return 'INVALID_SAMPLE_VALUE';
+  }
+  if (smp.yOffset < minAltitude || smp.yOffset > maxAltitude) {
+    return 'INVALID_ALTITUDE';
+  }
+  return null;
+}
+
+function advanceGhostCheckpointMask(
+  cpMask: number,
+  prevUnwrapped: number,
+  unwrapped: number,
+  L: number,
+  tMs: number,
+  cpTimesMs: [number, number, number],
+): number {
+  if (cpMask === 0 && prevUnwrapped < 0.25 * L && unwrapped >= 0.25 * L) {
+    cpTimesMs[0] = tMs;
+    return 1;
+  }
+  if (cpMask === 1 && prevUnwrapped < 0.5 * L && unwrapped >= 0.5 * L) {
+    cpTimesMs[1] = tMs;
+    return 3;
+  }
+  if (cpMask === 3 && prevUnwrapped < 0.75 * L && unwrapped >= 0.75 * L) {
+    cpTimesMs[2] = tMs;
+    return 7;
+  }
+  return cpMask;
+}
+
+function validateGhostCheckpointsAndSectors(
+  unwrapped: number,
+  L: number,
+  cpMask: number,
+  cpTimesMs: [number, number, number],
+  recordSectorMs: number[],
+): string | null {
+  if (Math.abs(unwrapped - L) > 32) {
+    return 'ARC_LENGTH_MISMATCH';
+  }
+  if (
+    cpMask !== 7 ||
+    !(cpTimesMs[0] > 0 && cpTimesMs[1] > cpTimesMs[0] && cpTimesMs[2] > cpTimesMs[1])
+  ) {
+    return 'CHECKPOINT_ORDER';
+  }
+  if (recordSectorMs.length === 3) {
+    for (let k = 0; k < 3; k++) {
+      if (Math.abs(recordSectorMs[k] - cpTimesMs[k]) > 350) {
+        return 'SECTOR_TIME_MISMATCH';
+      }
+    }
+  }
+  return null;
+}
+
 function scanGhostSamplesAndCheckpoints(
   ghost: GhostReplayData,
   recordSectorMs: number[],
@@ -187,19 +258,8 @@ function scanGhostSamplesAndCheckpoints(
 
   for (let i = 0; i < n; i++) {
     const smp = samples[i];
-    if (
-      !Number.isFinite(smp.s) ||
-      !Number.isFinite(smp.d) ||
-      !Number.isFinite(smp.yOffset) ||
-      !Number.isFinite(smp.psi) ||
-      smp.s < -0.5 ||
-      smp.s > L + 0.5
-    ) {
-      return { ok: false, reason: 'INVALID_SAMPLE_VALUE' };
-    }
-    if (smp.yOffset < minAltitude || smp.yOffset > maxAltitude) {
-      return { ok: false, reason: 'INVALID_ALTITUDE' };
-    }
+    const scalarErr = validateGhostSampleScalars(smp, L, minAltitude, maxAltitude);
+    if (scalarErr) return { ok: false, reason: scalarErr };
 
     const sWrapped = spline.wrapS(smp.s);
     const ts = spline.sampleAtS(sWrapped);
@@ -218,37 +278,13 @@ function scanGhostSamplesAndCheckpoints(
     if (i > 0) {
       const prevUnwrapped = unwrapped;
       unwrapped += spline.deltaS(samples[i - 1].s, smp.s);
-
       const tMs = i === n - 1 ? ghost.lapMs : Math.round(i * dt * 1000);
-      if (cpMask === 0 && prevUnwrapped < 0.25 * L && unwrapped >= 0.25 * L) {
-        cpMask = 1;
-        cpTimesMs[0] = tMs;
-      } else if (cpMask === 1 && prevUnwrapped < 0.5 * L && unwrapped >= 0.5 * L) {
-        cpMask = 3;
-        cpTimesMs[1] = tMs;
-      } else if (cpMask === 3 && prevUnwrapped < 0.75 * L && unwrapped >= 0.75 * L) {
-        cpMask = 7;
-        cpTimesMs[2] = tMs;
-      }
+      cpMask = advanceGhostCheckpointMask(cpMask, prevUnwrapped, unwrapped, L, tMs, cpTimesMs);
     }
   }
 
-  if (Math.abs(unwrapped - L) > 32) {
-    return { ok: false, reason: 'ARC_LENGTH_MISMATCH' };
-  }
-  if (
-    cpMask !== 7 ||
-    !(cpTimesMs[0] > 0 && cpTimesMs[1] > cpTimesMs[0] && cpTimesMs[2] > cpTimesMs[1])
-  ) {
-    return { ok: false, reason: 'CHECKPOINT_ORDER' };
-  }
-  if (recordSectorMs.length === 3) {
-    for (let k = 0; k < 3; k++) {
-      if (Math.abs(recordSectorMs[k] - cpTimesMs[k]) > 350) {
-        return { ok: false, reason: 'SECTOR_TIME_MISMATCH' };
-      }
-    }
-  }
+  const cpErr = validateGhostCheckpointsAndSectors(unwrapped, L, cpMask, cpTimesMs, recordSectorMs);
+  if (cpErr) return { ok: false, reason: cpErr };
 
   return { ok: true, posX, posY, posZ, offTrackFlags, wallTouchFlags };
 }

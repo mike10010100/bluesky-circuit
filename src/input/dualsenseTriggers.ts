@@ -427,47 +427,24 @@ export interface DualSenseTriggerContext {
   countdownBeat?: number; // 3, 2, 1, 0 (GO)
 }
 
-/**
- * Live RGB Lightbar + 5-LED RPM shift strip telemetry for PS5 DualSense.
- */
-export function computeDualSenseTelemetryLeds(
-  car: CarState | null,
-  ctx: DualSenseTriggerContext,
-  nowMs: number,
-  isPaused: boolean,
-): DualSenseLedState {
-  if (!car || isPaused) {
-    return { rgb: [14, 110, 255], playerMask: 0x04 };
-  }
-
-  if (ctx.phase === 'countdown') {
-    const beat = ctx.countdownBeat ?? 3;
-    if (beat <= 0) return { rgb: [0, 255, 95], playerMask: 0x1f };
-    if (beat === 1) return { rgb: [255, 165, 0], playerMask: 0x1f };
-    return { rgb: [255, 22, 18], playerMask: beat === 2 ? 0x0e : 0x04 };
-  }
-
-  if (ctx.phase === 'finished') {
-    const blink = Math.floor(nowMs / 240) % 2 === 0;
-    return { rgb: blink ? [255, 212, 59] : [0, 220, 255], playerMask: blink ? 0x1f : 0x0a };
-  }
-
-  const rpmRatio = clamp01((car.rpm - 1800) / Math.max(1000, car.spec.maxRpm - 1800));
-  let playerMask = 0x04;
+function computeRpmPlayerLedMask(rpmRatio: number, nowMs: number): number {
   if (rpmRatio >= 0.93) {
-    playerMask = Math.floor(nowMs / 70) % 2 === 0 ? 0x1f : 0x00;
-  } else if (rpmRatio >= 0.87) {
-    playerMask = 0x1b;
-  } else if (rpmRatio >= 0.78) {
-    playerMask = 0x0e;
-  } else if (rpmRatio >= 0.66) {
-    playerMask = 0x0a;
-  } else if (rpmRatio >= 0.45) {
-    playerMask = 0x04;
-  } else {
-    playerMask = 0x00;
+    return Math.floor(nowMs / 70) % 2 === 0 ? 0x1f : 0x00;
   }
+  if (rpmRatio >= 0.87) return 0x1b;
+  if (rpmRatio >= 0.78) return 0x0e;
+  if (rpmRatio >= 0.66) return 0x0a;
+  if (rpmRatio >= 0.45) return 0x04;
+  return 0x00;
+}
 
+function computeRacingLightbarState(
+  car: CarState,
+  ctx: DualSenseTriggerContext,
+  rpmRatio: number,
+  playerMask: number,
+  nowMs: number,
+): DualSenseLedState {
   if (car.wrongWay) {
     const flash = Math.floor(nowMs / 150) % 2 === 0;
     return { rgb: flash ? [255, 35, 0] : [255, 175, 0], playerMask: flash ? 0x1f : 0x00 };
@@ -518,6 +495,36 @@ export function computeDualSenseTelemetryLeds(
     return { rgb: [255, 190, 10], playerMask };
   }
   return { rgb: [0, 155, 255], playerMask };
+}
+
+/**
+ * Live RGB Lightbar + 5-LED RPM shift strip telemetry for PS5 DualSense.
+ */
+export function computeDualSenseTelemetryLeds(
+  car: CarState | null,
+  ctx: DualSenseTriggerContext,
+  nowMs: number,
+  isPaused: boolean,
+): DualSenseLedState {
+  if (!car || isPaused) {
+    return { rgb: [14, 110, 255], playerMask: 0x04 };
+  }
+
+  if (ctx.phase === 'countdown') {
+    const beat = ctx.countdownBeat ?? 3;
+    if (beat <= 0) return { rgb: [0, 255, 95], playerMask: 0x1f };
+    if (beat === 1) return { rgb: [255, 165, 0], playerMask: 0x1f };
+    return { rgb: [255, 22, 18], playerMask: beat === 2 ? 0x0e : 0x04 };
+  }
+
+  if (ctx.phase === 'finished') {
+    const blink = Math.floor(nowMs / 240) % 2 === 0;
+    return { rgb: blink ? [255, 212, 59] : [0, 220, 255], playerMask: blink ? 0x1f : 0x0a };
+  }
+
+  const rpmRatio = clamp01((car.rpm - 1800) / Math.max(1000, car.spec.maxRpm - 1800));
+  const playerMask = computeRpmPlayerLedMask(rpmRatio, nowMs);
+  return computeRacingLightbarState(car, ctx, rpmRatio, playerMask, nowMs);
 }
 
 /**

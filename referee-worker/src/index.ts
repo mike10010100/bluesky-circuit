@@ -21,6 +21,8 @@ import {
   fromBase64Url,
   inflateRawBounded,
   readJsonBounded,
+  sanitizeSectorMs,
+  stripTrailingSlashes,
   toBase64Url,
   unpackInputPlanes,
 } from '../../src/sim/codecUtils';
@@ -162,14 +164,7 @@ async function decodeBsc2Edge(code: string): Promise<DecodedBsc2> {
       : payloadSlice;
   const { steerQ, throttleQ, brakeQ, flags } = unpackInputPlanes(raw, n);
 
-  const sectorMs = Array.isArray(h.sec)
-    ? h.sec
-        .slice(0, 10)
-        .filter(
-          (v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 600_000,
-        )
-        .map((v) => Math.round(v))
-    : [];
+  const sectorMs = sanitizeSectorMs(h.sec);
 
   return {
     trackId: h.t,
@@ -571,12 +566,6 @@ async function handleTelemetryError(request: Request): Promise<Response> {
     }),
   );
   return new Response(null, { status: 204, headers: CORS_HEADERS });
-}
-
-function stripTrailingSlashes(s: string): string {
-  let end = s.length;
-  while (end > 0 && s.charCodeAt(end - 1) === 47) end--;
-  return end === s.length ? s : s.slice(0, end);
 }
 
 export async function handleRefereeRequest(

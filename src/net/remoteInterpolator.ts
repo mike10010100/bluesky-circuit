@@ -38,6 +38,166 @@ interface PeerStreamState {
   prevTrackedS: number;
 }
 
+interface SampledRemotePose {
+  s: number;
+  d: number;
+  yOffset: number;
+  psi: number;
+  vLong: number;
+  vLat: number;
+  yawVel: number;
+  steer: number;
+  rpm: number;
+  bodyRoll: number;
+  refPacket: TelemetryPacket;
+}
+
+const REMOTE_CHECKPOINT_GATES: ReadonlyArray<readonly [number, number, number, number]> = [
+  [0, 1, 0.25, 0.45],
+  [1, 2, 0.5, 0.7],
+  [3, 4, 0.75, 0.95],
+];
+
+function interpolateBufferedPose(
+  buf: BufferedSnapshot[],
+  targetSimMs: number,
+  spline: TrackSpline,
+): SampledRemotePose {
+  // Find bracketing snapshots [p0, p1] containing targetSimMs
+  let idx = buf.length - 2;
+  while (idx > 0 && buf[idx].packet.simTimeMs > targetSimMs) {
+    idx--;
+  }
+  const p0 = buf[idx].packet;
+  const p1 = buf[idx + 1].packet;
+  const spanMs = Math.max(1, p1.simTimeMs - p0.simTimeMs);
+  const t = clamp((targetSimMs - p0.simTimeMs) / spanMs, 0, 1);
+  const spanSec = spanMs * 0.001;
+
+  const ds = spline.deltaS(p0.s, p1.s);
+  const va0 = p0.vLong * Math.cos(p0.psi) + p0.vLat * Math.sin(p0.psi);
+  const va1 = p1.vLong * Math.cos(p1.psi) + p1.vLat * Math.sin(p1.psi);
+  const vr0 = -p0.vLong * Math.sin(p0.psi) + p0.vLat * Math.cos(p0.psi);
+  const vr1 = -p1.vLong * Math.sin(p1.psi) + p1.vLat * Math.cos(p1.psi);
+
+  // Velocity-matched Cubic Hermite interpolation along s and d
+  const dPsi = wrapAngle(p1.psi - p0.psi);
+  return {
+    s: spline.wrapS(p0.s + cubicHermite(0, va0 * spanSec, ds, va1 * spanSec, t)),
+    d: cubicHermite(p0.d, vr0 * spanSec, p1.d, vr1 * spanSec, t),
+    yOffset: Math.max(0, p0.yOffset + (p1.yOffset - p0.yOffset) * t),
+    psi: wrapAngle(p0.psi + cubicHermite(0, p0.yawVel * spanSec, dPsi, p1.yawVel * spanSec, t)),
+    vLong: p0.vLong + (p1.vLong - p0.vLong) * t,
+    vLat: p0.vLat + (p1.vLat - p0.vLat) * t,
+    yawVel: p0.yawVel + (p1.yawVel - p0.yawVel) * t,
+    steer: p0.steer + (p1.steer - p0.steer) * t,
+    rpm: p0.rpm + (p1.rpm - p0.rpm) * t,
+    bodyRoll: p0.bodyRoll + (p1.bodyRoll - p0.bodyRoll) * t,
+    refPacket: t >= 0.5 ? p1 : p0,
+  };
+}
+
+function extrapolateLatestPose(
+  latest: TelemetryPacket,
+  targetSimMs: number,
+  maxExtrapMs: number,
+  spline: TrackSpline,
+): SampledRemotePose {
+  // Bounded dead-reckoning prediction when awaiting the next 20 Hz frame
+  const extrapSec = clamp((targetSimMs - latest.simTimeMs) * 0.001, 0, maxExtrapMs * 0.001);
+  const damp = Math.exp(-extrapSec * 1.4);
+  const va = (latest.vLong * Math.cos(latest.psi) + latest.vLat * Math.sin(latest.psi)) * damp;
+  const vr = (-latest.vLong * Math.sin(latest.psi) + latest.vLat * Math.cos(latest.psi)) * damp;
+  const smp = spline.sampleAtS(latest.s);
+  const dsDt = va / Math.max(0.4, 1.0 + smp.curvature * latest.d);
+
+  return {
+    s: spline.wrapS(latest.s + dsDt * extrapSec),
+    d: clamp(
+      latest.d + vr * extrapSec,
+      -(smp.halfWidth + spline.def.wallOffset),
+      smp.halfWidth + spline.def.wallOffset,
+    ),
+    yOffset: latest.yOffset,
+    psi: wrapAngle(latest.psi + latest.yawVel * extrapSec * damp),
+    vLong: latest.vLong * damp,
+    vLat: latest.vLat * damp,
+    yawVel: latest.yawVel * damp,
+    steer: latest.steer,
+    rpm: latest.rpm,
+    bodyRoll: latest.bodyRoll,
+    refPacket: latest,
+  };
+}
+
+function advanceRemoteCheckpointsAndLap(car: CarState, normPrev: number, normCurr: number): void {
+  for (let i = 0; i < REMOTE_CHECKPOINT_GATES.length; i++) {
+    const [reqMask, bit, lo, hi] = REMOTE_CHECKPOINT_GATES[i];
+    if (
+      (car.checkpointMask & reqMask) === reqMask &&
+      (car.checkpointMask & bit) === 0 &&
+      normPrev < lo &&
+      normCurr >= lo &&
+      normCurr < hi
+    ) {
+      car.checkpointMask |= bit;
+    }
+  }
+  if (normPrev > 0.85 && normCurr < 0.15) {
+    if (car.lap === 0) {
+      car.lap = 1;
+      car.checkpointMask = 0;
+    } else if (car.checkpointMask === 7) {
+      car.lap++;
+      car.checkpointMask = 0;
+    }
+  }
+}
+
+function trackSanitizedRemoteStep(
+  car: CarState,
+  st: PeerStreamState,
+  sanitizedS: number,
+  maxAllowedSpeed: number,
+  spline: TrackSpline,
+  dt: number,
+): void {
+  if (!st.hasPrevS) {
+    st.hasPrevS = true;
+    st.prevTrackedS = sanitizedS;
+    return;
+  }
+
+  const dsStep = spline.deltaS(st.prevTrackedS, sanitizedS);
+  const maxPlausibleStep = maxAllowedSpeed * Math.max(dt, 0.05) * 1.8 + 14.0;
+  if (Math.abs(dsStep) > maxPlausibleStep) {
+    st.violationCount++;
+    car.p2pSuspect = true;
+  } else {
+    // Track sequential checkpoints & laps locally from sanitized arc-length transitions
+    const L = spline.totalLength;
+    advanceRemoteCheckpointsAndLap(car, st.prevTrackedS / L, sanitizedS / L);
+  }
+  st.prevTrackedS = sanitizedS;
+}
+
+function computeVerifiedTotalProgress(
+  car: CarState,
+  sanitizedS: number,
+  trackLength: number,
+): number {
+  const normS = sanitizedS / trackLength;
+  const effLap =
+    car.lap === 0
+      ? normS > 0.5
+        ? normS - 1
+        : normS
+      : car.checkpointMask === 0 && normS > 0.75
+        ? car.lap - 1 + (normS - 1)
+        : car.lap - 1 + normS;
+  return effLap * trackLength;
+}
+
 /**
  * Silky 60–240 FPS remote vehicle interpolator + bounded dead-reckoning predictor
  * for 20 Hz unreliable WebRTC telemetry packets.
@@ -115,82 +275,19 @@ export class RemoteCarInterpolator {
     const latest = buf[buf.length - 1].packet;
     const targetSimMs = nowMs - st.smoothedOffsetMs - this.playoutDelayMs;
 
-    let s = latest.s;
-    let d = latest.d;
-    let yOffset = latest.yOffset;
-    let psi = latest.psi;
-    let vLong = latest.vLong;
-    let vLat = latest.vLat;
-    let yawVel = latest.yawVel;
-    let steer = latest.steer;
-    let rpm = latest.rpm;
-    let bodyRoll = latest.bodyRoll;
-    let refPacket = latest;
-
-    if (buf.length >= 2 && targetSimMs <= latest.simTimeMs) {
-      // Find bracketing snapshots [p0, p1] containing targetSimMs
-      let idx = buf.length - 2;
-      while (idx > 0 && buf[idx].packet.simTimeMs > targetSimMs) {
-        idx--;
-      }
-      const p0 = buf[idx].packet;
-      const p1 = buf[idx + 1].packet;
-      const spanMs = Math.max(1, p1.simTimeMs - p0.simTimeMs);
-      const t = clamp((targetSimMs - p0.simTimeMs) / spanMs, 0, 1);
-      const spanSec = spanMs * 0.001;
-
-      const ds = spline.deltaS(p0.s, p1.s);
-      const va0 = p0.vLong * Math.cos(p0.psi) + p0.vLat * Math.sin(p0.psi);
-      const va1 = p1.vLong * Math.cos(p1.psi) + p1.vLat * Math.sin(p1.psi);
-      const vr0 = -p0.vLong * Math.sin(p0.psi) + p0.vLat * Math.cos(p0.psi);
-      const vr1 = -p1.vLong * Math.sin(p1.psi) + p1.vLat * Math.cos(p1.psi);
-
-      // Velocity-matched Cubic Hermite interpolation along s and d
-      s = spline.wrapS(p0.s + cubicHermite(0, va0 * spanSec, ds, va1 * spanSec, t));
-      d = cubicHermite(p0.d, vr0 * spanSec, p1.d, vr1 * spanSec, t);
-      yOffset = Math.max(0, p0.yOffset + (p1.yOffset - p0.yOffset) * t);
-
-      const dPsi = wrapAngle(p1.psi - p0.psi);
-      psi = wrapAngle(p0.psi + cubicHermite(0, p0.yawVel * spanSec, dPsi, p1.yawVel * spanSec, t));
-
-      vLong = p0.vLong + (p1.vLong - p0.vLong) * t;
-      vLat = p0.vLat + (p1.vLat - p0.vLat) * t;
-      yawVel = p0.yawVel + (p1.yawVel - p0.yawVel) * t;
-      steer = p0.steer + (p1.steer - p0.steer) * t;
-      rpm = p0.rpm + (p1.rpm - p0.rpm) * t;
-      bodyRoll = p0.bodyRoll + (p1.bodyRoll - p0.bodyRoll) * t;
-      refPacket = t >= 0.5 ? p1 : p0;
-    } else {
-      // Bounded dead-reckoning prediction when awaiting the next 20 Hz frame
-      const extrapSec = clamp(
-        (targetSimMs - latest.simTimeMs) * 0.001,
-        0,
-        this.maxExtrapMs * 0.001,
-      );
-      const damp = Math.exp(-extrapSec * 1.4);
-      const va = (latest.vLong * Math.cos(latest.psi) + latest.vLat * Math.sin(latest.psi)) * damp;
-      const vr = (-latest.vLong * Math.sin(latest.psi) + latest.vLat * Math.cos(latest.psi)) * damp;
-      const smp = spline.sampleAtS(latest.s);
-      const dsDt = va / Math.max(0.4, 1.0 + smp.curvature * latest.d);
-
-      s = spline.wrapS(latest.s + dsDt * extrapSec);
-      d = clamp(
-        latest.d + vr * extrapSec,
-        -(smp.halfWidth + spline.def.wallOffset),
-        smp.halfWidth + spline.def.wallOffset,
-      );
-      psi = wrapAngle(latest.psi + latest.yawVel * extrapSec * damp);
-      vLong = latest.vLong * damp;
-      vLat = latest.vLat * damp;
-      yawVel = latest.yawVel * damp;
-    }
+    const pose =
+      buf.length >= 2 && targetSimMs <= latest.simTimeMs
+        ? interpolateBufferedPose(buf, targetSimMs, spline)
+        : extrapolateLatestPose(latest, targetSimMs, this.maxExtrapMs, spline);
 
     // Kinematic anti-cheat & anti-griefing sanitizer for untrusted remote telemetry:
     // Clamp speeds/positions to the remote car's actual CarSpec & track barrier bounds,
     // and track laps/checkpoints/progress LOCALLY from sanitized (s, d) rather than trusting forged flags!
-    const smpAtS = spline.sampleAtS(spline.wrapS(s));
+    const sanitizedS = spline.wrapS(pose.s);
+    const smpAtS = spline.sampleAtS(sanitizedS);
     const wallLimit = smpAtS.halfWidth + spline.def.wallOffset;
     const maxAllowedSpeed = car.spec.topSpeed * 1.28;
+    let { vLong, vLat } = pose;
     const rawSpeed = Math.hypot(vLong, vLat);
     if (rawSpeed > maxAllowedSpeed + 8) {
       st.violationCount++;
@@ -199,97 +296,36 @@ export class RemoteCarInterpolator {
       vLat *= scale;
     }
 
-    const sanitizedS = spline.wrapS(s);
-    const sanitizedD = clamp(d, -wallLimit, wallLimit);
-    const sanitizedY = clamp(yOffset, 0, 1.65);
+    const sanitizedD = clamp(pose.d, -wallLimit, wallLimit);
+    const sanitizedY = clamp(pose.yOffset, 0, 1.65);
 
-    if (st.hasPrevS) {
-      const dsStep = spline.deltaS(st.prevTrackedS, sanitizedS);
-      const maxPlausibleStep = maxAllowedSpeed * Math.max(dt, 0.05) * 1.8 + 14.0;
-      if (Math.abs(dsStep) > maxPlausibleStep) {
-        st.violationCount++;
-        car.p2pSuspect = true;
-      } else {
-        // Track sequential checkpoints & laps locally from sanitized arc-length transitions
-        const L = spline.totalLength;
-        const normPrev = st.prevTrackedS / L;
-        const normCurr = sanitizedS / L;
-        if (
-          (car.checkpointMask & 1) === 0 &&
-          normPrev < 0.25 &&
-          normCurr >= 0.25 &&
-          normCurr < 0.45
-        ) {
-          car.checkpointMask |= 1;
-        }
-        if (
-          (car.checkpointMask & 1) !== 0 &&
-          (car.checkpointMask & 2) === 0 &&
-          normPrev < 0.5 &&
-          normCurr >= 0.5 &&
-          normCurr < 0.7
-        ) {
-          car.checkpointMask |= 2;
-        }
-        if (
-          (car.checkpointMask & 3) === 3 &&
-          (car.checkpointMask & 4) === 0 &&
-          normPrev < 0.75 &&
-          normCurr >= 0.75 &&
-          normCurr < 0.95
-        ) {
-          car.checkpointMask |= 4;
-        }
-        if (normPrev > 0.85 && normCurr < 0.15) {
-          if (car.lap === 0) {
-            car.lap = 1;
-            car.checkpointMask = 0;
-          } else if (car.checkpointMask === 7) {
-            car.lap++;
-            car.checkpointMask = 0;
-          }
-        }
-      }
-      st.prevTrackedS = sanitizedS;
-    } else {
-      st.hasPrevS = true;
-      st.prevTrackedS = sanitizedS;
-    }
-
+    trackSanitizedRemoteStep(car, st, sanitizedS, maxAllowedSpeed, spline, dt);
     if (st.violationCount >= 4) {
       car.p2pSuspect = true;
     }
 
+    const refPacket = pose.refPacket;
     car.s = sanitizedS;
     car.d = sanitizedD;
     car.yOffset = sanitizedY;
-    car.psi = psi;
+    car.psi = pose.psi;
     car.vLong = vLong;
     car.vLat = vLat;
-    car.yawVel = clamp(yawVel, -11, 11);
+    car.yawVel = clamp(pose.yawVel, -11, 11);
     car.speed = Math.hypot(vLong, vLat);
     car.slipAngle = car.speed > 3.5 ? Math.atan2(vLat, vLong) : 0;
-    car.steerVisual = steer;
-    car.rpm = clamp(rpm, 0, car.spec.maxRpm * 1.1);
+    car.steerVisual = pose.steer;
+    car.rpm = clamp(pose.rpm, 0, car.spec.maxRpm * 1.1);
     car.gear = clamp(refPacket.gear, 1, car.spec.gears);
     car.isDrifting = refPacket.isDrifting;
     car.boostTimer = refPacket.boosting ? 0.25 : 0;
     car.braking = refPacket.braking;
-    car.bodyRoll = clamp(bodyRoll, -0.25, 0.25);
+    car.bodyRoll = clamp(pose.bodyRoll, -0.25, 0.25);
     car.wheelSpin += (vLong / 0.36) * dt;
 
     // Compute progress locally from verified lap + arc length (never trust forged totalProgress!)
-    const normS = sanitizedS / spline.totalLength;
-    const effLap =
-      car.lap === 0
-        ? normS > 0.5
-          ? normS - 1
-          : normS
-        : car.checkpointMask === 0 && normS > 0.75
-          ? car.lap - 1 + (normS - 1)
-          : car.lap - 1 + normS;
     if (!car.finished) {
-      car.totalProgress = effLap * spline.totalLength;
+      car.totalProgress = computeVerifiedTotalProgress(car, sanitizedS, spline.totalLength);
     }
 
     const travelPsi = wrapAngle(car.psi - car.slipAngle * 0.82);

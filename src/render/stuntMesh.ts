@@ -535,11 +535,69 @@ function buildSplitDividers(
   }
 }
 
-function buildSingleTunnel(
-  ctx: StuntBuildContext,
+interface TunnelStylePalette {
+  isGlass: boolean;
+  isNeon: boolean;
+  isCrystal: boolean;
+  baseColA: THREE.Color;
+  baseColB: THREE.Color;
+  ribColor: string;
+}
+
+function getTunnelStylePalette(
+  style: NonNullable<StuntFeatures['tunnels']>[number]['style'],
+): TunnelStylePalette {
+  if (style === 'underwater-glass') {
+    return {
+      isGlass: true,
+      isNeon: false,
+      isCrystal: false,
+      baseColA: new THREE.Color('#18c8e8'),
+      baseColB: new THREE.Color('#44e5ff'),
+      ribColor: '#b8f7ff',
+    };
+  }
+  if (style === 'neon-cyber') {
+    return {
+      isGlass: false,
+      isNeon: true,
+      isCrystal: false,
+      baseColA: new THREE.Color('#121530'),
+      baseColB: new THREE.Color('#1e224a'),
+      ribColor: '#00f5ff',
+    };
+  }
+  if (style === 'crystal-cavern') {
+    return {
+      isGlass: false,
+      isNeon: false,
+      isCrystal: true,
+      baseColA: new THREE.Color('#1b4965'),
+      baseColB: new THREE.Color('#38a3c7'),
+      ribColor: '#72efdd',
+    };
+  }
+  return {
+    isGlass: false,
+    isNeon: false,
+    isCrystal: false,
+    baseColA: new THREE.Color('#4a4e5c'),
+    baseColB: new THREE.Color('#383b47'),
+    ribColor: '#ffd166',
+  };
+}
+
+function buildTunnelGeometryBuffers(
+  spline: TrackSpline,
   tun: NonNullable<StuntFeatures['tunnels']>[number],
-): void {
-  const { group, spline, theme, disposables, updaters } = ctx;
+  palette: TunnelStylePalette,
+): {
+  shellPos: number[];
+  shellCol: number[];
+  shellIdx: number[];
+  ribPos: number[];
+  ribIdx: number[];
+} {
   const L = spline.totalLength;
   const span = fracSpan(tun.startFrac, tun.endFrac);
   const steps = Math.max(24, Math.round((span * L) / 6.0));
@@ -552,17 +610,6 @@ function buildSingleTunnel(
   const ribPos: number[] = [];
   const ribIdx: number[] = [];
 
-  const isGlass = tun.style === 'underwater-glass';
-  const isNeon = tun.style === 'neon-cyber';
-  const isCrystal = tun.style === 'crystal-cavern';
-
-  const baseColA = new THREE.Color(
-    isGlass ? '#18c8e8' : isNeon ? '#121530' : isCrystal ? '#1b4965' : '#4a4e5c',
-  );
-  const baseColB = new THREE.Color(
-    isGlass ? '#44e5ff' : isNeon ? '#1e224a' : isCrystal ? '#38a3c7' : '#383b47',
-  );
-
   for (let k = 0; k < steps; k++) {
     const u0 = k / steps;
     const u1 = (k + 1) / steps;
@@ -570,7 +617,11 @@ function buildSingleTunnel(
     const s1 = spline.sampleAtS((tun.startFrac + span * u1) * L);
     const rx0 = s0.halfWidth + spline.def.wallOffset + 0.9;
     const rx1 = s1.halfWidth + spline.def.wallOffset + 0.9;
-    const isRib = k % 3 === 0;
+    const sMid =
+      k % 3 === 0 ? spline.sampleAtS((tun.startFrac + span * (u0 + (u1 - u0) * 0.22)) * L) : null;
+    const rIn0 = rx0 - 0.35;
+    const rInM = sMid ? sMid.halfWidth + spline.def.wallOffset + 0.55 : 0;
+    const hIn = archH - 0.32;
 
     for (let a = 0; a < arcSegs; a++) {
       const th0 = (a / arcSegs) * Math.PI;
@@ -580,7 +631,6 @@ function buildSingleTunnel(
       const c1 = -Math.cos(th1);
       const si1 = Math.sin(th1);
 
-      const col = (k + a) % 2 === 0 ? baseColA : baseColB;
       addQuad(
         shellPos,
         shellIdx,
@@ -589,16 +639,10 @@ function buildSingleTunnel(
         pt(s1, c0 * rx1, si0 * archH),
         pt(s1, c1 * rx1, si1 * archH),
         shellCol,
-        col,
+        (k + a) % 2 === 0 ? palette.baseColA : palette.baseColB,
       );
 
-      // Luminous inner strobe/structural ring ribs every 18m!
-      if (isRib && a >= 1 && a <= arcSegs - 2) {
-        const uMid = u0 + (u1 - u0) * 0.22;
-        const sMid = spline.sampleAtS((tun.startFrac + span * uMid) * L);
-        const rIn0 = rx0 - 0.35;
-        const rInM = sMid.halfWidth + spline.def.wallOffset + 0.55;
-        const hIn = archH - 0.32;
+      if (sMid && a >= 1 && a <= arcSegs - 2) {
         addQuad(
           ribPos,
           ribIdx,
@@ -611,14 +655,23 @@ function buildSingleTunnel(
     }
   }
 
+  return { shellPos, shellCol, shellIdx, ribPos, ribIdx };
+}
+
+function addTunnelShellMesh(
+  ctx: StuntBuildContext,
+  shellPos: number[],
+  shellCol: number[],
+  shellIdx: number[],
+  palette: TunnelStylePalette,
+): void {
   const tGeo = new THREE.BufferGeometry();
   tGeo.setAttribute('position', new THREE.Float32BufferAttribute(shellPos, 3));
   tGeo.setAttribute('color', new THREE.Float32BufferAttribute(shellCol, 3));
   tGeo.setIndex(shellIdx);
   tGeo.computeVertexNormals();
 
-  if (isGlass) {
-    // Translucent shimmering underwater acrylic aquarium vault!
+  if (palette.isGlass) {
     const glassMat = new THREE.MeshBasicMaterial({
       vertexColors: true,
       transparent: true,
@@ -628,35 +681,56 @@ function buildSingleTunnel(
     });
     const tMesh = new THREE.Mesh(tGeo, glassMat);
     tMesh.renderOrder = 3;
-    group.add(tMesh);
-    disposables.push(tGeo, glassMat);
-  } else {
-    const tMat = createArcadeFacetMaterial(theme, {
-      vertexColors: true,
-      specStrength: isCrystal ? 0.55 : 0.22,
-    });
-    tMat.side = THREE.DoubleSide;
-    group.add(new THREE.Mesh(tGeo, tMat));
-    disposables.push(tGeo, tMat);
+    ctx.group.add(tMesh);
+    ctx.disposables.push(tGeo, glassMat);
+    return;
   }
 
+  const tMat = createArcadeFacetMaterial(ctx.theme, {
+    vertexColors: true,
+    specStrength: palette.isCrystal ? 0.55 : 0.22,
+  });
+  tMat.side = THREE.DoubleSide;
+  ctx.group.add(new THREE.Mesh(tGeo, tMat));
+  ctx.disposables.push(tGeo, tMat);
+}
+
+function addTunnelRibMesh(
+  ctx: StuntBuildContext,
+  ribPos: number[],
+  ribIdx: number[],
+  palette: TunnelStylePalette,
+): void {
   if (ribPos.length === 0) return;
-  const ribColor = isGlass ? '#b8f7ff' : isNeon ? '#00f5ff' : isCrystal ? '#72efdd' : '#ffd166';
-  const ribMat = new THREE.MeshBasicMaterial({ color: ribColor, side: THREE.DoubleSide });
+  const ribMat = new THREE.MeshBasicMaterial({ color: palette.ribColor, side: THREE.DoubleSide });
   const rGeo = new THREE.BufferGeometry();
   rGeo.setAttribute('position', new THREE.Float32BufferAttribute(ribPos, 3));
   rGeo.setIndex(ribIdx);
-  group.add(new THREE.Mesh(rGeo, ribMat));
-  disposables.push(rGeo, ribMat);
+  ctx.group.add(new THREE.Mesh(rGeo, ribMat));
+  ctx.disposables.push(rGeo, ribMat);
 
-  if (isNeon || isCrystal) {
-    const baseC = new THREE.Color(ribColor);
-    const altC = new THREE.Color(isNeon ? '#ff2a85' : '#38bdf8');
-    updaters.push((_rt, vt) => {
+  if (palette.isNeon || palette.isCrystal) {
+    const baseC = new THREE.Color(palette.ribColor);
+    const altC = new THREE.Color(palette.isNeon ? '#ff2a85' : '#38bdf8');
+    ctx.updaters.push((_rt, vt) => {
       const blend = 0.5 + 0.5 * Math.sin(vt * 3.5);
       ribMat.color.copy(baseC).lerp(altC, blend);
     });
   }
+}
+
+function buildSingleTunnel(
+  ctx: StuntBuildContext,
+  tun: NonNullable<StuntFeatures['tunnels']>[number],
+): void {
+  const palette = getTunnelStylePalette(tun.style);
+  const { shellPos, shellCol, shellIdx, ribPos, ribIdx } = buildTunnelGeometryBuffers(
+    ctx.spline,
+    tun,
+    palette,
+  );
+  addTunnelShellMesh(ctx, shellPos, shellCol, shellIdx, palette);
+  addTunnelRibMesh(ctx, ribPos, ribIdx, palette);
 }
 
 function buildTimedDrawbridges(
@@ -761,6 +835,69 @@ function buildTimedDrawbridges(
   }
 }
 
+function createSmashableGateMaterials(
+  theme: TrackThemePalette,
+  style: NonNullable<StuntFeatures['smashGates']>[number]['style'],
+): { mat: THREE.Material; stripeGMat: THREE.MeshBasicMaterial } {
+  const isGlass = style === 'neon-glass';
+  const mat = isGlass
+    ? new THREE.MeshBasicMaterial({
+        color: '#00f5ff',
+        transparent: true,
+        opacity: 0.62,
+        side: THREE.DoubleSide,
+      })
+    : createArcadeFacetMaterial(theme, {
+        vertexColors: false,
+        color: style === 'rally-crates' ? '#d9822b' : '#ff5400',
+        specStrength: 0.35,
+      });
+  const stripeGMat = new THREE.MeshBasicMaterial({ color: isGlass ? '#ff2a85' : '#ffea00' });
+  return { mat, stripeGMat };
+}
+
+function populateSmashableCrateStack(
+  g: THREE.Group,
+  fullW: number,
+  mat: THREE.Material,
+  stripeGMat: THREE.Material,
+  disposables: Array<{ dispose: () => void }>,
+): void {
+  const cols = Math.max(3, Math.round(fullW / 1.8));
+  const crateW = fullW / cols;
+  const crateGeo = new THREE.BoxGeometry(crateW * 0.9, 1.35, 1.15);
+  disposables.push(crateGeo);
+  for (let c = 0; c < cols; c++) {
+    const x = -fullW * 0.5 + (c + 0.5) * crateW;
+    const bot = new THREE.Mesh(crateGeo, mat);
+    bot.position.set(x, 0.72, 0);
+    g.add(bot);
+    if (c > 0 && c < cols - 1) {
+      const top = new THREE.Mesh(crateGeo, c % 2 === 0 ? stripeGMat : mat);
+      top.position.set(x, 2.05, 0);
+      g.add(top);
+    }
+  }
+}
+
+function populateSmashablePanel(
+  g: THREE.Group,
+  fullW: number,
+  mat: THREE.Material,
+  stripeGMat: THREE.Material,
+  disposables: Array<{ dispose: () => void }>,
+): void {
+  const panelGeo = new THREE.BoxGeometry(fullW, 2.9, 0.38);
+  const panel = new THREE.Mesh(panelGeo, mat);
+  panel.position.set(0, 1.5, 0);
+  g.add(panel);
+  const barGeo = new THREE.BoxGeometry(fullW + 0.4, 0.42, 0.55);
+  const topBar = new THREE.Mesh(barGeo, stripeGMat);
+  topBar.position.set(0, 3.05, 0);
+  g.add(topBar);
+  disposables.push(panelGeo, barGeo);
+}
+
 function buildSmashableGates(
   ctx: StuntBuildContext,
   smashGates: NonNullable<StuntFeatures['smashGates']>,
@@ -778,49 +915,13 @@ function buildSmashableGates(
     g.matrixWorldNeedsUpdate = true;
 
     const fullW = gate.halfWidth * 2;
-    const isGlass = gate.style === 'neon-glass';
-    const isCrates = gate.style === 'rally-crates';
-    const mat = isGlass
-      ? new THREE.MeshBasicMaterial({
-          color: '#00f5ff',
-          transparent: true,
-          opacity: 0.62,
-          side: THREE.DoubleSide,
-        })
-      : createArcadeFacetMaterial(theme, {
-          vertexColors: false,
-          color: isCrates ? '#d9822b' : '#ff5400',
-          specStrength: 0.35,
-        });
-    const stripeGMat = new THREE.MeshBasicMaterial({ color: isGlass ? '#ff2a85' : '#ffea00' });
+    const { mat, stripeGMat } = createSmashableGateMaterials(theme, gate.style);
     disposables.push(mat, stripeGMat);
 
-    if (isCrates) {
-      const cols = Math.max(3, Math.round(fullW / 1.8));
-      const crateW = fullW / cols;
-      const crateGeo = new THREE.BoxGeometry(crateW * 0.9, 1.35, 1.15);
-      disposables.push(crateGeo);
-      for (let c = 0; c < cols; c++) {
-        const x = -fullW * 0.5 + (c + 0.5) * crateW;
-        const bot = new THREE.Mesh(crateGeo, mat);
-        bot.position.set(x, 0.72, 0);
-        g.add(bot);
-        if (c > 0 && c < cols - 1) {
-          const top = new THREE.Mesh(crateGeo, c % 2 === 0 ? stripeGMat : mat);
-          top.position.set(x, 2.05, 0);
-          g.add(top);
-        }
-      }
+    if (gate.style === 'rally-crates') {
+      populateSmashableCrateStack(g, fullW, mat, stripeGMat, disposables);
     } else {
-      const panelGeo = new THREE.BoxGeometry(fullW, 2.9, 0.38);
-      const panel = new THREE.Mesh(panelGeo, mat);
-      panel.position.set(0, 1.5, 0);
-      g.add(panel);
-      const barGeo = new THREE.BoxGeometry(fullW + 0.4, 0.42, 0.55);
-      const topBar = new THREE.Mesh(barGeo, stripeGMat);
-      topBar.position.set(0, 3.05, 0);
-      g.add(topBar);
-      disposables.push(panelGeo, barGeo);
+      populateSmashablePanel(g, fullW, mat, stripeGMat, disposables);
     }
 
     group.add(g);
@@ -982,6 +1083,19 @@ function buildDynamicHazards(
   disposables.push(pGeo, puddleMat);
 }
 
+function buildStuntFeatureSet(ctx: StuntBuildContext, f: StuntFeatures): void {
+  if (f.boostPads?.length) buildBoostPads(ctx, f.boostPads);
+  if (f.ramps?.length) buildKickerRamps(ctx, f.ramps);
+  if (f.gaps?.length) buildChasmGaps(ctx, f.gaps);
+  if (f.splitDividers?.length) buildSplitDividers(ctx, f.splitDividers);
+  if (f.tunnels?.length) {
+    for (const tun of f.tunnels) buildSingleTunnel(ctx, tun);
+  }
+  if (f.drawbridges?.length) buildTimedDrawbridges(ctx, f.drawbridges);
+  if (f.smashGates?.length) buildSmashableGates(ctx, f.smashGates);
+  if (f.hazards?.length) buildDynamicHazards(ctx, f.hazards);
+}
+
 /**
  * Build all 3D visual & animated stunt set-pieces for Hyper Stunt Cup tracks:
  *   - Animated glowing chevron Boost Pads
@@ -1023,7 +1137,6 @@ export function buildStuntTrackVisuals(
     solidIdx: [],
   };
 
-  // 1. 360° VERTICAL LOOP MONUMENTAL SUPPORT RINGS & NEON EDGE BEAMS
   if (spline.hasLoops) {
     buildLoopSupportArches(ctx);
   }
@@ -1032,47 +1145,7 @@ export function buildStuntTrackVisuals(
     return { update: () => {} };
   }
 
-  // 2. ANIMATED GLOWING BOOST PADS (Single batched mesh + scrolling chevron GLSL!)
-  if (f.boostPads && f.boostPads.length > 0) {
-    buildBoostPads(ctx, f.boostPads);
-  }
-
-  // 3. SCULPTED 3D KICKER RAMPS (exact match to evalRampHeight physics!)
-  if (f.ramps && f.ramps.length > 0) {
-    buildKickerRamps(ctx, f.ramps);
-  }
-
-  // 4. CHASM GAP CAUTION LIPS & PULSING HAZARD BEACONS
-  if (f.gaps && f.gaps.length > 0) {
-    buildChasmGaps(ctx, f.gaps);
-  }
-
-  // 5. PHYSICAL 3D SPLIT-ROUTE CENTER DIVIDER ISLANDS (exact match to evalSplitDividerHalfWidth!)
-  if (f.splitDividers && f.splitDividers.length > 0) {
-    buildSplitDividers(ctx, f.splitDividers);
-  }
-
-  // 6. ENCLOSED 3D TUNNELS (Underwater Glass Aquarium Tube, Neon Cyber Strobe, Alpine Bore, Crystal Cavern!)
-  if (f.tunnels && f.tunnels.length > 0) {
-    for (const tun of f.tunnels) {
-      buildSingleTunnel(ctx, tun);
-    }
-  }
-
-  // 7. ANIMATED 3D TIMED HYDRAULIC DRAWBRIDGES (100% synced to evalDrawbridgeAngleRad(db, raceTimeSec)!)
-  if (f.drawbridges && f.drawbridges.length > 0) {
-    buildTimedDrawbridges(ctx, f.drawbridges);
-  }
-
-  // 8. DESTRUCTIBLE 3D SMASHABLE SHORTCUT GATES (hide cleanly when smashed by player; respawn on new lap!)
-  if (f.smashGates && f.smashGates.length > 0) {
-    buildSmashableGates(ctx, f.smashGates);
-  }
-
-  // 9. 3D DYNAMIC HAZARDS (Hydroplane Puddles, Animated Crosswind Ribbons, Sweeping Lasers/Cranes/Drones)
-  if (f.hazards && f.hazards.length > 0) {
-    buildDynamicHazards(ctx, f.hazards);
-  }
+  buildStuntFeatureSet(ctx, f);
 
   // Final merged solid stunt structures mesh (single draw call for ramp trusses, split islands & gap lips!)
   if (ctx.solidPos.length > 0) {

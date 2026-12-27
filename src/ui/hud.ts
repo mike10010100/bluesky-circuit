@@ -9,35 +9,12 @@ import { RaceSimulation } from '../sim/raceState';
 import { getActiveSurfaceAtS, RACE_CC_META } from '../sim/surface';
 import type { ActiveSurfaceKind, CameraMode, GameSettings, ParMedal } from '../sim/types';
 import type { ChampionshipSession } from '../storage/saveData';
+import { escapeAttr, formatLapTime, ordinalSuffix } from './format';
+
+export { formatLapTime, ordinalSuffix } from './format';
 
 function escapeHtml(s: string): string {
-  return s
-    .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-export function formatLapTime(ms: number | null): string {
-  if (ms === null || !Number.isFinite(ms) || ms <= 0) return '--:--.--';
-  const totalCs = Math.floor(ms / 10);
-  const cs = totalCs % 100;
-  const totalSec = Math.floor(totalCs / 100);
-  const sec = totalSec % 60;
-  const min = Math.floor(totalSec / 60);
-  return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
-}
-
-export function ordinalSuffix(n: number): string {
-  const mod100 = n % 100;
-  if (mod100 >= 11 && mod100 <= 13) return 'TH';
-  const mod10 = n % 10;
-  if (mod10 === 1) return 'ST';
-  if (mod10 === 2) return 'ND';
-  if (mod10 === 3) return 'RD';
-  return 'TH';
+  return escapeAttr(s);
 }
 
 const CAMERA_LABELS: Record<CameraMode, string> = {
@@ -690,6 +667,27 @@ export class RaceHud {
     }
   }
 
+  private updateGhostDeltaRow(
+    ghostLabel: string | null,
+    ghostDeltaMs: number | null,
+    lap: number,
+  ): void {
+    if (!ghostLabel) {
+      this.ghostRowEl.classList.add('hidden');
+      return;
+    }
+    this.ghostRowEl.classList.remove('hidden');
+    this.ghostLabelEl.textContent = `VS ${ghostLabel.slice(0, 10)}`;
+    if (ghostDeltaMs === null || lap < 1) {
+      this.ghostDeltaEl.textContent = '0.00s';
+      this.ghostDeltaEl.className = '';
+      return;
+    }
+    const ahead = ghostDeltaMs <= 0;
+    this.ghostDeltaEl.textContent = `${ahead ? '-' : '+'}${(Math.abs(ghostDeltaMs) / 1000).toFixed(2)}s`;
+    this.ghostDeltaEl.className = ahead ? 'delta-ahead' : 'delta-behind';
+  }
+
   private updateSingleTimingAndGhost(sim: RaceSimulation, ctx: HudUpdateContext): void {
     const p = sim.playerCar;
     this.posEl.textContent = String(p.position);
@@ -703,37 +701,11 @@ export class RaceHud {
     this.curTimeEl.textContent = p.lap >= 1 ? formatLapTime(p.currentLapMs) : '00:00.00';
     this.bestTimeEl.textContent = formatLapTime(p.bestLapMs);
 
-    if (!ctx.ghostLabel) {
-      this.ghostRowEl.classList.add('hidden');
-    } else {
-      this.ghostRowEl.classList.remove('hidden');
-      this.ghostLabelEl.textContent = `VS ${ctx.ghostLabel.slice(0, 10)}`;
-      if (ctx.ghostDeltaMs !== null && p.lap >= 1) {
-        const ahead = ctx.ghostDeltaMs <= 0;
-        const sign = ahead ? '-' : '+';
-        this.ghostDeltaEl.textContent = `${sign}${(Math.abs(ctx.ghostDeltaMs) / 1000).toFixed(2)}s`;
-        this.ghostDeltaEl.className = ahead ? 'delta-ahead' : 'delta-behind';
-      } else {
-        this.ghostDeltaEl.textContent = '0.00s';
-        this.ghostDeltaEl.className = '';
-      }
-    }
-
+    this.updateGhostDeltaRow(ctx.ghostLabel, ctx.ghostDeltaMs, p.lap);
     this.ghostBtnEl.classList.toggle('hidden', !sim.config.timeAttack && !ctx.hasRecordedGhost);
   }
 
-  private updateSingleGauges(
-    sim: RaceSimulation,
-    settings: GameSettings,
-    ctx: HudUpdateContext,
-  ): void {
-    const p = sim.playerCar;
-    const speedVal = Math.round(Math.abs(p.speed) * (settings.speedUnit === 'mph' ? 2.23694 : 3.6));
-    this.speedEl.textContent = String(speedVal).padStart(3, '0');
-    this.unitEl.textContent = settings.speedUnit.toUpperCase();
-    this.gearEl.textContent = String(p.gear);
-
-    const rpmRatio = Math.max(0, Math.min(1, p.rpm / p.spec.maxRpm));
+  private updateTachometerLeds(rpmRatio: number): void {
     const litSegs = Math.max(0, Math.min(16, Math.round(rpmRatio * 16)));
     if (litSegs !== this.lastLitTachSegs) {
       this.lastLitTachSegs = litSegs;
@@ -748,6 +720,21 @@ export class RaceHud {
       this.gearEl.dataset.shift = redlineShift ? '1' : '0';
     }
     this.tachBarEl.dataset.zone = rpmRatio > 0.88 ? 'red' : rpmRatio > 0.72 ? 'gold' : 'cyan';
+  }
+
+  private updateSingleGauges(
+    sim: RaceSimulation,
+    settings: GameSettings,
+    ctx: HudUpdateContext,
+  ): void {
+    const p = sim.playerCar;
+    const speedVal = Math.round(Math.abs(p.speed) * (settings.speedUnit === 'mph' ? 2.23694 : 3.6));
+    this.speedEl.textContent = String(speedVal).padStart(3, '0');
+    this.unitEl.textContent = settings.speedUnit.toUpperCase();
+    this.gearEl.textContent = String(p.gear);
+
+    const rpmRatio = Math.max(0, Math.min(1, p.rpm / p.spec.maxRpm));
+    this.updateTachometerLeds(rpmRatio);
 
     const driftPct =
       p.boostTimer > 0 ? 100 : p.isDrifting ? Math.min(100, (p.driftTime / 0.85) * 100) : 0;

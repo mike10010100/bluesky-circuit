@@ -14,16 +14,24 @@ const DIST_DIR = resolve(process.cwd(), 'dist');
 const ASSETS_DIR = resolve(DIST_DIR, 'assets');
 
 const BUDGETS = {
-  entryJsRawKb: 685,
-  entryJsGzipKb: 212,
+  entryJsRawKb: 360,
+  entryJsGzipKb: 118,
   entryCssRawKb: 72,
   entryCssGzipKb: 16,
   workerJsRawKb: 135,
 };
 
 const LAZY_ONLY_PRELOAD_PREFIXES = [
+  'three-',
+  'renderer-',
   'trackForge-',
   'p2pSession-',
+  'p2pController-',
+  'modalControllers-',
+  'dialogs-',
+  'hud-',
+  'trackMesh-',
+  'stuntMesh-',
   'controlsDialog-',
   'haptics-',
   'soundEngine-',
@@ -37,6 +45,8 @@ const FORBIDDEN_IN_ENTRY_JS = [
   { label: 'ui/controlsDialog.ts', needle: 'PS5 HAPTICS LAB' },
   { label: 'input/dualsenseTriggers.ts', needle: 'DualSense Edge' },
   { label: 'net/p2pSession.ts', needle: 'Publishing live lobby to your Bluesky PDS' },
+  { label: 'ui/dialogs.ts', needle: 'LEADERBOARD & GHOSTS' },
+  { label: 'render/stuntMesh.ts', needle: 'buildStuntTrackVisuals' },
 ];
 
 function kb(bytes) {

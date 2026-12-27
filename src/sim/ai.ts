@@ -406,13 +406,12 @@ function navigateAiPadsRampsGaps(
   return { safeTargetLane: lane, stuntForceFullThrottle: forceThrottle };
 }
 
-function avoidAiDrawbridgesAndSweepers(
+function avoidAiDrawbridges(
   car: CarState,
-  stuntF: NonNullable<TrackSpline['def']['stuntFeatures']>,
+  drawbridges: NonNullable<NonNullable<TrackSpline['def']['stuntFeatures']>['drawbridges']>,
   sFrac: number,
   L: number,
   halfWidth: number,
-  maxSafeOffset: number,
   raceTimeSec: number,
   safeTargetLane: number,
   stuntForceFullThrottle: boolean,
@@ -421,46 +420,56 @@ function avoidAiDrawbridgesAndSweepers(
   let forceThrottle = stuntForceFullThrottle;
 
   // 3. Timed Drawbridges: launch on flat/rising leaf, or duck onto side bypass when bridge is near peak!
-  if (stuntF.drawbridges) {
-    for (let i = 0; i < stuntF.drawbridges.length; i++) {
-      const db = stuntF.drawbridges[i];
-      const distAhead = deltaFrac(sFrac, db.startFrac) * L;
-      if ((distAhead > 0 && distAhead < 68) || isFracInRange(sFrac, db.startFrac, db.endFrac)) {
-        const etaSec = Math.max(0, distAhead) / Math.max(25, car.vLong);
-        const predOpen = evalDrawbridgeOpenFactor(db, raceTimeSec + etaSec);
-        if (predOpen > 0.72 && db.bypassSide) {
-          const bw = db.bypassWidth ?? 5.5;
-          lane = db.bypassSide === 'left' ? -halfWidth + bw * 0.48 : halfWidth - bw * 0.48;
-        } else {
-          forceThrottle = true;
-        }
-      }
-    }
-  }
-
-  // 4. Moving Sweeper Hazards: dodge around predicted sweeper bar position!
-  if (stuntF.hazards) {
-    for (let i = 0; i < stuntF.hazards.length; i++) {
-      const hz = stuntF.hazards[i];
-      if (hz.kind !== 'sweeper') continue;
-      const distAhead = deltaFrac(sFrac, hz.sFrac) * L;
-      if (distAhead > 2 && distAhead < 52) {
-        const etaSec = distAhead / Math.max(25, car.vLong);
-        const predSwD = evalSweeperCenterD(hz, raceTimeSec + etaSec);
-        const clearNeeded = hz.barHalfWidth + 2.6;
-        if (Math.abs(lane - predSwD) < clearNeeded) {
-          const goRight = predSwD <= 0;
-          lane = clamp(
-            goRight ? predSwD + clearNeeded : predSwD - clearNeeded,
-            -maxSafeOffset,
-            maxSafeOffset,
-          );
-        }
+  for (let i = 0; i < drawbridges.length; i++) {
+    const db = drawbridges[i];
+    const distAhead = deltaFrac(sFrac, db.startFrac) * L;
+    if ((distAhead > 0 && distAhead < 68) || isFracInRange(sFrac, db.startFrac, db.endFrac)) {
+      const etaSec = Math.max(0, distAhead) / Math.max(25, car.vLong);
+      const predOpen = evalDrawbridgeOpenFactor(db, raceTimeSec + etaSec);
+      if (predOpen > 0.72 && db.bypassSide) {
+        const bw = db.bypassWidth ?? 5.5;
+        lane = db.bypassSide === 'left' ? -halfWidth + bw * 0.48 : halfWidth - bw * 0.48;
+      } else {
+        forceThrottle = true;
       }
     }
   }
 
   return { safeTargetLane: lane, stuntForceFullThrottle: forceThrottle };
+}
+
+function avoidAiSweepers(
+  car: CarState,
+  hazards: NonNullable<NonNullable<TrackSpline['def']['stuntFeatures']>['hazards']>,
+  sFrac: number,
+  L: number,
+  maxSafeOffset: number,
+  raceTimeSec: number,
+  safeTargetLane: number,
+): number {
+  let lane = safeTargetLane;
+
+  // 4. Moving Sweeper Hazards: dodge around predicted sweeper bar position!
+  for (let i = 0; i < hazards.length; i++) {
+    const hz = hazards[i];
+    if (hz.kind !== 'sweeper') continue;
+    const distAhead = deltaFrac(sFrac, hz.sFrac) * L;
+    if (distAhead > 2 && distAhead < 52) {
+      const etaSec = distAhead / Math.max(25, car.vLong);
+      const predSwD = evalSweeperCenterD(hz, raceTimeSec + etaSec);
+      const clearNeeded = hz.barHalfWidth + 2.6;
+      if (Math.abs(lane - predSwD) < clearNeeded) {
+        const goRight = predSwD <= 0;
+        lane = clamp(
+          goRight ? predSwD + clearNeeded : predSwD - clearNeeded,
+          -maxSafeOffset,
+          maxSafeOffset,
+        );
+      }
+    }
+  }
+
+  return lane;
 }
 
 function computeAiHazardAvoidance(
@@ -517,20 +526,34 @@ function computeAiHazardAvoidance(
     safeTargetLane = padsRes.safeTargetLane;
     stuntForceFullThrottle = padsRes.stuntForceFullThrottle;
 
-    // 3-4. Drawbridges & Moving Sweeper Hazards
-    const hazRes = avoidAiDrawbridgesAndSweepers(
-      car,
-      stuntF,
-      sFrac,
-      L,
-      sample.halfWidth,
-      maxSafeOffset,
-      raceTimeSec,
-      safeTargetLane,
-      stuntForceFullThrottle,
-    );
-    safeTargetLane = hazRes.safeTargetLane;
-    stuntForceFullThrottle = hazRes.stuntForceFullThrottle;
+    // 3. Timed Drawbridges
+    if (stuntF.drawbridges) {
+      const dbRes = avoidAiDrawbridges(
+        car,
+        stuntF.drawbridges,
+        sFrac,
+        L,
+        sample.halfWidth,
+        raceTimeSec,
+        safeTargetLane,
+        stuntForceFullThrottle,
+      );
+      safeTargetLane = dbRes.safeTargetLane;
+      stuntForceFullThrottle = dbRes.stuntForceFullThrottle;
+    }
+
+    // 4. Moving Sweeper Hazards
+    if (stuntF.hazards) {
+      safeTargetLane = avoidAiSweepers(
+        car,
+        stuntF.hazards,
+        sFrac,
+        L,
+        maxSafeOffset,
+        raceTimeSec,
+        safeTargetLane,
+      );
+    }
   }
 
   return { safeTargetLane, stuntForceFullThrottle };
