@@ -1,7 +1,7 @@
 {
   "name": "Blue Sky Circuit",
   "short_name": "Blue Sky",
-  "description": "100% browser-based 1990s low-poly arcade racer with 48 circuits, 75 machines, ATProto global leaderboards, and live P2P WebRTC multiplayer.",
+  "description": "100% browser-based 1990s low-poly arcade racer with 54 circuits (incl. Hyper Stunt Cup & Track Forge Studio), 12 balanced flagship machines across 100cc–300cc, ATProto global leaderboards, and live P2P WebRTC multiplayer.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

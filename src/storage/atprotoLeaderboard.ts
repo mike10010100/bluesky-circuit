@@ -1,7 +1,7 @@
 import { stripTrailingSlashes } from '../sim/codecUtils';
 import { verifyAtprotoLapRecord } from '../sim/ghostVerifier';
 import { verifyInputProofAsync } from '../sim/replayVerifyClient';
-import { SIM_VERSION, type GhostReplayData, type LapRecord } from '../sim/types';
+import type { GhostReplayData, LapRecord } from '../sim/types';
 import { encodeGhostCode } from './ghostCodec';
 import { verifyRefereeStamp } from './refereeClient';
 import {
@@ -853,46 +853,45 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
     fingerprint?: string;
     ghost?: GhostReplayData;
   }> {
-    if (rec.inputProof && rec.simVersion === SIM_VERSION) {
-      // If a current-sim-version record supplies a BSC2 input proof, it MUST pass deterministic
-      // 120 Hz re-simulation + SHA-256 chain! Never fall back to BSC1 on forged proofs.
-      const simRes = await verifyInputProofAsync(rec.inputProof, rec, {
-        includeSimulatedGhost: opts?.includeSimulatedGhost ?? false,
-      });
-      if (!simRes.ok) {
-        return {
-          ok: false,
-          reason: simRes.reason,
-          replayVerified: false,
-          liveAttested: false,
-          tasSuspect: false,
-        };
-      }
-
-      let liveAttested = false;
-      if (rec.refereeStamp && this.trustedRefereeUrl) {
-        const stampRes = await verifyRefereeStamp(rec.refereeStamp, {
-          trackId: rec.trackId,
-          carId: rec.carId,
-          lapMs: rec.lapMs,
-          proofHash: simRes.proofHash,
-          anchor: simRes.anchor,
-          trustedRefereeUrl: this.trustedRefereeUrl,
-        });
-        liveAttested = stampRes.ok;
-      }
+    // Always invoke deterministic 120 Hz BSC2 verification unconditionally (no user-controlled bypass).
+    // Legacy records without a current-era BSC2 proof return `skippedLegacy: true` and proceed to the
+    // 10-gate kinematic BSC1 verifier; forged or corrupted proofs hard-reject immediately.
+    const simRes = await verifyInputProofAsync(rec.inputProof ?? '', rec, {
+      includeSimulatedGhost: opts?.includeSimulatedGhost ?? false,
+    });
+    if (simRes.ok) {
+      const stampRes = this.trustedRefereeUrl
+        ? await verifyRefereeStamp(rec.refereeStamp ?? '', {
+            trackId: rec.trackId,
+            carId: rec.carId,
+            lapMs: rec.lapMs,
+            proofHash: simRes.proofHash,
+            anchor: simRes.anchor,
+            trustedRefereeUrl: this.trustedRefereeUrl,
+          })
+        : { ok: false };
 
       return {
         ok: true,
         reason: simRes.reason,
         replayVerified: true,
-        liveAttested,
+        liveAttested: stampRes.ok,
         tasSuspect: Boolean(simRes.forensics?.suspect),
         tasFlags: simRes.forensics?.flags,
         proofHash: simRes.proofHash,
         anchor: simRes.anchor,
         fingerprint: simRes.fingerprint,
         ghost: simRes.simulatedGhost,
+      };
+    }
+
+    if (!simRes.skippedLegacy) {
+      return {
+        ok: false,
+        reason: simRes.reason,
+        replayVerified: false,
+        liveAttested: false,
+        tasSuspect: false,
       };
     }
 

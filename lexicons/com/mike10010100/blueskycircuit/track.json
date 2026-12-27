@@ -1,0 +1,123 @@
+{
+  "lexicon": 1,
+  "id": "com.mike10010100.blueskycircuit.track",
+  "description": "A user-created 3D circuit built in Blue Sky Circuit Track Forge, stored in the author's sovereign ATProto PDS and shareable via #track=at://... or BSCT1:... links.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A custom Blue Sky Circuit track layout with elevation, banking, optional 360-degree vertical loops, surface zones, and stunt toys.",
+      "key": "tid",
+      "record": {
+        "type": "object",
+        "required": [
+          "version",
+          "trackId",
+          "name",
+          "theme",
+          "surface",
+          "laps",
+          "defaultWidth",
+          "wallOffset",
+          "seed",
+          "controlPoints",
+          "createdAt"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer",
+            "const": 1,
+            "description": "Custom track schema version."
+          },
+          "trackId": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Deterministic content-addressed custom track identifier (e.g. 'ct-8f89e3a8')."
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 40,
+            "description": "Display title of the custom circuit."
+          },
+          "location": {
+            "type": "string",
+            "maxLength": 48,
+            "description": "Optional subtitle or region label shown on track cards."
+          },
+          "tagline": {
+            "type": "string",
+            "maxLength": 140,
+            "description": "Optional short description of the circuit's signature features."
+          },
+          "theme": {
+            "type": "string",
+            "knownValues": [
+              "coastal",
+              "alpine",
+              "neotokyo",
+              "europe",
+              "americana",
+              "outback",
+              "frost",
+              "fantasy"
+            ],
+            "description": "Visual biome theme used for skybox, terrain, and trackside props."
+          },
+          "surface": {
+            "type": "string",
+            "knownValues": ["asphalt", "gravel", "ice", "mixed"],
+            "description": "Primary road surface physics profile."
+          },
+          "surfaceZones": {
+            "type": "array",
+            "maxLength": 16,
+            "items": { "type": "unknown" },
+            "description": "Optional mixed-surface fractional zones along the circuit spline."
+          },
+          "laps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "description": "Default race lap count."
+          },
+          "defaultWidth": {
+            "type": "integer",
+            "minimum": 14,
+            "maximum": 40,
+            "description": "Default road width in meters."
+          },
+          "wallOffset": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 20,
+            "description": "Runoff margin outside road edges before barrier walls."
+          },
+          "seed": {
+            "type": "integer",
+            "description": "Deterministic PRNG seed for procedural scenery placement."
+          },
+          "controlPoints": {
+            "type": "array",
+            "minLength": 6,
+            "maxLength": 48,
+            "items": { "type": "unknown" },
+            "description": "Closed Catmull-Rom 3D control points ({ x, y, z, width?, bank?, loopRadius? })."
+          },
+          "stuntFeatures": {
+            "type": "unknown",
+            "description": "Optional stunt toys (boostPads, ramps, chasmGaps, drawbridges, splitDividers, tunnels, smashGates, hazards)."
+          },
+          "shareCode": {
+            "type": "string",
+            "maxLength": 16000,
+            "description": "Compact deflate-raw Base64URL track share code with CRC32 ('BSCT1:...')."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "datetime",
+            "description": "ISO-8601 timestamp when the custom circuit was published."
+          }
+        }
+      }
+    }
+  }
+}
