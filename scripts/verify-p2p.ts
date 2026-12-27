@@ -33,10 +33,11 @@ const SCREENSHOT_DIR =
   process.env.BSC_SCREENSHOT_DIR ||
   (fs.existsSync(path.dirname(LOCAL_SHOT_DIR)) ? LOCAL_SHOT_DIR : path.join(os.tmpdir(), 'bsc-p2p-shots'));
 
-const RACE_TIMEOUT = process.env.CI ? 60000 : 25000;
-const CONNECT_TIMEOUT = process.env.CI ? 35000 : 15000;
-const UI_TIMEOUT = process.env.CI ? 25000 : 10000;
-const DRIVE_TIMEOUT = process.env.CI ? 45000 : 20000;
+const IS_CI = Boolean(process.env.CI);
+const RACE_TIMEOUT = IS_CI ? 90000 : 25000;
+const CONNECT_TIMEOUT = IS_CI ? 45000 : 15000;
+const UI_TIMEOUT = IS_CI ? 30000 : 10000;
+const DRIVE_TIMEOUT = IS_CI ? 60000 : 20000;
 
 function assert(cond: boolean, msg: string): void {
   if (!cond) throw new Error(`P2P VERIFY FAILED: ${msg}`);
@@ -598,7 +599,11 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
     const makePeerContext = async (session?: { did: string; handle: string }) => {
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
       await ctx.addInitScript(
-        ({ httpBase, wsBase, sess }) => {
+        ({ httpBase, wsBase, sess, isCi }) => {
+          if (isCi) {
+            // 4x lower WebGL backing pixel fill-rate across 2 concurrent browsers on CPU SwiftShader
+            Object.defineProperty(window, 'devicePixelRatio', { value: 0.5, configurable: true });
+          }
           (window as unknown as { __BSC_ATPROTO_ENDPOINTS__?: unknown }).__BSC_ATPROTO_ENDPOINTS__ = {
             relayUrl: httpBase,
             slingshotUrl: '',
@@ -621,7 +626,7 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
             );
           }
         },
-        { httpBase: pdsHttp, wsBase: pdsWs, sess: session ?? null },
+        { httpBase: pdsHttp, wsBase: pdsWs, sess: session ?? null, isCi: IS_CI },
       );
       const page = await ctx.newPage();
       page.on('console', (m) => {
