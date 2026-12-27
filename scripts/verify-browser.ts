@@ -66,8 +66,9 @@ const SCREENSHOT_DIR =
   process.env.BSC_SCREENSHOT_DIR ||
   (fs.existsSync(path.dirname(LOCAL_SHOT_DIR)) ? LOCAL_SHOT_DIR : path.join(os.tmpdir(), 'bsc-browser-shots'));
 
-const RACE_TIMEOUT = process.env.CI ? 60000 : 25000;
-const DRIVE_TIMEOUT = process.env.CI ? 45000 : 20000;
+const IS_CI = Boolean(process.env.CI);
+const RACE_TIMEOUT = IS_CI ? 90000 : 25000;
+const DRIVE_TIMEOUT = IS_CI ? 60000 : 20000;
 
 function assert(cond: boolean, msg: string): void {
   if (!cond) throw new Error(`BROWSER CHECK FAILED: ${msg}`);
@@ -283,7 +284,11 @@ async function run(): Promise<void> {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     // Inject hermetic local ATProto Relay / PDS / Jetstream endpoints into static client pages
     await context.addInitScript(
-      ({ httpBase, wsBase }) => {
+      ({ httpBase, wsBase, isCi }) => {
+        if (isCi) {
+          // 4x lower WebGL backing pixel fill-rate on CPU SwiftShader while preserving exact 1280x720 desktop DOM layout
+          Object.defineProperty(window, 'devicePixelRatio', { value: 0.5, configurable: true });
+        }
         (window as unknown as { __BSC_ATPROTO_ENDPOINTS__?: unknown }).__BSC_ATPROTO_ENDPOINTS__ = {
           relayUrl: httpBase,
           slingshotUrl: '',
@@ -294,7 +299,7 @@ async function run(): Promise<void> {
           refereeUrl: '',
         };
       },
-      { httpBase: mockHttp, wsBase: mockWs },
+      { httpBase: mockHttp, wsBase: mockWs, isCi: IS_CI },
     );
 
     const page = await context.newPage();
@@ -587,64 +592,6 @@ async function run(): Promise<void> {
     await friendPage.waitForTimeout(150);
     console.log('[PASS] 100% Client-Side Bluesky Sign-In <dialog> verified');
 
-    // Cold-boot `#ghost=at://...` direct PDS resolution -> live Time Attack ghost!
-    const atUriPage = await context.newPage();
-    atUriPage.on('console', (msg) => {
-      if (msg.type() === 'error') errors.push(`atUriPage console.error: ${msg.text()}`);
-    });
-    atUriPage.on('pageerror', (err) => {
-      errors.push(`atUriPage pageerror: ${err.message}`);
-    });
-    const atUri = `at://did:plc:mike1001/${ATPROTO_LAP_NSID}/3lmike1`;
-    await atUriPage.goto(`${url}#ghost=${atUri}`, { waitUntil: 'networkidle' });
-    await atUriPage.waitForFunction(() => window.__BSC_DEBUG__?.().gameMode === 'time-attack', null, { timeout: RACE_TIMEOUT });
-    await atUriPage.click('[data-start-race]');
-    await atUriPage.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: RACE_TIMEOUT });
-    const atState = await atUriPage.evaluate(() => window.__BSC_DEBUG__?.());
-    assert(atState?.activeGhostHandle === 'mike10010100.com', `Expected AT-URI ghost mike10010100.com, got ${atState?.activeGhostHandle}`);
-    await atUriPage.close();
-    console.log('[PASS] #ghost=at://... direct client-side PDS fetch & live Time Attack ghost verified');
-
-    // Regression check: non-secure plain-HTTP LAN origin (no crypto.subtle / isSecureContext=false) MUST boot cleanly!
-    const lanContext = await browser.newContext({ viewport: { width: 1280, height: 720 } });
-    await lanContext.addInitScript(
-      ({ httpBase, wsBase }) => {
-        Object.defineProperty(window, 'isSecureContext', { value: false, configurable: true });
-        if (typeof crypto !== 'undefined') {
-          Object.defineProperty(crypto, 'subtle', { value: undefined, configurable: true });
-        }
-        (window as unknown as { __BSC_ATPROTO_ENDPOINTS__?: unknown }).__BSC_ATPROTO_ENDPOINTS__ = {
-          relayUrl: httpBase,
-          slingshotUrl: '',
-          jetstreamUrl: wsBase,
-          publicAppViewUrl: '',
-          pdsOverrideUrl: httpBase,
-          drandBaseUrl: httpBase,
-          refereeUrl: '',
-        };
-      },
-      { httpBase: mockHttp, wsBase: mockWs },
-    );
-    const lanPage = await lanContext.newPage();
-    lanPage.on('console', (msg) => {
-      if (msg.type() === 'error') errors.push(`lanPage console.error: ${msg.text()}`);
-    });
-    lanPage.on('pageerror', (err) => {
-      errors.push(`lanPage pageerror: ${err.message}`);
-    });
-    await lanPage.goto(url, { waitUntil: 'networkidle' });
-    await lanPage.waitForFunction(() => window.__BSC_DEBUG__?.().mode === 'menu', null, { timeout: RACE_TIMEOUT });
-    await lanPage.click('[data-open-auth]');
-    await lanPage.waitForTimeout(200);
-    const lanAuthText = await lanPage.locator('#auth-dialog').innerText();
-    const oauthDisabled = await lanPage.locator('[data-auth-oauth]').isDisabled();
-    assert(
-      oauthDisabled && lanAuthText.includes('Direct PDS Sign-In') && lanAuthText.includes('CryptoSubtle'),
-      `Non-secure HTTP LAN auth fallback failed: disabled=${oauthDisabled}, text=${lanAuthText.slice(0, 200)}`,
-    );
-    await lanContext.close();
-    console.log('[PASS] Non-secure plain-HTTP LAN regression verified (boots cleanly without CryptoSubtle, App-Password fallback active)');
-
     // Verify PWA manifest + OG banner + Mobile Touch Controls overlay!
     const ogResp = await fetch(`${url}og-banner.jpg`);
     const pwaResp = await fetch(`${url}manifest.webmanifest`);
@@ -676,7 +623,69 @@ async function run(): Promise<void> {
     assert(lockedCount >= 2, `Expected Championship progression locks on fresh save, got ${lockedCount}`);
     await friendPage.click('#car-picker-dialog button[value="close"]');
     console.log(`[PASS] Championship Mode progression UI verified (${lockedCount} locked progression tiers on fresh save)`);
+    // Close friendPage BEFORE opening atUriPage/lanPage so only 1 WebGL context runs at a time on CI SwiftShader
     await friendPage.close();
+
+    // Cold-boot `#ghost=at://...` direct PDS resolution -> live Time Attack ghost!
+    const atUriPage = await context.newPage();
+    atUriPage.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`atUriPage console.error: ${msg.text()}`);
+    });
+    atUriPage.on('pageerror', (err) => {
+      errors.push(`atUriPage pageerror: ${err.message}`);
+    });
+    const atUri = `at://did:plc:mike1001/${ATPROTO_LAP_NSID}/3lmike1`;
+    await atUriPage.goto(`${url}#ghost=${atUri}`, { waitUntil: 'networkidle' });
+    await atUriPage.waitForFunction(() => window.__BSC_DEBUG__?.().gameMode === 'time-attack', null, { timeout: RACE_TIMEOUT });
+    await atUriPage.click('[data-start-race]');
+    await atUriPage.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: RACE_TIMEOUT });
+    const atState = await atUriPage.evaluate(() => window.__BSC_DEBUG__?.());
+    assert(atState?.activeGhostHandle === 'mike10010100.com', `Expected AT-URI ghost mike10010100.com, got ${atState?.activeGhostHandle}`);
+    await atUriPage.close();
+    console.log('[PASS] #ghost=at://... direct client-side PDS fetch & live Time Attack ghost verified');
+
+    // Regression check: non-secure plain-HTTP LAN origin (no crypto.subtle / isSecureContext=false) MUST boot cleanly!
+    const lanContext = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+    await lanContext.addInitScript(
+      ({ httpBase, wsBase, isCi }) => {
+        if (isCi) {
+          Object.defineProperty(window, 'devicePixelRatio', { value: 0.5, configurable: true });
+        }
+        Object.defineProperty(window, 'isSecureContext', { value: false, configurable: true });
+        if (typeof crypto !== 'undefined') {
+          Object.defineProperty(crypto, 'subtle', { value: undefined, configurable: true });
+        }
+        (window as unknown as { __BSC_ATPROTO_ENDPOINTS__?: unknown }).__BSC_ATPROTO_ENDPOINTS__ = {
+          relayUrl: httpBase,
+          slingshotUrl: '',
+          jetstreamUrl: wsBase,
+          publicAppViewUrl: '',
+          pdsOverrideUrl: httpBase,
+          drandBaseUrl: httpBase,
+          refereeUrl: '',
+        };
+      },
+      { httpBase: mockHttp, wsBase: mockWs, isCi: IS_CI },
+    );
+    const lanPage = await lanContext.newPage();
+    lanPage.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`lanPage console.error: ${msg.text()}`);
+    });
+    lanPage.on('pageerror', (err) => {
+      errors.push(`lanPage pageerror: ${err.message}`);
+    });
+    await lanPage.goto(url, { waitUntil: 'networkidle' });
+    await lanPage.waitForFunction(() => window.__BSC_DEBUG__?.().mode === 'menu', null, { timeout: RACE_TIMEOUT });
+    await lanPage.click('[data-open-auth]');
+    await lanPage.waitForTimeout(200);
+    const lanAuthText = await lanPage.locator('#auth-dialog').innerText();
+    const oauthDisabled = await lanPage.locator('[data-auth-oauth]').isDisabled();
+    assert(
+      oauthDisabled && lanAuthText.includes('Direct PDS Sign-In') && lanAuthText.includes('CryptoSubtle'),
+      `Non-secure HTTP LAN auth fallback failed: disabled=${oauthDisabled}, text=${lanAuthText.slice(0, 200)}`,
+    );
+    await lanContext.close();
+    console.log('[PASS] Non-secure plain-HTTP LAN regression verified (boots cleanly without CryptoSubtle, App-Password fallback active)');
 
     assert(errors.length === 0, `Browser errors detected:\n${errors.join('\n')}`);
     await browser.close();
