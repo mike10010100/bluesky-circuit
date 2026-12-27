@@ -247,6 +247,7 @@ class BlueSkyCircuitApp {
   private p2pNoContact = false;
   private p2pTelemetryAccumSec = 0;
   private p2pTelemetryRxCount = 0;
+  private lastP2PLobbyRenderKey = '';
   private p2pFinishSent = false;
   private pendingRaceAtUri: string | null = null;
 
@@ -754,8 +755,11 @@ class BlueSkyCircuitApp {
             this.auth,
             {
               onStateChange: () => {
-                if (this.p2pDialog.open) this.refreshP2PDialog();
-                if (this.mode === 'menu') this.refreshMenu();
+                if (this.p2pDialog.open) {
+                  this.refreshP2PDialog();
+                } else if (this.mode === 'menu') {
+                  this.refreshMenu();
+                }
               },
               onRaceStart: (payload, localSlot) => {
                 void this.launchOnlineP2PRace(payload, localSlot);
@@ -1607,17 +1611,55 @@ class BlueSkyCircuitApp {
   }
 
   private openP2PDialog(): void {
-    this.refreshP2PDialog();
+    this.refreshP2PDialog(true);
     if (!this.p2pDialog.open) {
       this.p2pDialog.showModal();
     }
   }
 
-  private refreshP2PDialog(): void {
+  private buildP2PLobbyRenderKey(snapshot: P2PSessionSnapshot): string {
+    const authDid = this.auth.getSession()?.did ?? '';
+    const peersKey = snapshot.peers
+      .map(
+        (p) =>
+          `${p.slot}:${p.did ?? ''}:${p.handle}:${p.carId}:${p.connected ? 1 : 0}:${p.ready ? 1 : 0}:${p.isHost ? 1 : 0}`,
+      )
+      .join('|');
+    const c = snapshot.config;
+    return [
+      snapshot.role,
+      snapshot.roomId,
+      snapshot.lobbyUri ?? '',
+      snapshot.inviteUrl ?? '',
+      snapshot.manualOfferCode ?? '',
+      snapshot.manualAnswerCode ?? '',
+      snapshot.signalingState,
+      snapshot.iceWarning ?? '',
+      `${c.trackId}:${c.laps}:${c.aiCount}:${c.difficulty}:${c.raceCc}:${c.noContact ? 1 : 0}`,
+      this.selectedCarId,
+      authDid,
+      peersKey,
+    ].join('||');
+  }
+
+  private refreshP2PDialog(force = false): void {
+    const snapshot = this.getP2PSnapshot();
+    const renderKey = this.buildP2PLobbyRenderKey(snapshot);
+    if (!force && renderKey === this.lastP2PLobbyRenderKey) {
+      // Patch live ping RTT values in place so 2s pings never detach lobby buttons or steal focus!
+      for (const p of snapshot.peers) {
+        const cell = this.p2pBody.querySelector<HTMLElement>(`[data-peer-rtt="${p.slot}"]`);
+        if (!cell) continue;
+        const isMe = p.slot === snapshot.localSlot;
+        cell.textContent = p.isHost && isMe ? 'LOCAL' : p.connected ? `${p.rttMs || 1} ms` : '...';
+      }
+      return;
+    }
+    this.lastP2PLobbyRenderKey = renderKey;
     renderP2PLobbyDialog(
       this.p2pBody,
       {
-        snapshot: this.getP2PSnapshot(),
+        snapshot,
         tracks: ALL_TRACKS,
         cars: ALL_CARS,
         atprotoSession: this.auth.getSession(),

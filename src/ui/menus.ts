@@ -1332,7 +1332,7 @@ export function renderP2PLobbyDialog(
             </span>
           </td>
           <td>${escapeHtml(carName(p.carId))}</td>
-          <td class="mono">${p.isHost && isMe ? 'LOCAL' : p.connected ? `${p.rttMs || 1} ms` : '...'}</td>
+          <td class="mono" data-peer-rtt="${p.slot}">${p.isHost && isMe ? 'LOCAL' : p.connected ? `${p.rttMs || 1} ms` : '...'}</td>
           <td><span class="pill ${p.connected && p.ready ? 'pill-live' : ''}">${p.connected ? (p.ready ? 'READY' : 'WAIT') : 'LINKING'}</span></td>
         </tr>`;
     })
