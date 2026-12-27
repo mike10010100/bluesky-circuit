@@ -1610,7 +1610,21 @@ class BlueSkyCircuitApp {
   };
 }
 
+function registerOfflineServiceWorker(): void {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+  const { protocol, hostname } = window.location;
+  if (protocol !== 'https:' || hostname === 'localhost' || hostname === '127.0.0.1') return;
+  window.addEventListener(
+    'load',
+    () => {
+      void navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+    },
+    { once: true },
+  );
+}
+
 function bootstrapApp(): BlueSkyCircuitApp {
+  registerOfflineServiceWorker();
   return new BlueSkyCircuitApp();
 }
 

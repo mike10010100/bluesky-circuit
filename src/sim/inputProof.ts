@@ -78,6 +78,8 @@ export interface InputProofData {
 export interface DeterministicReplayResult {
   ok: boolean;
   reason: string;
+  /** True only when a legacy record had no current-era BSC2 proof and may fall back to kinematic BSC1 check. */
+  skippedLegacy?: boolean;
   proofHash?: string;
   stateHash?: string;
   anchor?: string;
@@ -686,6 +688,10 @@ export async function verifyInputProofDeterministic(
 ): Promise<DeterministicReplayResult> {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
+  if (!inputProofCode) {
+    return { ok: false, skippedLegacy: true, reason: 'NO_INPUT_PROOF' };
+  }
+
   let proof: InputProofData;
   try {
     proof = await decodeInputProof(inputProofCode);
@@ -704,7 +710,14 @@ export async function verifyInputProofDeterministic(
   if (!spec) return { ok: false, reason: 'UNKNOWN_CAR' };
 
   if (!ALLOWED_SIM_VERSIONS.has(proof.simVersion)) {
-    return { ok: false, reason: 'UNSUPPORTED_SIM_VERSION' };
+    const isMatchingLegacy = Boolean(
+      expected?.simVersion && expected.simVersion === proof.simVersion,
+    );
+    return {
+      ok: false,
+      ...(isMatchingLegacy ? { skippedLegacy: true } : {}),
+      reason: 'UNSUPPORTED_SIM_VERSION',
+    };
   }
 
   const mismatch = validateProofExpectations(proof, expected);

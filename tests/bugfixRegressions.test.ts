@@ -12,6 +12,7 @@ import {
   verifyInputProofDeterministic,
   type InputProofData,
 } from '../src/sim/inputProof';
+import { verifyInputProofAsync } from '../src/sim/replayVerifyClient';
 import { RaceSimulation } from '../src/sim/raceState';
 import { CANONICAL_TIME_ATTACK_CC } from '../src/sim/surface';
 import type { GhostReplayData } from '../src/sim/types';
@@ -227,5 +228,19 @@ describe('Regression suite for bugs uncovered during quality audit', () => {
     const unrelatedDbErr = new Error('Database closed');
     unrelatedDbErr.stack = 'at CustomAppModule (https://circuit.mike10010100.com/app.js:10:2)';
     expect(isBenignBackgroundIdbError(unrelatedDbErr)).toBe(false);
+  });
+
+  it('verifyInputProofAsync rejects forged BSC2 proofs even if simVersion is downgraded, while allowing empty legacy proofs', async () => {
+    const emptyRes = await verifyInputProofAsync('', { simVersion: '0.5.0' });
+    expect(emptyRes.ok).toBe(false);
+    expect(emptyRes.skippedLegacy).toBe(true);
+    expect(emptyRes.reason).toBe('NO_INPUT_PROOF');
+
+    // Forged proof with downgraded simVersion MUST hard-reject (skippedLegacy falsy) — never fall back to BSC1!
+    const forgedDowngrade = await verifyInputProofAsync('BSC2:forged_garbage_payload', {
+      simVersion: '0.5.0',
+    });
+    expect(forgedDowngrade.ok).toBe(false);
+    expect(forgedDowngrade.skippedLegacy).toBeFalsy();
   });
 });
