@@ -1,11 +1,20 @@
-import { TrackSpline } from './spline';
-import { getCanonicalCar, getCanonicalTrack, ALLOWED_SIM_VERSIONS, computeTrajectoryFingerprint } from './ghostVerifier';
-import { analyzeInputForensics, type InputForensicsReport } from './inputForensics';
 import {
-  dequantizeDriverInput,
-  quantizeDriverInput,
-  type QuantizedInputTick,
-} from './inputQuant';
+  crc32,
+  deflateRaw,
+  fromBase64Url,
+  inflateRawBounded,
+  toBase64Url,
+  unpackInputPlanes,
+} from './codecUtils';
+import { TrackSpline } from './spline';
+import {
+  getCanonicalCar,
+  getCanonicalTrack,
+  ALLOWED_SIM_VERSIONS,
+  computeTrajectoryFingerprint,
+} from './ghostVerifier';
+import { analyzeInputForensics, type InputForensicsReport } from './inputForensics';
+import { dequantizeDriverInput, type QuantizedInputTick } from './inputQuant';
 import { stepCarPhysics } from './physics';
 import { RaceSimulation } from './raceState';
 import { ExecutionChainHasher } from './sha256';
@@ -17,14 +26,14 @@ import {
   type GhostReplayData,
   type LapRecord,
 } from './types';
-import { crc32, decodeGhostCode, GhostRecorder } from '../storage/ghostCodec';
+import { decodeGhostCode, GhostRecorder } from '../storage/ghostCodec';
 
-export { dequantizeDriverInput, quantizeDriverInput, type QuantizedInputTick };
+export { dequantizeDriverInput, type QuantizedInputTick };
 
 export const INPUT_PROOF_PREFIX = 'BSC2:';
-export const INPUT_PROOF_HZ = 120;
+const INPUT_PROOF_HZ = 120;
 /** Max 5 full minutes (36,000 ticks @ 120 Hz = ~10-12 laps from standing start t=0). */
-export const MAX_PROOF_TICKS = 36_000;
+const MAX_PROOF_TICKS = 36_000;
 export const MAX_PROOF_ENCODED_LEN = 48_000;
 const MAX_PROOF_DECOMPRESSED_BYTES = MAX_PROOF_TICKS * 4;
 const SHA256_PREFIX_RE = /^sha256-[0-9a-f]{64}$/;
@@ -97,103 +106,6 @@ interface Bsc2HeaderJson {
   an?: string;
 }
 
-function toBase64Url(bytes: Uint8Array): string {
-  let bin = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
-
-function fromBase64Url(str: string): Uint8Array {
-  const cleaned = str.replace(/\s+/g, '');
-  if (!/^[A-Za-z0-9_-]+$/.test(cleaned)) {
-    throw new Error('Input proof contains invalid Base64URL characters');
-  }
-  const padLen = (4 - (cleaned.length % 4)) % 4;
-  const b64 = cleaned.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat(padLen);
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    out[i] = bin.charCodeAt(i);
-  }
-  return out;
-}
-
-async function deflateRaw(input: Uint8Array): Promise<{ bytes: Uint8Array; compressed: boolean }> {
-  if (typeof CompressionStream === 'undefined') {
-    return { bytes: input, compressed: false };
-  }
-  try {
-    const cs = new CompressionStream('deflate-raw');
-    const writer = cs.writable.getWriter();
-    const copy = new Uint8Array(input.byteLength);
-    copy.set(input);
-    const writePromise = writer.write(copy).then(() => writer.close());
-    const reader = cs.readable.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value) {
-        chunks.push(value);
-        total += value.byteLength;
-      }
-    }
-    await writePromise;
-    const out = new Uint8Array(total);
-    let offset = 0;
-    for (const c of chunks) {
-      out.set(c, offset);
-      offset += c.byteLength;
-    }
-    return { bytes: out, compressed: true };
-  } catch {
-    return { bytes: input, compressed: false };
-  }
-}
-
-async function inflateRawBounded(input: Uint8Array, maxBytes: number): Promise<Uint8Array> {
-  if (typeof DecompressionStream === 'undefined') {
-    throw new Error('Browser lacks DecompressionStream support for BSC2 input proofs');
-  }
-  const ds = new DecompressionStream('deflate-raw');
-  const writer = ds.writable.getWriter();
-  const copy = new Uint8Array(input.byteLength);
-  copy.set(input);
-  const writePromise = writer.write(copy).then(() => writer.close()).catch(() => {});
-  const reader = ds.readable.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value) {
-        total += value.byteLength;
-        if (total > maxBytes) {
-          throw new Error('Input proof exceeds decompressed safety cap');
-        }
-        chunks.push(value);
-      }
-    }
-  } catch (err) {
-    await reader.cancel().catch(() => {});
-    await writer.abort().catch(() => {});
-    throw err;
-  }
-  await writePromise;
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const c of chunks) {
-    out.set(c, offset);
-    offset += c.byteLength;
-  }
-  return out;
-}
-
 /**
  * Pack 4 columnar delta planes (`steerQ`, `throttleQ`, `brakeQ`, `flags`) for high deflate-raw compression.
  */
@@ -223,45 +135,6 @@ function packInputPlanes(data: InputProofData): Uint8Array {
     prevF = f;
   }
   return out;
-}
-
-function unpackInputPlanes(raw: Uint8Array, n: number): {
-  steerQ: Int8Array;
-  throttleQ: Uint8Array;
-  brakeQ: Uint8Array;
-  flags: Uint8Array;
-} {
-  if (raw.byteLength !== n * 4) {
-    throw new Error(`Input proof payload byte mismatch: expected ${n * 4}, got ${raw.byteLength}`);
-  }
-  const steerQ = new Int8Array(n);
-  const throttleQ = new Uint8Array(n);
-  const brakeQ = new Uint8Array(n);
-  const flags = new Uint8Array(n);
-
-  let curS = 0;
-  let curT = 0;
-  let curB = 0;
-  let curF = 0;
-
-  for (let i = 0; i < n; i++) {
-    // Signed 8-bit delta wrap for steer
-    const ds = (raw[i] << 24) >> 24;
-    curS = ((curS + ds + 128) & 0xff) - 128;
-    // Clamp into canonical [-127..127]
-    steerQ[i] = curS < -127 ? -127 : curS;
-
-    curT = (curT + raw[n + i]) & 0xff;
-    throttleQ[i] = curT;
-
-    curB = (curB + raw[n * 2 + i]) & 0xff;
-    brakeQ[i] = curB;
-
-    curF = (curF ^ raw[n * 3 + i]) & 0x07;
-    flags[i] = curF;
-  }
-
-  return { steerQ, throttleQ, brakeQ, flags };
 }
 
 export async function encodeInputProof(data: InputProofData): Promise<string> {
@@ -303,7 +176,9 @@ export async function encodeInputProof(data: InputProofData): Promise<string> {
 
   const encoded = `${INPUT_PROOF_PREFIX}${toBase64Url(full)}`;
   if (encoded.length > MAX_PROOF_ENCODED_LEN) {
-    throw new Error(`Encoded BSC2 input proof exceeds ${MAX_PROOF_ENCODED_LEN} char limit (${encoded.length})`);
+    throw new Error(
+      `Encoded BSC2 input proof exceeds ${MAX_PROOF_ENCODED_LEN} char limit (${encoded.length})`,
+    );
   }
   return encoded;
 }
@@ -337,7 +212,9 @@ export async function decodeInputProof(code: string): Promise<InputProofData> {
 
   let header: Bsc2HeaderJson;
   try {
-    header = JSON.parse(new TextDecoder().decode(full.subarray(2, 2 + headerLen))) as Bsc2HeaderJson;
+    header = JSON.parse(
+      new TextDecoder().decode(full.subarray(2, 2 + headerLen)),
+    ) as Bsc2HeaderJson;
   } catch {
     throw new Error('Input proof header JSON malformed');
   }
@@ -372,14 +249,19 @@ export async function decodeInputProof(code: string): Promise<InputProofData> {
   const sectorMs = Array.isArray(header.sec)
     ? header.sec
         .slice(0, 10)
-        .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 600_000)
+        .filter(
+          (v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 600_000,
+        )
         .map((v) => Math.round(v))
     : [];
 
   const payloadSlice = full.subarray(2 + headerLen, bodyLen);
   const raw =
     header.z === 1
-      ? await inflateRawBounded(payloadSlice, Math.min(MAX_PROOF_DECOMPRESSED_BYTES, header.nt * 4 + 64))
+      ? await inflateRawBounded(
+          payloadSlice,
+          Math.min(MAX_PROOF_DECOMPRESSED_BYTES, header.nt * 4 + 64),
+        )
       : payloadSlice;
   const planes = unpackInputPlanes(raw, header.nt);
 
@@ -559,55 +441,40 @@ export class InputProofRecorder {
   }
 }
 
-/**
- * Deterministically re-simulate a `BSC2:` input proof from canonical standing start (`t = 0`)
- * through the exact 120 Hz vehicle physics engine, recomputing:
- *  1. The cryptographic SHA-256 input-chain commitment (`proofHash`)
- *  2. The rolling 20 Hz execution-state trace commitment (`stateHash`)
- *  3. Exact lap & sector timings (verifying `|simLapMs - claimedLapMs| <= 17ms` and `0ms` on matching engine)
- *  4. An authentic, simulation-synthesized 20 Hz `GhostReplayData` (cross-checked against `ghostCode` when provided!)
- */
-export async function verifyInputProofDeterministic(
-  inputProofCode: string,
-  expected?: Partial<Pick<LapRecord, 'trackId' | 'carId' | 'lapMs' | 'sectorMs' | 'simVersion' | 'ghostCode' | 'proofHash' | 'anchor'>>,
-): Promise<DeterministicReplayResult> {
-  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+interface ReplayExecutionOutcome {
+  spline: TrackSpline;
+  capturedLapMs: number | null;
+  capturedSectors: number[];
+  capturedGhost: GhostReplayData | null;
+  capturedCommit: { proofHash: string; stateHash: string } | null;
+  completedAtTick: number;
+}
 
-  let proof: InputProofData;
-  try {
-    proof = await decodeInputProof(inputProofCode);
-  } catch (err) {
-    return { ok: false, reason: `INVALID_BSC2: ${err instanceof Error ? err.message : 'decode failed'}` };
-  }
+function snapshotProofCommit(
+  hasher: ExecutionChainHasher,
+  proof: InputProofData,
+  car: CarState,
+): { proofHash: string; stateHash: string } {
+  return hasher.snapshotLapCommitments({
+    targetLap: proof.targetLap,
+    totalTicks: proof.totalTicks,
+    lapMs: proof.lapMs,
+    sectorMs: proof.sectorMs,
+    stateS: car.s,
+    stateD: car.d,
+    stateVLong: car.vLong,
+    statePsi: car.psi,
+    lap: car.lap,
+    checkpointMask: car.checkpointMask,
+  });
+}
 
-  // 1. Canonical content & metadata parity checks
-  const track = getCanonicalTrack(proof.trackId);
-  if (!track) return { ok: false, reason: 'UNKNOWN_TRACK' };
-
-  const spec = getCanonicalCar(proof.carId);
-  if (!spec) return { ok: false, reason: 'UNKNOWN_CAR' };
-
-  if (!ALLOWED_SIM_VERSIONS.has(proof.simVersion)) {
-    return { ok: false, reason: 'UNSUPPORTED_SIM_VERSION' };
-  }
-
-  if (expected) {
-    if (expected.trackId && expected.trackId !== proof.trackId) return { ok: false, reason: 'TRACK_MISMATCH' };
-    if (expected.carId && expected.carId !== proof.carId) return { ok: false, reason: 'CAR_MISMATCH' };
-    if (expected.simVersion && expected.simVersion !== proof.simVersion) return { ok: false, reason: 'SIM_VERSION_MISMATCH' };
-    if (expected.lapMs !== undefined && Math.round(expected.lapMs) !== proof.lapMs) {
-      return { ok: false, reason: 'LAP_MS_HEADER_MISMATCH' };
-    }
-    if (expected.proofHash && expected.proofHash !== proof.proofHash) {
-      return { ok: false, reason: 'PROOF_HASH_HEADER_MISMATCH' };
-    }
-    if (expected.anchor && expected.anchor !== proof.anchor) {
-      return { ok: false, reason: 'ANCHOR_HEADER_MISMATCH' };
-    }
-  }
-
-  // 2. Run the REAL 120 Hz bit-exact deterministic physics simulation from standing start t = 0
-  const cachedSpline = getReplaySpline(proof.trackId)!;
+function runDeterministicReplay(
+  proof: InputProofData,
+  track: NonNullable<ReturnType<typeof getCanonicalTrack>>,
+  spec: NonNullable<ReturnType<typeof getCanonicalCar>>,
+  cachedSpline: TrackSpline,
+): ReplayExecutionOutcome {
   const sim = new RaceSimulation({
     track,
     playerSpec: spec,
@@ -692,18 +559,7 @@ export async function verifyInputProofDeterministic(
         capturedGhost = maybeGhost;
         completedAtTick = i + 1;
         if (i + 1 === proof.totalTicks) {
-          capturedCommit = hasher.snapshotLapCommitments({
-            targetLap: proof.targetLap,
-            totalTicks: proof.totalTicks,
-            lapMs: proof.lapMs,
-            sectorMs: proof.sectorMs,
-            stateS: car.s,
-            stateD: car.d,
-            stateVLong: car.vLong,
-            statePsi: car.psi,
-            lap: car.lap,
-            checkpointMask: car.checkpointMask,
-          });
+          capturedCommit = snapshotProofCommit(hasher, proof, car);
           break;
         }
       }
@@ -711,21 +567,158 @@ export async function verifyInputProofDeterministic(
 
     // Also compute final proofHash exactly at `proof.totalTicks` even if a 1-ULP cross-engine edge finished 1 tick early/late
     if (i + 1 === proof.totalTicks && !capturedCommit) {
-      capturedCommit = hasher.snapshotLapCommitments({
-        targetLap: proof.targetLap,
-        totalTicks: proof.totalTicks,
-        lapMs: proof.lapMs,
-        sectorMs: proof.sectorMs,
-        stateS: car.s,
-        stateD: car.d,
-        stateVLong: car.vLong,
-        statePsi: car.psi,
-        lap: car.lap,
-        checkpointMask: car.checkpointMask,
-      });
+      capturedCommit = snapshotProofCommit(hasher, proof, car);
       if (capturedLapMs !== null) break;
     }
   }
+
+  return {
+    spline,
+    capturedLapMs,
+    capturedSectors,
+    capturedGhost,
+    capturedCommit,
+    completedAtTick,
+  };
+}
+
+function validateReplayTimings(
+  proof: InputProofData,
+  capturedLapMs: number,
+  capturedSectors: number[],
+  completedAtTick: number,
+  exactStateMatch: boolean,
+): string | null {
+  // SIM_VERSION >= 0.4.0 uses 100% bit-exact cross-browser `detMath` -> enforce STRICT 0 ms & bit-exact stateHash!
+  const strictDetMath = proof.simVersion === SIM_VERSION;
+  if (strictDetMath) {
+    if (completedAtTick !== proof.totalTicks) {
+      return `FINISH_TICK_MISMATCH (sim=${completedAtTick} vs claimed=${proof.totalTicks})`;
+    }
+    if (capturedLapMs !== proof.lapMs) {
+      return `STRICT_LAP_TIME_MISMATCH (sim=${capturedLapMs}ms vs claimed=${proof.lapMs}ms)`;
+    }
+    if (!exactStateMatch) {
+      return 'STRICT_STATE_HASH_MISMATCH';
+    }
+    if (proof.sectorMs.length === 3 && capturedSectors.length === 3) {
+      for (let k = 0; k < 3; k++) {
+        if (capturedSectors[k] !== proof.sectorMs[k]) {
+          return 'STRICT_SECTOR_TIME_MISMATCH';
+        }
+      }
+    }
+    return null;
+  }
+
+  if (Math.abs(completedAtTick - proof.totalTicks) > 2) {
+    return 'FINISH_TICK_MISMATCH';
+  }
+  if (Math.abs(capturedLapMs - proof.lapMs) > 17) {
+    return `SIM_LAP_TIME_MISMATCH (sim=${capturedLapMs}ms vs claimed=${proof.lapMs}ms)`;
+  }
+  if (proof.sectorMs.length === 3 && capturedSectors.length === 3) {
+    for (let k = 0; k < 3; k++) {
+      if (Math.abs(capturedSectors[k] - proof.sectorMs[k]) > 25) {
+        return 'SIM_SECTOR_TIME_MISMATCH';
+      }
+    }
+  }
+  return null;
+}
+
+async function verifyClaimedGhostParity(
+  ghostCode: string,
+  proof: InputProofData,
+  capturedGhost: GhostReplayData,
+  spline: TrackSpline,
+): Promise<string | null> {
+  let claimedGhost: GhostReplayData;
+  try {
+    claimedGhost = await decodeGhostCode(ghostCode);
+  } catch {
+    return 'CLAIMED_GHOST_DECODE_FAILED';
+  }
+  if (
+    claimedGhost.trackId !== proof.trackId ||
+    claimedGhost.carId !== proof.carId ||
+    claimedGhost.lapMs !== proof.lapMs
+  ) {
+    return 'CLAIMED_GHOST_HEADER_MISMATCH';
+  }
+  const simS = capturedGhost.samples;
+  const clmS = claimedGhost.samples;
+  if (Math.abs(simS.length - clmS.length) > 3) {
+    return 'CLAIMED_GHOST_LENGTH_MISMATCH';
+  }
+  const cmpLen = Math.min(simS.length, clmS.length);
+  for (let i = 0; i < cmpLen; i++) {
+    const ds = Math.abs(spline.deltaS(simS[i].s, clmS[i].s));
+    const dd = Math.abs(simS[i].d - clmS[i].d);
+    // BSC1 quantizes yOffset into Uint8/25 ([0..10.2m]); clamp sim altitude to match before comparing
+    const quantizedSimY = Math.max(0, Math.min(10.2, simS[i].yOffset));
+    const dy = Math.abs(quantizedSimY - clmS[i].yOffset);
+    if (ds > 1.2 || dd > 0.75 || dy > 0.45) {
+      return 'CLAIMED_GHOST_TRAJECTORY_MISMATCH';
+    }
+  }
+  return null;
+}
+
+/**
+ * Deterministically re-simulate a `BSC2:` input proof from canonical standing start (`t = 0`)
+ * through the exact 120 Hz vehicle physics engine, recomputing:
+ *  1. The cryptographic SHA-256 input-chain commitment (`proofHash`)
+ *  2. The rolling 20 Hz execution-state trace commitment (`stateHash`)
+ *  3. Exact lap & sector timings (verifying `|simLapMs - claimedLapMs| <= 17ms` and `0ms` on matching engine)
+ *  4. An authentic, simulation-synthesized 20 Hz `GhostReplayData` (cross-checked against `ghostCode` when provided!)
+ */
+export async function verifyInputProofDeterministic(
+  inputProofCode: string,
+  expected?: Partial<
+    Pick<
+      LapRecord,
+      | 'trackId'
+      | 'carId'
+      | 'lapMs'
+      | 'sectorMs'
+      | 'simVersion'
+      | 'ghostCode'
+      | 'proofHash'
+      | 'anchor'
+    >
+  >,
+): Promise<DeterministicReplayResult> {
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+  let proof: InputProofData;
+  try {
+    proof = await decodeInputProof(inputProofCode);
+  } catch (err) {
+    return {
+      ok: false,
+      reason: `INVALID_BSC2: ${err instanceof Error ? err.message : 'decode failed'}`,
+    };
+  }
+
+  // 1. Canonical content & metadata parity checks
+  const track = getCanonicalTrack(proof.trackId);
+  if (!track) return { ok: false, reason: 'UNKNOWN_TRACK' };
+
+  const spec = getCanonicalCar(proof.carId);
+  if (!spec) return { ok: false, reason: 'UNKNOWN_CAR' };
+
+  if (!ALLOWED_SIM_VERSIONS.has(proof.simVersion)) {
+    return { ok: false, reason: 'UNSUPPORTED_SIM_VERSION' };
+  }
+
+  const mismatch = validateProofExpectations(proof, expected);
+  if (mismatch) return { ok: false, reason: mismatch };
+
+  // 2. Run the REAL 120 Hz bit-exact deterministic physics simulation from standing start t = 0
+  const cachedSpline = getReplaySpline(proof.trackId)!;
+  const { spline, capturedLapMs, capturedSectors, capturedGhost, capturedCommit, completedAtTick } =
+    runDeterministicReplay(proof, track, spec, cachedSpline);
 
   // 3. Cryptographic proofHash MUST match bit-for-bit (catches ANY tampered input, metadata, lapMs, or random PDS data!)
   if (!capturedCommit || capturedCommit.proofHash !== proof.proofHash) {
@@ -736,77 +729,32 @@ export async function verifyInputProofDeterministic(
   if (capturedLapMs === null || !capturedGhost) {
     return { ok: false, reason: 'SIM_DID_NOT_COMPLETE_LAP' };
   }
-  // SIM_VERSION >= 0.4.0 uses 100% bit-exact cross-browser `detMath` -> enforce STRICT 0 ms & bit-exact stateHash!
-  const strictDetMath = proof.simVersion === SIM_VERSION;
   const exactStateMatch = capturedCommit.stateHash === proof.stateHash;
-
-  if (strictDetMath) {
-    if (completedAtTick !== proof.totalTicks) {
-      return { ok: false, reason: `FINISH_TICK_MISMATCH (sim=${completedAtTick} vs claimed=${proof.totalTicks})` };
-    }
-    if (capturedLapMs !== proof.lapMs) {
-      return { ok: false, reason: `STRICT_LAP_TIME_MISMATCH (sim=${capturedLapMs}ms vs claimed=${proof.lapMs}ms)` };
-    }
-    if (!exactStateMatch) {
-      return { ok: false, reason: 'STRICT_STATE_HASH_MISMATCH' };
-    }
-    if (proof.sectorMs.length === 3 && capturedSectors.length === 3) {
-      for (let k = 0; k < 3; k++) {
-        if (capturedSectors[k] !== proof.sectorMs[k]) {
-          return { ok: false, reason: 'STRICT_SECTOR_TIME_MISMATCH' };
-        }
-      }
-    }
-  } else {
-    if (Math.abs(completedAtTick - proof.totalTicks) > 2) {
-      return { ok: false, reason: 'FINISH_TICK_MISMATCH' };
-    }
-    if (Math.abs(capturedLapMs - proof.lapMs) > 17) {
-      return { ok: false, reason: `SIM_LAP_TIME_MISMATCH (sim=${capturedLapMs}ms vs claimed=${proof.lapMs}ms)` };
-    }
-    if (proof.sectorMs.length === 3 && capturedSectors.length === 3) {
-      for (let k = 0; k < 3; k++) {
-        if (Math.abs(capturedSectors[k] - proof.sectorMs[k]) > 25) {
-          return { ok: false, reason: 'SIM_SECTOR_TIME_MISMATCH' };
-        }
-      }
-    }
-  }
+  const timingErr = validateReplayTimings(
+    proof,
+    capturedLapMs,
+    capturedSectors,
+    completedAtTick,
+    exactStateMatch,
+  );
+  if (timingErr) return { ok: false, reason: timingErr };
 
   // 5. Cross-verify claimed `BSC1:` ghostCode against the deterministically simulated ghost (blocks visual ghost spoofing!)
   if (expected?.ghostCode) {
-    let claimedGhost: GhostReplayData;
-    try {
-      claimedGhost = await decodeGhostCode(expected.ghostCode);
-    } catch {
-      return { ok: false, reason: 'CLAIMED_GHOST_DECODE_FAILED' };
-    }
-    if (
-      claimedGhost.trackId !== proof.trackId ||
-      claimedGhost.carId !== proof.carId ||
-      claimedGhost.lapMs !== proof.lapMs
-    ) {
-      return { ok: false, reason: 'CLAIMED_GHOST_HEADER_MISMATCH' };
-    }
-    const simS = capturedGhost.samples;
-    const clmS = claimedGhost.samples;
-    if (Math.abs(simS.length - clmS.length) > 3) {
-      return { ok: false, reason: 'CLAIMED_GHOST_LENGTH_MISMATCH' };
-    }
-    const cmpLen = Math.min(simS.length, clmS.length);
-    for (let i = 0; i < cmpLen; i++) {
-      const ds = Math.abs(spline.deltaS(simS[i].s, clmS[i].s));
-      const dd = Math.abs(simS[i].d - clmS[i].d);
-      const dy = Math.abs(simS[i].yOffset - clmS[i].yOffset);
-      if (ds > 1.2 || dd > 0.75 || dy > 0.45) {
-        return { ok: false, reason: 'CLAIMED_GHOST_TRAJECTORY_MISMATCH' };
-      }
-    }
+    const ghostErr = await verifyClaimedGhostParity(
+      expected.ghostCode,
+      proof,
+      capturedGhost,
+      spline,
+    );
+    if (ghostErr) return { ok: false, reason: ghostErr };
   }
 
   const forensics = analyzeInputForensics(proof.steerQ, proof.throttleQ, proof.brakeQ);
   const fingerprint = computeTrajectoryFingerprint(capturedGhost, spline);
-  const durationMs = Math.round(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0) * 10) / 10;
+  const durationMs =
+    Math.round(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0) * 10) /
+    10;
 
   return {
     ok: true,
@@ -823,6 +771,25 @@ export async function verifyInputProofDeterministic(
   };
 }
 
+function validateProofExpectations(
+  proof: InputProofData,
+  expected?: Partial<
+    Pick<LapRecord, 'trackId' | 'carId' | 'lapMs' | 'simVersion' | 'proofHash' | 'anchor'>
+  >,
+): string | null {
+  if (!expected) return null;
+  if (expected.trackId && expected.trackId !== proof.trackId) return 'TRACK_MISMATCH';
+  if (expected.carId && expected.carId !== proof.carId) return 'CAR_MISMATCH';
+  if (expected.simVersion && expected.simVersion !== proof.simVersion)
+    return 'SIM_VERSION_MISMATCH';
+  if (expected.lapMs !== undefined && Math.round(expected.lapMs) !== proof.lapMs)
+    return 'LAP_MS_HEADER_MISMATCH';
+  if (expected.proofHash && expected.proofHash !== proof.proofHash)
+    return 'PROOF_HASH_HEADER_MISMATCH';
+  if (expected.anchor && expected.anchor !== proof.anchor) return 'ANCHOR_HEADER_MISMATCH';
+  return null;
+}
+
 /**
  * Ultra-fast (< 3 ms CPU) cryptographic input-chain & forensics verifier for constrained edge runtimes
  * (such as Cloudflare Workers Free Plan's 10 ms CPU budget).
@@ -833,7 +800,9 @@ export async function verifyInputProofDeterministic(
  */
 export async function verifyInputProofInputChainFast(
   inputProofCode: string,
-  expected?: Partial<Pick<LapRecord, 'trackId' | 'carId' | 'lapMs' | 'simVersion' | 'proofHash' | 'anchor'>>,
+  expected?: Partial<
+    Pick<LapRecord, 'trackId' | 'carId' | 'lapMs' | 'simVersion' | 'proofHash' | 'anchor'>
+  >,
 ): Promise<DeterministicReplayResult> {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
@@ -841,27 +810,19 @@ export async function verifyInputProofInputChainFast(
   try {
     proof = await decodeInputProof(inputProofCode);
   } catch (err) {
-    return { ok: false, reason: `INVALID_BSC2: ${err instanceof Error ? err.message : 'decode failed'}` };
+    return {
+      ok: false,
+      reason: `INVALID_BSC2: ${err instanceof Error ? err.message : 'decode failed'}`,
+    };
   }
 
   if (!getCanonicalTrack(proof.trackId)) return { ok: false, reason: 'UNKNOWN_TRACK' };
   if (!getCanonicalCar(proof.carId)) return { ok: false, reason: 'UNKNOWN_CAR' };
-  if (!ALLOWED_SIM_VERSIONS.has(proof.simVersion)) return { ok: false, reason: 'UNSUPPORTED_SIM_VERSION' };
+  if (!ALLOWED_SIM_VERSIONS.has(proof.simVersion))
+    return { ok: false, reason: 'UNSUPPORTED_SIM_VERSION' };
 
-  if (expected) {
-    if (expected.trackId && expected.trackId !== proof.trackId) return { ok: false, reason: 'TRACK_MISMATCH' };
-    if (expected.carId && expected.carId !== proof.carId) return { ok: false, reason: 'CAR_MISMATCH' };
-    if (expected.simVersion && expected.simVersion !== proof.simVersion) return { ok: false, reason: 'SIM_VERSION_MISMATCH' };
-    if (expected.lapMs !== undefined && Math.round(expected.lapMs) !== proof.lapMs) {
-      return { ok: false, reason: 'LAP_MS_HEADER_MISMATCH' };
-    }
-    if (expected.proofHash && expected.proofHash !== proof.proofHash) {
-      return { ok: false, reason: 'PROOF_HASH_HEADER_MISMATCH' };
-    }
-    if (expected.anchor && expected.anchor !== proof.anchor) {
-      return { ok: false, reason: 'ANCHOR_HEADER_MISMATCH' };
-    }
-  }
+  const mismatch = validateProofExpectations(proof, expected);
+  if (mismatch) return { ok: false, reason: mismatch };
 
   const hasher = new ExecutionChainHasher(
     proof.simVersion,
@@ -902,7 +863,9 @@ export async function verifyInputProofInputChainFast(
   }
 
   const forensics = analyzeInputForensics(proof.steerQ, proof.throttleQ, proof.brakeQ);
-  const durationMs = Math.round(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0) * 10) / 10;
+  const durationMs =
+    Math.round(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0) * 10) /
+    10;
 
   return {
     ok: true,

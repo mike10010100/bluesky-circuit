@@ -1,10 +1,10 @@
 import type { DriverInput } from './types';
 
 export interface QuantizedInputTick {
-  steerQ: number;    // signed int8 [-127..127]
+  steerQ: number; // signed int8 [-127..127]
   throttleQ: number; // uint8 [0..255]
-  brakeQ: number;    // uint8 [0..255]
-  flags: number;     // bit0=drift, bit1=shiftUp, bit2=shiftDown
+  brakeQ: number; // uint8 [0..255]
+  flags: number; // bit0=drift, bit1=shiftUp, bit2=shiftDown
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -23,10 +23,7 @@ export function quantizeDriverInput(inp: DriverInput): {
   const steerQ = Math.round(clamp(inp.steer, -1, 1) * 127);
   const throttleQ = Math.round(clamp(inp.throttle, 0, 1) * 255);
   const brakeQ = Math.round(clamp(inp.brake, 0, 1) * 255);
-  const flags =
-    (inp.drift ? 1 : 0) |
-    (inp.shiftUp ? 2 : 0) |
-    (inp.shiftDown ? 4 : 0);
+  const flags = (inp.drift ? 1 : 0) | (inp.shiftUp ? 2 : 0) | (inp.shiftDown ? 4 : 0);
 
   return {
     tick: { steerQ, throttleQ, brakeQ, flags },

@@ -1,4 +1,10 @@
-import type { TrackControlPoint, TrackDefinition, TrackSurfaceKind, TrackSurfaceZone, TrackThemeId } from '../../sim/types';
+import type {
+  TrackControlPoint,
+  TrackDefinition,
+  TrackSurfaceKind,
+  TrackSurfaceZone,
+  TrackThemeId,
+} from '../../sim/types';
 import { STUNT_TRACKS } from './stuntCatalog';
 import { TRACK_CUPS } from './themes';
 
@@ -397,7 +403,7 @@ const TRACK_BLUEPRINTS: TrackBlueprint[] = [
     theme: 'alpine',
     surface: 'mixed',
     surfaceZones: [
-      { startFrac: 0.22, endFrac: 0.50, surface: 'ice' },
+      { startFrac: 0.22, endFrac: 0.5, surface: 'ice' },
       { startFrac: 0.68, endFrac: 0.86, surface: 'gravel' },
     ],
     location: 'SWISS ALPS',
@@ -463,7 +469,7 @@ const TRACK_BLUEPRINTS: TrackBlueprint[] = [
     cupId: 'alpine-cup',
     theme: 'alpine',
     surface: 'mixed',
-    surfaceZones: [{ startFrac: 0.30, endFrac: 0.64, surface: 'ice' }],
+    surfaceZones: [{ startFrac: 0.3, endFrac: 0.64, surface: 'ice' }],
     location: 'CENTRAL SWITZERLAND',
     tagline: 'Heavy-braking alpine hairpins plunging across an icy summit pass',
     archetype: 'twin-hairpin-gp',
@@ -480,7 +486,7 @@ const TRACK_BLUEPRINTS: TrackBlueprint[] = [
     theme: 'alpine',
     surface: 'mixed',
     surfaceZones: [
-      { startFrac: 0.20, endFrac: 0.45, surface: 'gravel' },
+      { startFrac: 0.2, endFrac: 0.45, surface: 'gravel' },
       { startFrac: 0.58, endFrac: 0.82, surface: 'ice' },
     ],
     location: 'CHAMONIX MASSIF',
@@ -578,7 +584,7 @@ const TRACK_BLUEPRINTS: TrackBlueprint[] = [
   // ==================== 4. OLD EUROPE CUP (6 tracks) ====================
   {
     id: 'monaco-harbor-chicane',
-    name: 'COTE D\'AZUR HARBOR',
+    name: "COTE D'AZUR HARBOR",
     cupId: 'europe-cup',
     theme: 'europe',
     location: 'FRENCH RIVIERA',
@@ -609,7 +615,7 @@ const TRACK_BLUEPRINTS: TrackBlueprint[] = [
     theme: 'europe',
     surface: 'mixed',
     surfaceZones: [{ startFrac: 0.24, endFrac: 0.54, surface: 'gravel' }],
-    location: 'VAL D\'ORCIA',
+    location: "VAL D'ORCIA",
     tagline: 'Strade Bianche hillside esses blending smooth Italian tarmac with dusty gravel',
     archetype: 'flowing-esses',
     mirrorX: true,
@@ -1031,9 +1037,8 @@ export const ALL_TRACKS: TrackDefinition[] = [
   ...TRACK_BLUEPRINTS.map((bp) => {
     const goldMs = Math.round(bp.parGoldSec * 1000);
     const surface: TrackSurfaceKind =
-      bp.surface ??
-      (bp.theme === 'outback' ? 'gravel' : bp.theme === 'frost' ? 'ice' : 'asphalt');
-    return {
+      bp.surface ?? (bp.theme === 'outback' ? 'gravel' : bp.theme === 'frost' ? 'ice' : 'asphalt');
+    const track: TrackDefinition = {
       id: bp.id,
       name: bp.name,
       cupId: bp.cupId,
@@ -1042,7 +1047,6 @@ export const ALL_TRACKS: TrackDefinition[] = [
       tagline: bp.tagline,
       theme: bp.theme,
       surface,
-      ...(bp.surfaceZones ? { surfaceZones: bp.surfaceZones } : {}),
       laps: bp.laps ?? 3,
       defaultWidth: 20 + (bp.widthBonus ?? 0),
       vergeWidth: bp.theme === 'neotokyo' ? 2.2 : 4.6,
@@ -1055,6 +1059,8 @@ export const ALL_TRACKS: TrackDefinition[] = [
       seed: bp.seed,
       controlPoints: buildPoints(bp),
     };
+    if (bp.surfaceZones) track.surfaceZones = bp.surfaceZones;
+    return track;
   }),
   ...STUNT_TRACKS,
 ];

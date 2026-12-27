@@ -1,9 +1,6 @@
 /// <reference lib="webworker" />
 import { registerDynamicTrack } from './ghostVerifier';
-import {
-  verifyInputProofDeterministic,
-  type DeterministicReplayResult,
-} from './inputProof';
+import { verifyInputProofDeterministic, type DeterministicReplayResult } from './inputProof';
 import type { LapRecord, TrackDefinition } from './types';
 
 export interface ReplayWorkerRequest {
@@ -12,7 +9,14 @@ export interface ReplayWorkerRequest {
   expected?: Partial<
     Pick<
       LapRecord,
-      'trackId' | 'carId' | 'lapMs' | 'sectorMs' | 'simVersion' | 'ghostCode' | 'proofHash' | 'anchor'
+      | 'trackId'
+      | 'carId'
+      | 'lapMs'
+      | 'sectorMs'
+      | 'simVersion'
+      | 'ghostCode'
+      | 'proofHash'
+      | 'anchor'
     >
   >;
   includeSimulatedGhost?: boolean;
@@ -24,7 +28,7 @@ export interface ReplayWorkerResponse {
   result: DeterministicReplayResult;
 }
 
-self.onmessage = async (event: MessageEvent<ReplayWorkerRequest>) => {
+async function handleReplayWorkerMessage(event: MessageEvent<ReplayWorkerRequest>): Promise<void> {
   const req = event.data;
   try {
     if (req.customTrack) {
@@ -50,4 +54,8 @@ self.onmessage = async (event: MessageEvent<ReplayWorkerRequest>) => {
     };
     self.postMessage(msg);
   }
-};
+}
+
+self.addEventListener('message', (event: MessageEvent<ReplayWorkerRequest>) => {
+  void handleReplayWorkerMessage(event);
+});

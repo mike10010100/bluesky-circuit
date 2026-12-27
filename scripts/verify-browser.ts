@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import type stream from 'node:stream';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
@@ -57,10 +58,13 @@ function simSoloGhost(
   return { ghost: outGhost, proof: outProof };
 }
 
-const CHROME_PATH = '/home/mike10010100/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome';
+const LOCAL_CHROME = '/home/mike10010100/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome';
+const CHROME_PATH = process.env.CHROME_PATH || (fs.existsSync(LOCAL_CHROME) ? LOCAL_CHROME : undefined);
+const LOCAL_SHOT_DIR =
+  '/home/mike10010100/.gemini/antigravity-cli/brain/98e066fe-a9a8-43b3-a713-45fd74410270/scratch/shots';
 const SCREENSHOT_DIR =
   process.env.BSC_SCREENSHOT_DIR ||
-  '/home/mike10010100/.gemini/antigravity-cli/brain/98e066fe-a9a8-43b3-a713-45fd74410270/scratch/shots';
+  (fs.existsSync(path.dirname(LOCAL_SHOT_DIR)) ? LOCAL_SHOT_DIR : path.join(os.tmpdir(), 'bsc-browser-shots'));
 
 function assert(cond: boolean, msg: string): void {
   if (!cond) throw new Error(`BROWSER CHECK FAILED: ${msg}`);

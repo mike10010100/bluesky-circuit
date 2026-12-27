@@ -124,7 +124,9 @@ export class CommunityTrackHub {
   /**
    * Publish a validated custom track directly to the signed-in user's Bluesky PDS and cache locally.
    */
-  async publishTrackToPds(track: TrackDefinition): Promise<{ uri: string; cid: string; track: TrackDefinition }> {
+  async publishTrackToPds(
+    track: TrackDefinition,
+  ): Promise<{ uri: string; cid: string; track: TrackDefinition }> {
     const res = await this.auth.publishCustomTrack(track);
     upsertCustomTrack(res.track);
     this.communityTracks.set(res.track.id, res.track);
@@ -144,7 +146,11 @@ export class CommunityTrackHub {
       const session = this.auth.getSession();
       if (session?.did) {
         priorityDids.push(session.did);
-        const follows = await fetchUserFollowDids(session.did, 80, this.endpoints.publicAppViewUrl).catch(() => []);
+        const follows = await fetchUserFollowDids(
+          session.did,
+          80,
+          this.endpoints.publicAppViewUrl,
+        ).catch(() => []);
         for (const f of follows) priorityDids.push(f);
       }
 
@@ -210,7 +216,9 @@ export class CommunityTrackHub {
         }
       };
 
-      await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(1, batch.length)) }, worker));
+      await Promise.all(
+        Array.from({ length: Math.min(concurrency, Math.max(1, batch.length)) }, worker),
+      );
       this.status.lastSyncMs = Date.now();
     } catch (err) {
       this.status.error = err instanceof Error ? err.message : 'Community sync failed';

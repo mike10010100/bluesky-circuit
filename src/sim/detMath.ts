@@ -1,3 +1,4 @@
+/* oxlint-disable oxc/approx-constant -- Intentional bit-exact IEEE-754 constants for cross-engine determinism */
 /**
  * Bit-exact cross-browser IEEE-754 deterministic math primitives.
  *
@@ -34,9 +35,7 @@ function sinPoly(x: number): number {
                 (-1 / 5040 +
                   x2 *
                     (1 / 362880 +
-                      x2 *
-                        (-1 / 39916800 +
-                          x2 * (1 / 6227020800 - x2 / 1307674368000)))))))
+                      x2 * (-1 / 39916800 + x2 * (1 / 6227020800 - x2 / 1307674368000)))))))
   );
 }
 
@@ -55,9 +54,7 @@ function cosPoly(x: number): number {
                   (1 / 40320 +
                     x2 *
                       (-1 / 3628800 +
-                        x2 *
-                          (1 / 479001600 +
-                            x2 * (-1 / 87178291200 + x2 / 20922789888000)))))))
+                        x2 * (1 / 479001600 + x2 * (-1 / 87178291200 + x2 / 20922789888000)))))))
   );
 }
 
@@ -177,10 +174,7 @@ function detLn(x: number): number {
           u2 *
             (1 / 5 +
               u2 *
-                (1 / 7 +
-                  u2 *
-                    (1 / 9 +
-                      u2 * (1 / 11 + u2 * (1 / 13 + u2 * (1 / 15 + u2 / 17))))))));
+                (1 / 7 + u2 * (1 / 9 + u2 * (1 / 11 + u2 * (1 / 13 + u2 * (1 / 15 + u2 / 17))))))));
   return k * LN2 + poly;
 }
 

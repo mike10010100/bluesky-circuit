@@ -181,47 +181,58 @@ export class WebXRCockpitController {
     // Refresh diegetic holographic windshield HUD at ~20 Hz
     if (this.holoCtx && nowMs - this.lastHoloUpdate > 50) {
       this.lastHoloUpdate = nowMs;
-      const ctx = this.holoCtx;
-      ctx.clearRect(0, 0, 512, 128);
-      ctx.fillStyle = 'rgba(5, 14, 34, 0.72)';
-      ctx.fillRect(0, 0, 512, 128);
-      ctx.strokeStyle = 'rgba(0, 229, 255, 0.65)';
-      ctx.lineWidth = 3;
-      ctx.strokeRect(2, 2, 508, 124);
-
-      const speedVal = Math.round(Math.abs(car.speed) * (settings.speedUnit === 'mph' ? 2.23694 : 3.6));
-      ctx.fillStyle = '#ffd43b';
-      ctx.font = 'bold 34px monospace';
-      ctx.textAlign = 'left';
-      ctx.fillText(`${car.position}${ordinalSuffix(car.position)}/${totalCars}`, 16, 46);
-
-      ctx.fillStyle = '#7dd3fc';
-      ctx.font = 'bold 20px monospace';
-      ctx.fillText(`LAP ${Math.max(1, car.lap)}/${totalLaps > 999 ? 'TA' : totalLaps}`, 16, 86);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(car.lap >= 1 ? formatLapTime(car.currentLapMs) : '00:00.00', 16, 114);
-
-      if (ghostDeltaMs !== null) {
-        const sign = ghostDeltaMs <= 0 ? '-' : '+';
-        const sec = (Math.abs(ghostDeltaMs) / 1000).toFixed(2);
-        ctx.fillStyle = ghostDeltaMs <= 0 ? '#4eff8f' : '#ff5566';
-        ctx.font = 'bold 26px monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText(`${sign}${sec}s`, 268, 72);
-      }
-
-      ctx.textAlign = 'right';
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'italic bold 54px monospace';
-      ctx.fillText(`${String(speedVal).padStart(3, '0')}`, 456, 76);
-      ctx.fillStyle = '#00f5ff';
-      ctx.font = 'bold 18px monospace';
-      ctx.fillText(settings.speedUnit.toUpperCase(), 496, 76);
-      ctx.fillStyle = '#ffd43b';
-      ctx.font = 'bold 28px monospace';
-      ctx.fillText(`G${car.gear}`, 496, 112);
-
+      this.drawHoloHud(this.holoCtx, car, totalCars, totalLaps, ghostDeltaMs, settings);
       this.holoTexture.needsUpdate = true;
     }
+  }
+
+  private drawHoloHud(
+    ctx: CanvasRenderingContext2D,
+    car: CarState,
+    totalCars: number,
+    totalLaps: number,
+    ghostDeltaMs: number | null,
+    settings: GameSettings,
+  ): void {
+    ctx.clearRect(0, 0, 512, 128);
+    ctx.fillStyle = 'rgba(5, 14, 34, 0.72)';
+    ctx.fillRect(0, 0, 512, 128);
+    ctx.strokeStyle = 'rgba(0, 229, 255, 0.65)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(2, 2, 508, 124);
+
+    const speedVal = Math.round(
+      Math.abs(car.speed) * (settings.speedUnit === 'mph' ? 2.23694 : 3.6),
+    );
+    ctx.fillStyle = '#ffd43b';
+    ctx.font = 'bold 34px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText(`${car.position}${ordinalSuffix(car.position)}/${totalCars}`, 16, 46);
+
+    ctx.fillStyle = '#7dd3fc';
+    ctx.font = 'bold 20px monospace';
+    ctx.fillText(`LAP ${Math.max(1, car.lap)}/${totalLaps > 999 ? 'TA' : totalLaps}`, 16, 86);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(car.lap >= 1 ? formatLapTime(car.currentLapMs) : '00:00.00', 16, 114);
+
+    if (ghostDeltaMs !== null) {
+      const sign = ghostDeltaMs <= 0 ? '-' : '+';
+      const sec = (Math.abs(ghostDeltaMs) / 1000).toFixed(2);
+      ctx.fillStyle = ghostDeltaMs <= 0 ? '#4eff8f' : '#ff5566';
+      ctx.font = 'bold 26px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(`${sign}${sec}s`, 268, 72);
+    }
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'italic bold 54px monospace';
+    ctx.fillText(String(speedVal).padStart(3, '0'), 456, 76);
+    ctx.fillStyle = '#00f5ff';
+    ctx.font = 'bold 18px monospace';
+    ctx.fillText(settings.speedUnit.toUpperCase(), 496, 76);
+    ctx.fillStyle = '#ffd43b';
+    ctx.font = 'bold 28px monospace';
+    ctx.fillText(`G${car.gear}`, 496, 112);
   }
 }

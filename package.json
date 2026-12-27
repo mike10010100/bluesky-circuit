@@ -7,6 +7,20 @@
     "dev": "vite --host 0.0.0.0 --port 5173",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 0.0.0.0 --port 4173",
+    "typecheck": "tsc --noEmit",
+    "typecheck:worker": "tsc --noEmit -p referee-worker/tsconfig.json",
+    "lint": "oxlint --type-aware src referee-worker/src tests",
+    "complexity": "node scripts/complexity-report.mjs",
+    "complexity:check": "node scripts/complexity-report.mjs --check",
+    "duplication:check": "jscpd --config .jscpd.json --silent",
+    "audit:check": "npm audit --audit-level=critical",
+    "budget:check": "node scripts/bundle-budget.mjs",
+    "format": "prettier --write \"src/**/*.{ts,css}\" \"referee-worker/src/**/*.ts\" \"tests/**/*.ts\" \"scripts/**/*.mjs\"",
+    "format:check": "prettier --check \"src/**/*.{ts,css}\" \"referee-worker/src/**/*.ts\" \"tests/**/*.ts\" \"scripts/**/*.mjs\"",
+    "knip": "knip",
+    "test": "vitest run tests",
+    "test:coverage": "vitest run tests --coverage --coverage.provider=v8 --coverage.include='src/**' --coverage.include='referee-worker/src/**' --coverage.reporter=text-summary --coverage.reporter=json-summary && node scripts/coverage-check.mjs --check",
+    "check": "npm run typecheck && npm run typecheck:worker && npm run lint && npm run complexity:check && npm run duplication:check && npm run format:check && npm run knip && npm run test && npm run build && npm run budget:check",
     "verify:sim": "tsx scripts/verify-sim.ts",
     "verify:fleet": "tsx scripts/verify-fleet.ts",
     "verify:forge": "tsx scripts/verify-forge.ts",
@@ -21,11 +35,19 @@
     "three": "^0.172.0"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
     "@types/node": "^26.6.12",
     "@types/three": "^0.172.0",
+    "@vitest/coverage-v8": "^5.1.2",
+    "jscpd": "^5.4.4",
+    "knip": "^6.59.0",
+    "oxlint": "^1.99.0",
+    "oxlint-tsgolint": "^7.1.2000",
     "playwright-core": "^1.50.0",
+    "prettier": "^3.10.3",
     "tsx": "^4.19.2",
     "typescript": "^5.7.3",
-    "vite": "^6.1.0"
+    "vite": "^6.1.0",
+    "vitest": "^5.1.2"
   }
 }

@@ -37,10 +37,7 @@ interface CaptureTarget {
 }
 
 function escapeHtml(s: string): string {
-  return String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 function escapeAttr(s: string): string {
@@ -107,8 +104,12 @@ export class ControlsDialogController {
   }
 
   private getActiveGamepad(): Gamepad | null {
-    if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return null;
-    return Array.from(navigator.getGamepads()).find((g): g is Gamepad => g !== null && g.connected) ?? null;
+    if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function')
+      return null;
+    return (
+      Array.from(navigator.getGamepads()).find((g): g is Gamepad => g !== null && g.connected) ??
+      null
+    );
   }
 
   private stopLiveMonitor(): void {
@@ -118,28 +119,32 @@ export class ControlsDialogController {
     }
   }
 
+  private formatLiveGamepadStatus(pad: Gamepad | null): string {
+    if (!pad) {
+      return 'No gamepad detected — press any button on your controller to wake it up.';
+    }
+    const fam = resolvePromptFamily(this.bindings.buttonPromptStyle, pad.id);
+    const pressed: string[] = [];
+    for (let i = 0; i < pad.buttons.length; i++) {
+      const btn = pad.buttons[i];
+      if (btn?.pressed || (btn?.value ?? 0) > 0.35) {
+        pressed.push(formatGamepadBinding({ kind: 'button', index: i }, fam));
+      }
+    }
+    const lx = (pad.axes[0] ?? 0).toFixed(2);
+    const l2 = Math.round((pad.buttons[6]?.value ?? 0) * 100);
+    const r2 = Math.round((pad.buttons[7]?.value ?? 0) * 100);
+    const activeSuffix = pressed.length ? ` · ACTIVE: ${pressed.join(', ')}` : '';
+    return `${pad.id.slice(0, 42)} · L-Stick X:${lx} · L2:${l2}% · R2:${r2}%${activeSuffix}`;
+  }
+
   private startLiveMonitor(): void {
     this.stopLiveMonitor();
     const tick = () => {
       if (!this.body.isConnected) return;
       const statusEl = this.body.querySelector<HTMLElement>('[data-gp-live-status]');
-      const pad = this.getActiveGamepad();
       if (statusEl) {
-        if (!pad) {
-          statusEl.textContent = 'No gamepad detected — press any button on your controller to wake it up.';
-        } else {
-          const fam = resolvePromptFamily(this.bindings.buttonPromptStyle, pad.id);
-          const pressed: string[] = [];
-          for (let i = 0; i < pad.buttons.length; i++) {
-            if (pad.buttons[i]?.pressed || (pad.buttons[i]?.value ?? 0) > 0.35) {
-              pressed.push(formatGamepadBinding({ kind: 'button', index: i }, fam));
-            }
-          }
-          const lx = (pad.axes[0] ?? 0).toFixed(2);
-          const l2 = Math.round((pad.buttons[6]?.value ?? 0) * 100);
-          const r2 = Math.round((pad.buttons[7]?.value ?? 0) * 100);
-          statusEl.textContent = `${pad.id.slice(0, 42)} · L-Stick X:${lx} · L2:${l2}% · R2:${r2}%${pressed.length ? ` · ACTIVE: ${pressed.join(', ')}` : ''}`;
-        }
+        statusEl.textContent = this.formatLiveGamepadStatus(this.getActiveGamepad());
       }
       this.monitorRaf = requestAnimationFrame(tick);
     };
@@ -161,6 +166,34 @@ export class ControlsDialogController {
     if (wasCapturing) {
       this.callbacks.onCaptureStateChange(false);
     }
+  }
+
+  private releaseLiftedInitialButtons(gp: Gamepad): void {
+    for (const heldIdx of Array.from(this.initialHeldButtons)) {
+      const b = gp.buttons[heldIdx];
+      if (!b || (!b.pressed && (b.value ?? 0) < 0.2)) {
+        this.initialHeldButtons.delete(heldIdx);
+      }
+    }
+  }
+
+  private detectFreshGamepadBinding(gp: Gamepad): GamepadBinding | null {
+    for (let i = 0; i < gp.buttons.length; i++) {
+      if (this.initialHeldButtons.has(i)) continue;
+      const b = gp.buttons[i];
+      if (b && (b.pressed || (b.value ?? 0) > 0.55)) {
+        return { kind: 'button', index: i };
+      }
+    }
+    for (let a = 0; a < gp.axes.length; a++) {
+      const val = gp.axes[a] ?? 0;
+      const baseVal = this.initialAxes[a] ?? 0;
+      if (Math.abs(baseVal) > 0.5 && Math.abs(val) > 0.4) continue;
+      if (Math.abs(val) > 0.68) {
+        return { kind: 'axis', index: a, dir: val > 0 ? 1 : -1 };
+      }
+    }
+    return null;
   }
 
   private startCapture(target: CaptureTarget): void {
@@ -219,48 +252,20 @@ export class ControlsDialogController {
 
     const pollCapture = () => {
       if (!this.capturing) return;
-      const now = performance.now();
-      if (now - this.captureStartMs > 10000) {
+      if (performance.now() - this.captureStartMs > 10000) {
         this.stopCapture();
         this.render();
         return;
       }
-
       const gp = this.getActiveGamepad();
       if (gp) {
-        // Release buttons that are no longer held
-        for (const heldIdx of Array.from(this.initialHeldButtons)) {
-          const b = gp.buttons[heldIdx];
-          if (!b || (!b.pressed && (b.value ?? 0) < 0.2)) {
-            this.initialHeldButtons.delete(heldIdx);
-          }
-        }
-        // Check for a fresh button/trigger/touchpad press
-        for (let i = 0; i < gp.buttons.length; i++) {
-          if (this.initialHeldButtons.has(i)) continue;
-          const b = gp.buttons[i];
-          if (b && (b.pressed || (b.value ?? 0) > 0.55)) {
-            this.commitGamepadBinding(target.action, target.slotIndex, { kind: 'button', index: i });
-            this.stopCapture();
-            this.render();
-            return;
-          }
-        }
-        // Check for a deliberate stick/axis push (> 0.68)
-        for (let a = 0; a < gp.axes.length; a++) {
-          const val = gp.axes[a] ?? 0;
-          const baseVal = this.initialAxes[a] ?? 0;
-          if (Math.abs(baseVal) > 0.5 && Math.abs(val) > 0.4) continue;
-          if (Math.abs(val) > 0.68) {
-            this.commitGamepadBinding(target.action, target.slotIndex, {
-              kind: 'axis',
-              index: a,
-              dir: val > 0 ? 1 : -1,
-            });
-            this.stopCapture();
-            this.render();
-            return;
-          }
+        this.releaseLiftedInitialButtons(gp);
+        const captured = this.detectFreshGamepadBinding(gp);
+        if (captured) {
+          this.commitGamepadBinding(target.action, target.slotIndex, captured);
+          this.stopCapture();
+          this.render();
+          return;
         }
       }
       this.captureRaf = requestAnimationFrame(pollCapture);
@@ -281,7 +286,11 @@ export class ControlsDialogController {
     this.callbacks.onChangeBindings(next);
   }
 
-  private commitGamepadBinding(action: GameAction, slotIndex: number, binding: GamepadBinding): void {
+  private commitGamepadBinding(
+    action: GameAction,
+    slotIndex: number,
+    binding: GamepadBinding,
+  ): void {
     const next = cloneBindings(this.bindings);
     const list = [...(next.gamepad[action] ?? [])];
     if (slotIndex === -1) {
@@ -317,6 +326,198 @@ export class ControlsDialogController {
     this.render();
   }
 
+  private renderGamepadTab(fam: ReturnType<typeof resolvePromptFamily>): string {
+    const presetBtns = GAMEPAD_PRESETS.map(
+      (p) => `
+        <button type="button" class="ctrl-preset-btn" data-gp-preset="${p.id}" title="${escapeAttr(p.summary)}">
+          <strong>${escapeHtml(p.label)}</strong>
+          <span>${escapeHtml(p.summary)}</span>
+        </button>`,
+    ).join('');
+
+    const rows = GAME_ACTIONS.map((act) => {
+      const list = this.bindings.gamepad[act.id] ?? [];
+      const isListening = this.capturing?.mode === 'gamepad' && this.capturing.action === act.id;
+      const chips =
+        list.length > 0
+          ? list
+              .map((b, i) => {
+                const label = formatGamepadBinding(b, fam);
+                const removeBtn =
+                  list.length > 1
+                    ? `<button type="button" class="bind-chip-x" data-rm-gp="${act.id}:${i}" aria-label="Remove ${escapeAttr(label)} from ${escapeAttr(act.label)}">×</button>`
+                    : '';
+                return `<span class="bind-chip"><span>${escapeHtml(label)}</span>${removeBtn}</span>`;
+              })
+              .join('')
+          : '<span class="muted-small">UNBOUND</span>';
+      const altBtn =
+        list.length < 3
+          ? `<button type="button" class="hud-chip-btn" data-rebind-gp="${act.id}:-1" title="Add alternate button or axis">+ ALT</button>`
+          : '';
+      return `
+        <div class="ctrl-bind-row ${isListening ? 'is-listening' : ''}">
+          <div class="ctrl-bind-info">
+            <strong>${escapeHtml(act.label)}</strong>
+            <span>${escapeHtml(act.desc)}</span>
+          </div>
+          <div class="ctrl-bind-chips">${chips}</div>
+          <div class="ctrl-bind-actions">
+            <button type="button" class="hud-chip-btn" data-rebind-gp="${act.id}:0">${isListening ? 'PRESS...' : 'REBIND'}</button>
+            ${altBtn}
+          </div>
+        </div>`;
+    }).join('');
+
+    return `
+      <div class="ctrl-live-monitor" role="status" data-gp-live-status>Scanning controllers...</div>
+      <div class="ctrl-section-label">1-CLICK CONTROLLER &amp; ACCESSIBILITY PRESETS</div>
+      <div class="ctrl-preset-grid">${presetBtns}</div>
+      <div class="ctrl-section-head">
+        <span class="ctrl-section-label">CUSTOM BUTTON &amp; AXIS MAPPING (${fam.toUpperCase()} GLYPHS)</span>
+        <button type="button" class="hud-chip-btn" data-reset-gp>RESET CONTROLLER DEFAULTS</button>
+      </div>
+      <div class="ctrl-bind-list">${rows}</div>
+      <div class="setting-hint">Menu Nav: D-Pad / L-Stick Move · Cross/A Select · Circle/B Back · L1/R1 Tabs · Options or Touchpad Pause/Resume anytime!</div>
+    `;
+  }
+
+  private renderKeyboardTab(): string {
+    const presetBtns = KEYBOARD_PRESETS.map(
+      (p) => `
+        <button type="button" class="ctrl-preset-btn" data-kb-preset="${p.id}">
+          <strong>${escapeHtml(p.label)}</strong>
+          <span>${escapeHtml(p.summary)}</span>
+        </button>`,
+    ).join('');
+
+    const rows = GAME_ACTIONS.map((act) => {
+      const list = this.bindings.keyboard[act.id] ?? [];
+      const isListening = this.capturing?.mode === 'keyboard' && this.capturing.action === act.id;
+      const chips = list
+        .map((k, i) => {
+          const label = formatKeyCode(k);
+          const removeBtn =
+            list.length > 1
+              ? `<button type="button" class="bind-chip-x" data-rm-kb="${act.id}:${i}" aria-label="Remove ${escapeAttr(label)} from ${escapeAttr(act.label)}">×</button>`
+              : '';
+          return `<span class="bind-chip"><span>${escapeHtml(label)}</span>${removeBtn}</span>`;
+        })
+        .join('');
+      const altBtn =
+        list.length < 3
+          ? `<button type="button" class="hud-chip-btn" data-rebind-kb="${act.id}:-1" title="Add alternate key">+ ALT</button>`
+          : '';
+      return `
+        <div class="ctrl-bind-row ${isListening ? 'is-listening' : ''}">
+          <div class="ctrl-bind-info">
+            <strong>${escapeHtml(act.label)}</strong>
+            <span>${escapeHtml(act.desc)}</span>
+          </div>
+          <div class="ctrl-bind-chips">${chips}</div>
+          <div class="ctrl-bind-actions">
+            <button type="button" class="hud-chip-btn" data-rebind-kb="${act.id}:0">${isListening ? 'KEY...' : 'REBIND'}</button>
+            ${altBtn}
+          </div>
+        </div>`;
+    }).join('');
+
+    return `
+      <div class="ctrl-section-label">KEYBOARD LAYOUT PRESETS (PLAYER 1)</div>
+      <div class="ctrl-preset-grid">${presetBtns}</div>
+      <div class="ctrl-section-head">
+        <span class="ctrl-section-label">CUSTOM KEY BINDINGS</span>
+        <button type="button" class="hud-chip-btn" data-reset-kb>RESET KEYBOARD DEFAULTS</button>
+      </div>
+      <div class="ctrl-bind-list">${rows}</div>
+    `;
+  }
+
+  private renderAccessibilityTab(fam: ReturnType<typeof resolvePromptFamily>): string {
+    const dzPct = Math.round(this.bindings.gamepadDeadzone * 100);
+    const sensStr = `${this.bindings.steeringSensitivity.toFixed(2)}×`;
+    const rumblePct = Math.round((this.settings.hapticsIntensity ?? 0.9) * 100);
+    const trigPct = Math.round((this.settings.triggerResistanceIntensity ?? 0.55) * 100);
+    const dsConnected = this.dsStatus.connected;
+    const dsShort =
+      this.dsStatus.transport === 'bluetooth'
+        ? 'BT'
+        : this.dsStatus.transport === 'usb'
+          ? 'USB'
+          : 'HID';
+    const dsBadge = dsConnected
+      ? `DUALSENSE ACTIVE · ${dsShort}`
+      : this.dsStatus.webHidSupported
+        ? 'WEBHID READY'
+        : 'STANDARD GAMEPAD';
+    const connectBtn = this.dsStatus.webHidSupported
+      ? `<button type="button" class="btn btn-small ${dsConnected ? 'btn-dualsense active' : 'btn-primary'}" data-lab-connect-ds>
+           ${dsConnected ? `RECONNECT DUALSENSE (${dsShort})` : 'ENABLE PS5 WEBHID HAPTICS & TRIGGERS'}
+         </button>`
+      : '';
+
+    return `
+      <div class="ctrl-section-label">DRIVING ACCESSIBILITY &amp; INPUT TUNING</div>
+      <div class="ctrl-settings-grid">
+        <div class="setting-row">
+          <label for="acc-auto-accel">Auto-Accelerate (Hands-Free Gas · Brake overrides)</label>
+          <input id="acc-auto-accel" type="checkbox" ${this.bindings.autoAccelerate ? 'checked' : ''} />
+        </div>
+        <div class="setting-row">
+          <label for="acc-invert-steer">Invert Steering Axis</label>
+          <input id="acc-invert-steer" type="checkbox" ${this.bindings.invertSteer ? 'checked' : ''} />
+        </div>
+        <div class="setting-row">
+          <label for="acc-prompt-style">Controller Button Glyphs</label>
+          <select id="acc-prompt-style">
+            <option value="auto" ${this.bindings.buttonPromptStyle === 'auto' ? 'selected' : ''}>Auto-Detect (${fam.toUpperCase()})</option>
+            <option value="playstation" ${this.bindings.buttonPromptStyle === 'playstation' ? 'selected' : ''}>PlayStation (✕ ○ □ △ · L1/R2 · Touchpad)</option>
+            <option value="xbox" ${this.bindings.buttonPromptStyle === 'xbox' ? 'selected' : ''}>Xbox / Adaptive (A B X Y · LB/RT · Menu)</option>
+            <option value="nintendo" ${this.bindings.buttonPromptStyle === 'nintendo' ? 'selected' : ''}>Nintendo Switch (B A Y X · L/ZR · +)</option>
+            <option value="generic" ${this.bindings.buttonPromptStyle === 'generic' ? 'selected' : ''}>Generic / DirectInput (BTN 0..17)</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <label for="acc-deadzone">Analog Stick Deadzone (<span data-acc-dz>${dzPct}%</span>)</label>
+          <input id="acc-deadzone" type="range" min="0.04" max="0.35" step="0.01" value="${this.bindings.gamepadDeadzone}" />
+        </div>
+        <div class="setting-row">
+          <label for="acc-sens">Steering Sensitivity (<span data-acc-sens>${sensStr}</span>)</label>
+          <input id="acc-sens" type="range" min="0.6" max="1.8" step="0.05" value="${this.bindings.steeringSensitivity}" />
+        </div>
+      </div>
+
+      <div class="ctrl-section-head">
+        <span class="ctrl-section-label">PS5 DUALSENSE &amp; HAPTICS FEEL LAB (120 HZ USB / 60 HZ BT + RGB RPM LIGHTBAR)</span>
+        <span class="ds-pill ${dsConnected ? 'ds-pill-on' : ''}">${dsBadge}</span>
+      </div>
+      <div class="ctrl-settings-grid">
+        <div class="setting-row">
+          <label for="lab-haptics-on">Enable Controller Haptics &amp; Lightbar</label>
+          <input id="lab-haptics-on" type="checkbox" ${this.settings.hapticsEnabled ? 'checked' : ''} />
+        </div>
+        <div class="setting-row">
+          <label for="lab-rumble-str">Body VCA Rumble Strength (<span data-lab-rumble>${rumblePct}%</span>)</label>
+          <input id="lab-rumble-str" type="range" min="0" max="1" step="0.05" value="${this.settings.hapticsIntensity}" />
+        </div>
+        <div class="setting-row">
+          <label for="lab-trig-str">PS5 Adaptive Trigger Weight (<span data-lab-trig>${trigPct === 0 ? 'OFF' : `${trigPct}%`}</span>)</label>
+          <input id="lab-trig-str" type="range" min="0" max="1" step="0.05" value="${this.settings.triggerResistanceIntensity ?? 0.55}" />
+        </div>
+      </div>
+      <div class="ctrl-lab-actions">
+        ${connectBtn}
+        <button type="button" class="hud-chip-btn" data-haptic-demo="curbs">TEST L/R CURBS</button>
+        <button type="button" class="hud-chip-btn" data-haptic-demo="gravel">TEST GRAVEL</button>
+        <button type="button" class="hud-chip-btn" data-haptic-demo="shift">TEST 2-STAGE SHIFT</button>
+        <button type="button" class="hud-chip-btn" data-haptic-demo="boost">TEST DRIFT BOOST</button>
+        <button type="button" class="hud-chip-btn" data-haptic-demo="impact">TEST IMPACT</button>
+        <button type="button" class="hud-chip-btn" data-haptic-demo="grip-drop">TEST TRIGGER GRIP DROP</button>
+      </div>
+      <div class="setting-hint">Hold R2 lightly while clicking "TEST TRIGGER GRIP DROP" to feel the 10-zone hydraulic pedal soften when tires break traction!</div>
+    `;
+  }
+
   render(): void {
     const pad = this.getActiveGamepad();
     const fam = resolvePromptFamily(this.bindings.buttonPromptStyle, pad?.id);
@@ -336,184 +537,12 @@ export class ControlsDialogController {
          </div>`
       : '';
 
-    let contentHtml = '';
-
-    if (this.activeTab === 'gamepad') {
-      const presetBtns = GAMEPAD_PRESETS.map(
-        (p) => `
-          <button type="button" class="ctrl-preset-btn" data-gp-preset="${p.id}" title="${escapeAttr(p.summary)}">
-            <strong>${escapeHtml(p.label)}</strong>
-            <span>${escapeHtml(p.summary)}</span>
-          </button>`,
-      ).join('');
-
-      const rows = GAME_ACTIONS.map((act) => {
-        const list = this.bindings.gamepad[act.id] ?? [];
-        const isListening = this.capturing?.mode === 'gamepad' && this.capturing.action === act.id;
-        const chips =
-          list.length > 0
-            ? list
-                .map(
-                  (b, i) => `
-                  <span class="bind-chip">
-                    <span>${escapeHtml(formatGamepadBinding(b, fam))}</span>
-                    ${
-                      list.length > 1
-                        ? `<button type="button" class="bind-chip-x" data-rm-gp="${act.id}:${i}" aria-label="Remove ${escapeAttr(formatGamepadBinding(b, fam))} from ${escapeAttr(act.label)}">×</button>`
-                        : ''
-                    }
-                  </span>`,
-                )
-                .join('')
-            : '<span class="muted-small">UNBOUND</span>';
-        return `
-          <div class="ctrl-bind-row ${isListening ? 'is-listening' : ''}">
-            <div class="ctrl-bind-info">
-              <strong>${escapeHtml(act.label)}</strong>
-              <span>${escapeHtml(act.desc)}</span>
-            </div>
-            <div class="ctrl-bind-chips">${chips}</div>
-            <div class="ctrl-bind-actions">
-              <button type="button" class="hud-chip-btn" data-rebind-gp="${act.id}:0">${isListening ? 'PRESS...' : 'REBIND'}</button>
-              ${list.length < 3 ? `<button type="button" class="hud-chip-btn" data-rebind-gp="${act.id}:-1" title="Add alternate button or axis">+ ALT</button>` : ''}
-            </div>
-          </div>`;
-      }).join('');
-
-      contentHtml = `
-        <div class="ctrl-live-monitor" role="status" data-gp-live-status>Scanning controllers...</div>
-        <div class="ctrl-section-label">1-CLICK CONTROLLER &amp; ACCESSIBILITY PRESETS</div>
-        <div class="ctrl-preset-grid">${presetBtns}</div>
-        <div class="ctrl-section-head">
-          <span class="ctrl-section-label">CUSTOM BUTTON &amp; AXIS MAPPING (${fam.toUpperCase()} GLYPHS)</span>
-          <button type="button" class="hud-chip-btn" data-reset-gp>RESET CONTROLLER DEFAULTS</button>
-        </div>
-        <div class="ctrl-bind-list">${rows}</div>
-        <div class="setting-hint">Menu Nav: D-Pad / L-Stick Move · Cross/A Select · Circle/B Back · L1/R1 Tabs · Options or Touchpad Pause/Resume anytime!</div>
-      `;
-    } else if (this.activeTab === 'keyboard') {
-      const presetBtns = KEYBOARD_PRESETS.map(
-        (p) => `
-          <button type="button" class="ctrl-preset-btn" data-kb-preset="${p.id}">
-            <strong>${escapeHtml(p.label)}</strong>
-            <span>${escapeHtml(p.summary)}</span>
-          </button>`,
-      ).join('');
-
-      const rows = GAME_ACTIONS.map((act) => {
-        const list = this.bindings.keyboard[act.id] ?? [];
-        const isListening = this.capturing?.mode === 'keyboard' && this.capturing.action === act.id;
-        const chips = list
-          .map(
-            (k, i) => `
-            <span class="bind-chip">
-              <span>${escapeHtml(formatKeyCode(k))}</span>
-              ${
-                list.length > 1
-                  ? `<button type="button" class="bind-chip-x" data-rm-kb="${act.id}:${i}" aria-label="Remove ${escapeAttr(formatKeyCode(k))} from ${escapeAttr(act.label)}">×</button>`
-                  : ''
-              }
-            </span>`,
-          )
-          .join('');
-        return `
-          <div class="ctrl-bind-row ${isListening ? 'is-listening' : ''}">
-            <div class="ctrl-bind-info">
-              <strong>${escapeHtml(act.label)}</strong>
-              <span>${escapeHtml(act.desc)}</span>
-            </div>
-            <div class="ctrl-bind-chips">${chips}</div>
-            <div class="ctrl-bind-actions">
-              <button type="button" class="hud-chip-btn" data-rebind-kb="${act.id}:0">${isListening ? 'KEY...' : 'REBIND'}</button>
-              ${list.length < 3 ? `<button type="button" class="hud-chip-btn" data-rebind-kb="${act.id}:-1" title="Add alternate key">+ ALT</button>` : ''}
-            </div>
-          </div>`;
-      }).join('');
-
-      contentHtml = `
-        <div class="ctrl-section-label">KEYBOARD LAYOUT PRESETS (PLAYER 1)</div>
-        <div class="ctrl-preset-grid">${presetBtns}</div>
-        <div class="ctrl-section-head">
-          <span class="ctrl-section-label">CUSTOM KEY BINDINGS</span>
-          <button type="button" class="hud-chip-btn" data-reset-kb>RESET KEYBOARD DEFAULTS</button>
-        </div>
-        <div class="ctrl-bind-list">${rows}</div>
-      `;
-    } else {
-      const dzPct = Math.round(this.bindings.gamepadDeadzone * 100);
-      const sensStr = `${this.bindings.steeringSensitivity.toFixed(2)}×`;
-      const rumblePct = Math.round((this.settings.hapticsIntensity ?? 0.9) * 100);
-      const trigPct = Math.round((this.settings.triggerResistanceIntensity ?? 0.55) * 100);
-      const dsConnected = this.dsStatus.connected;
-      const dsShort = this.dsStatus.transport === 'bluetooth' ? 'BT' : this.dsStatus.transport === 'usb' ? 'USB' : 'HID';
-
-      contentHtml = `
-        <div class="ctrl-section-label">DRIVING ACCESSIBILITY &amp; INPUT TUNING</div>
-        <div class="ctrl-settings-grid">
-          <div class="setting-row">
-            <label for="acc-auto-accel">Auto-Accelerate (Hands-Free Gas · Brake overrides)</label>
-            <input id="acc-auto-accel" type="checkbox" ${this.bindings.autoAccelerate ? 'checked' : ''} />
-          </div>
-          <div class="setting-row">
-            <label for="acc-invert-steer">Invert Steering Axis</label>
-            <input id="acc-invert-steer" type="checkbox" ${this.bindings.invertSteer ? 'checked' : ''} />
-          </div>
-          <div class="setting-row">
-            <label for="acc-prompt-style">Controller Button Glyphs</label>
-            <select id="acc-prompt-style">
-              <option value="auto" ${this.bindings.buttonPromptStyle === 'auto' ? 'selected' : ''}>Auto-Detect (${fam.toUpperCase()})</option>
-              <option value="playstation" ${this.bindings.buttonPromptStyle === 'playstation' ? 'selected' : ''}>PlayStation (✕ ○ □ △ · L1/R2 · Touchpad)</option>
-              <option value="xbox" ${this.bindings.buttonPromptStyle === 'xbox' ? 'selected' : ''}>Xbox / Adaptive (A B X Y · LB/RT · Menu)</option>
-              <option value="nintendo" ${this.bindings.buttonPromptStyle === 'nintendo' ? 'selected' : ''}>Nintendo Switch (B A Y X · L/ZR · +)</option>
-              <option value="generic" ${this.bindings.buttonPromptStyle === 'generic' ? 'selected' : ''}>Generic / DirectInput (BTN 0..17)</option>
-            </select>
-          </div>
-          <div class="setting-row">
-            <label for="acc-deadzone">Analog Stick Deadzone (<span data-acc-dz>${dzPct}%</span>)</label>
-            <input id="acc-deadzone" type="range" min="0.04" max="0.35" step="0.01" value="${this.bindings.gamepadDeadzone}" />
-          </div>
-          <div class="setting-row">
-            <label for="acc-sens">Steering Sensitivity (<span data-acc-sens>${sensStr}</span>)</label>
-            <input id="acc-sens" type="range" min="0.6" max="1.8" step="0.05" value="${this.bindings.steeringSensitivity}" />
-          </div>
-        </div>
-
-        <div class="ctrl-section-head">
-          <span class="ctrl-section-label">PS5 DUALSENSE &amp; HAPTICS FEEL LAB (120 HZ USB / 60 HZ BT + RGB RPM LIGHTBAR)</span>
-          <span class="ds-pill ${dsConnected ? 'ds-pill-on' : ''}">${dsConnected ? `DUALSENSE ACTIVE · ${dsShort}` : this.dsStatus.webHidSupported ? 'WEBHID READY' : 'STANDARD GAMEPAD'}</span>
-        </div>
-        <div class="ctrl-settings-grid">
-          <div class="setting-row">
-            <label for="lab-haptics-on">Enable Controller Haptics &amp; Lightbar</label>
-            <input id="lab-haptics-on" type="checkbox" ${this.settings.hapticsEnabled ? 'checked' : ''} />
-          </div>
-          <div class="setting-row">
-            <label for="lab-rumble-str">Body VCA Rumble Strength (<span data-lab-rumble>${rumblePct}%</span>)</label>
-            <input id="lab-rumble-str" type="range" min="0" max="1" step="0.05" value="${this.settings.hapticsIntensity}" />
-          </div>
-          <div class="setting-row">
-            <label for="lab-trig-str">PS5 Adaptive Trigger Weight (<span data-lab-trig>${trigPct === 0 ? 'OFF' : `${trigPct}%`}</span>)</label>
-            <input id="lab-trig-str" type="range" min="0" max="1" step="0.05" value="${this.settings.triggerResistanceIntensity ?? 0.55}" />
-          </div>
-        </div>
-        <div class="ctrl-lab-actions">
-          ${
-            this.dsStatus.webHidSupported
-              ? `<button type="button" class="btn btn-small ${dsConnected ? 'btn-dualsense active' : 'btn-primary'}" data-lab-connect-ds>
-                  ${dsConnected ? `RECONNECT DUALSENSE (${dsShort})` : 'ENABLE PS5 WEBHID HAPTICS & TRIGGERS'}
-                </button>`
-              : ''
-          }
-          <button type="button" class="hud-chip-btn" data-haptic-demo="curbs">TEST L/R CURBS</button>
-          <button type="button" class="hud-chip-btn" data-haptic-demo="gravel">TEST GRAVEL</button>
-          <button type="button" class="hud-chip-btn" data-haptic-demo="shift">TEST 2-STAGE SHIFT</button>
-          <button type="button" class="hud-chip-btn" data-haptic-demo="boost">TEST DRIFT BOOST</button>
-          <button type="button" class="hud-chip-btn" data-haptic-demo="impact">TEST IMPACT</button>
-          <button type="button" class="hud-chip-btn" data-haptic-demo="grip-drop">TEST TRIGGER GRIP DROP</button>
-        </div>
-        <div class="setting-hint">Hold R2 lightly while clicking "TEST TRIGGER GRIP DROP" to feel the 10-zone hydraulic pedal soften when tires break traction!</div>
-      `;
-    }
+    const contentHtml =
+      this.activeTab === 'gamepad'
+        ? this.renderGamepadTab(fam)
+        : this.activeTab === 'keyboard'
+          ? this.renderKeyboardTab()
+          : this.renderAccessibilityTab(fam);
 
     this.body.innerHTML = `${tabBar}${captureBanner}${contentHtml}`;
     this.bindEvents();
@@ -543,7 +572,10 @@ export class ControlsDialogController {
 
     this.body.querySelectorAll<HTMLButtonElement>('[data-kb-preset]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.bindings = applyKeyboardPreset(this.bindings, btn.dataset.kbPreset as KeyboardPresetId);
+        this.bindings = applyKeyboardPreset(
+          this.bindings,
+          btn.dataset.kbPreset as KeyboardPresetId,
+        );
         this.callbacks.onChangeBindings(this.bindings);
         this.render();
       });
@@ -566,14 +598,22 @@ export class ControlsDialogController {
     this.body.querySelectorAll<HTMLButtonElement>('[data-rebind-gp]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const [action, slotStr] = btn.dataset.rebindGp!.split(':');
-        this.startCapture({ mode: 'gamepad', action: action as GameAction, slotIndex: Number(slotStr) });
+        this.startCapture({
+          mode: 'gamepad',
+          action: action as GameAction,
+          slotIndex: Number(slotStr),
+        });
       });
     });
 
     this.body.querySelectorAll<HTMLButtonElement>('[data-rebind-kb]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const [action, slotStr] = btn.dataset.rebindKb!.split(':');
-        this.startCapture({ mode: 'keyboard', action: action as GameAction, slotIndex: Number(slotStr) });
+        this.startCapture({
+          mode: 'keyboard',
+          action: action as GameAction,
+          slotIndex: Number(slotStr),
+        });
       });
     });
 
@@ -592,21 +632,30 @@ export class ControlsDialogController {
     });
 
     // Accessibility & Haptics Lab bindings
-    this.body.querySelector<HTMLInputElement>('#acc-auto-accel')?.addEventListener('change', (e) => {
-      this.bindings = { ...this.bindings, autoAccelerate: (e.target as HTMLInputElement).checked };
-      this.callbacks.onChangeBindings(this.bindings);
-    });
-    this.body.querySelector<HTMLInputElement>('#acc-invert-steer')?.addEventListener('change', (e) => {
-      this.bindings = { ...this.bindings, invertSteer: (e.target as HTMLInputElement).checked };
-      this.callbacks.onChangeBindings(this.bindings);
-    });
-    this.body.querySelector<HTMLSelectElement>('#acc-prompt-style')?.addEventListener('change', (e) => {
-      this.bindings = {
-        ...this.bindings,
-        buttonPromptStyle: (e.target as HTMLSelectElement).value as ButtonPromptStyle,
-      };
-      this.callbacks.onChangeBindings(this.bindings);
-    });
+    this.body
+      .querySelector<HTMLInputElement>('#acc-auto-accel')
+      ?.addEventListener('change', (e) => {
+        this.bindings = {
+          ...this.bindings,
+          autoAccelerate: (e.target as HTMLInputElement).checked,
+        };
+        this.callbacks.onChangeBindings(this.bindings);
+      });
+    this.body
+      .querySelector<HTMLInputElement>('#acc-invert-steer')
+      ?.addEventListener('change', (e) => {
+        this.bindings = { ...this.bindings, invertSteer: (e.target as HTMLInputElement).checked };
+        this.callbacks.onChangeBindings(this.bindings);
+      });
+    this.body
+      .querySelector<HTMLSelectElement>('#acc-prompt-style')
+      ?.addEventListener('change', (e) => {
+        this.bindings = {
+          ...this.bindings,
+          buttonPromptStyle: (e.target as HTMLSelectElement).value as ButtonPromptStyle,
+        };
+        this.callbacks.onChangeBindings(this.bindings);
+      });
     const dzSpan = this.body.querySelector<HTMLElement>('[data-acc-dz]');
     this.body.querySelector<HTMLInputElement>('#acc-deadzone')?.addEventListener('input', (e) => {
       const val = Number((e.target as HTMLInputElement).value);
@@ -622,11 +671,13 @@ export class ControlsDialogController {
       this.callbacks.onChangeBindings(this.bindings);
     });
 
-    this.body.querySelector<HTMLInputElement>('#lab-haptics-on')?.addEventListener('change', (e) => {
-      const val = (e.target as HTMLInputElement).checked;
-      this.settings.hapticsEnabled = val;
-      this.callbacks.onUpdateSettings({ hapticsEnabled: val });
-    });
+    this.body
+      .querySelector<HTMLInputElement>('#lab-haptics-on')
+      ?.addEventListener('change', (e) => {
+        const val = (e.target as HTMLInputElement).checked;
+        this.settings.hapticsEnabled = val;
+        this.callbacks.onUpdateSettings({ hapticsEnabled: val });
+      });
     const rumSpan = this.body.querySelector<HTMLElement>('[data-lab-rumble]');
     this.body.querySelector<HTMLInputElement>('#lab-rumble-str')?.addEventListener('input', (e) => {
       const val = Number((e.target as HTMLInputElement).value);
@@ -638,7 +689,8 @@ export class ControlsDialogController {
     this.body.querySelector<HTMLInputElement>('#lab-trig-str')?.addEventListener('input', (e) => {
       const val = Number((e.target as HTMLInputElement).value);
       this.settings.triggerResistanceIntensity = val;
-      if (trSpan) trSpan.textContent = Math.round(val * 100) === 0 ? 'OFF' : `${Math.round(val * 100)}%`;
+      if (trSpan)
+        trSpan.textContent = Math.round(val * 100) === 0 ? 'OFF' : `${Math.round(val * 100)}%`;
       this.callbacks.onUpdateSettings({ triggerResistanceIntensity: val });
     });
 

@@ -17,7 +17,13 @@ import type {
   TrackThemeId,
   TunnelFeature,
 } from '../sim/types';
-import { crc32 } from './ghostCodec';
+import {
+  crc32,
+  deflateRaw,
+  fromBase64Url,
+  inflateRawBounded,
+  toBase64Url,
+} from '../sim/codecUtils';
 
 export const ATPROTO_TRACK_NSID = 'com.mike10010100.blueskycircuit.track';
 export const TRACK_CODE_PREFIX = 'BSCT1:';
@@ -88,90 +94,20 @@ function round3(v: number): number {
 }
 
 function cleanText(raw: unknown, maxLen: number, fallback: string): string {
-  const cleaned = String(raw ?? '')
+  const str = typeof raw === 'string' ? raw : typeof raw === 'number' ? String(raw) : '';
+  const cleaned = str
     .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069<>]/g, '')
     .trim()
     .slice(0, maxLen);
   return cleaned || fallback;
 }
 
-function toBase64Url(bytes: Uint8Array): string {
-  let bin = '';
-  for (let i = 0; i < bytes.length; i++) {
-    bin += String.fromCharCode(bytes[i]);
-  }
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
-
-function fromBase64Url(str: string): Uint8Array {
-  const cleaned = str.replace(/\s+/g, '');
-  if (!/^[A-Za-z0-9_-]+$/.test(cleaned)) {
-    throw new Error('Track code contains invalid Base64URL characters');
-  }
-  const padLen = (4 - (cleaned.length % 4)) % 4;
-  const b64 = cleaned.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat(padLen);
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    out[i] = bin.charCodeAt(i);
-  }
-  return out;
-}
-
 async function compressRaw(input: Uint8Array): Promise<{ bytes: Uint8Array; compressed: boolean }> {
-  if (typeof CompressionStream === 'undefined') {
-    return { bytes: input, compressed: false };
-  }
-  try {
-    const cs = new CompressionStream('deflate-raw');
-    const writer = cs.writable.getWriter();
-    const copy = new Uint8Array(input.byteLength);
-    copy.set(input);
-    const writePromise = writer.write(copy).then(() => writer.close());
-    const resp = new Response(cs.readable);
-    const out = new Uint8Array(await resp.arrayBuffer());
-    await writePromise;
-    return out.byteLength < input.byteLength ? { bytes: out, compressed: true } : { bytes: input, compressed: false };
-  } catch {
-    return { bytes: input, compressed: false };
-  }
+  return deflateRaw(input, true);
 }
 
 async function decompressRaw(input: Uint8Array, maxBytes: number): Promise<Uint8Array> {
-  if (typeof DecompressionStream === 'undefined') {
-    throw new Error('Browser DecompressionStream unavailable');
-  }
-  const ds = new DecompressionStream('deflate-raw');
-  const writer = ds.writable.getWriter();
-  const copy = new Uint8Array(input.byteLength);
-  copy.set(input);
-  const writePromise = writer.write(copy).then(() => writer.close());
-  const reader = ds.readable.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value) {
-        total += value.byteLength;
-        if (total > maxBytes) {
-          throw new Error('Decompressed track payload exceeded safety cap');
-        }
-        chunks.push(value);
-      }
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
-  await writePromise.catch(() => {});
-  const merged = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) {
-    merged.set(c, off);
-    off += c.byteLength;
-  }
-  return merged;
+  return inflateRawBounded(input, maxBytes, 'Decompressed track payload exceeded safety cap');
 }
 
 function sanitizeControlPoints(raw: unknown): TrackControlPoint[] | null {
@@ -187,13 +123,9 @@ function sanitizeControlPoints(raw: unknown): TrackControlPoint[] | null {
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
     if (Math.abs(x) > 1800 || Math.abs(z) > 1800 || y < -15 || y > 220) return null;
     const width =
-      typeof p.width === 'number' && Number.isFinite(p.width)
-        ? round1(clamp(p.width, 16, 38))
-        : 22;
+      typeof p.width === 'number' && Number.isFinite(p.width) ? round1(clamp(p.width, 16, 38)) : 22;
     const bank =
-      typeof p.bank === 'number' && Number.isFinite(p.bank)
-        ? round1(clamp(p.bank, -78, 78))
-        : 0;
+      typeof p.bank === 'number' && Number.isFinite(p.bank) ? round1(clamp(p.bank, -78, 78)) : 0;
     let loopRadius: number | undefined;
     if (typeof p.loopRadius === 'number' && Number.isFinite(p.loopRadius) && p.loopRadius > 0) {
       loopCount++;
@@ -212,189 +144,263 @@ function sanitizeControlPoints(raw: unknown): TrackControlPoint[] | null {
   return out;
 }
 
+const VALID_SPLIT_DIVIDER_STYLES = new Set(['concrete', 'neon-island', 'canyon-rock', 'ice-ridge']);
+const VALID_TUNNEL_STYLES = new Set([
+  'neon-cyber',
+  'underwater-glass',
+  'alpine-bore',
+  'crystal-cavern',
+]);
+const VALID_SMASH_GATE_STYLES = new Set(['foam-chevron', 'neon-glass', 'rally-crates']);
+
+function asFiniteFracRange(
+  item: unknown,
+): (Record<string, unknown> & { startFrac: number; endFrac: number }) | null {
+  if (!item || typeof item !== 'object') return null;
+  const o = item as Record<string, unknown>;
+  if (typeof o.startFrac !== 'number' || typeof o.endFrac !== 'number') return null;
+  if (!Number.isFinite(o.startFrac) || !Number.isFinite(o.endFrac)) return null;
+  return o as Record<string, unknown> & { startFrac: number; endFrac: number };
+}
+
+function sanitizeBoostPads(raw: unknown): BoostPadFeature[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const arr: BoostPadFeature[] = [];
+  for (const item of raw.slice(0, 10)) {
+    const o = asFiniteFracRange(item);
+    if (!o) continue;
+    arr.push({
+      startFrac: round3(clamp(o.startFrac, 0.01, 0.98)),
+      endFrac: round3(clamp(o.endFrac, 0.02, 0.99)),
+      dCenter: round1(clamp(Number(o.dCenter) || 0, -14, 14)),
+      halfWidth: round1(clamp(Number(o.halfWidth) || 5.5, 2.5, 11)),
+      boostSpeed: round1(clamp(Number(o.boostSpeed) || 17, 10, 22)),
+      duration: round3(clamp(Number(o.duration) || 1.5, 0.6, 2.5)),
+    });
+  }
+  return arr.length > 0 ? arr : undefined;
+}
+
+function sanitizeKickerRamps(raw: unknown): KickerRampFeature[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const arr: KickerRampFeature[] = [];
+  for (const item of raw.slice(0, 8)) {
+    const o = asFiniteFracRange(item);
+    if (!o) continue;
+    arr.push({
+      startFrac: round3(clamp(o.startFrac, 0.01, 0.98)),
+      endFrac: round3(clamp(o.endFrac, 0.02, 0.99)),
+      dCenter: round1(clamp(Number(o.dCenter) || 0, -12, 12)),
+      halfWidth: round1(clamp(Number(o.halfWidth) || 8.5, 3, 12)),
+      height: round1(clamp(Number(o.height) || 3.2, 1.5, 5.2)),
+      launchVy: round1(clamp(Number(o.launchVy) || 14.5, 8, 18)),
+      ...(o.isShortcut ? { isShortcut: true } : {}),
+    });
+  }
+  return arr.length > 0 ? arr : undefined;
+}
+
+function sanitizeChasmGaps(raw: unknown): ChasmGapFeature[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const arr: ChasmGapFeature[] = [];
+  for (const item of raw.slice(0, 4)) {
+    const o = asFiniteFracRange(item);
+    if (!o) continue;
+    const bypassSide =
+      o.bypassSide === 'left' || o.bypassSide === 'right' ? o.bypassSide : undefined;
+    arr.push({
+      startFrac: round3(clamp(o.startFrac, 0.02, 0.96)),
+      endFrac: round3(clamp(o.endFrac, 0.03, 0.98)),
+      ...(bypassSide
+        ? { bypassSide, bypassWidth: round1(clamp(Number(o.bypassWidth) || 5.4, 4.2, 8)) }
+        : {}),
+      dropDepth: round1(clamp(Number(o.dropDepth) || 2.8, 2.0, 5.0)),
+    });
+  }
+  return arr.length > 0 ? arr : undefined;
+}
+
+function sanitizeSplitDividers(raw: unknown): SplitDividerFeature[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const arr: SplitDividerFeature[] = [];
+  for (const item of raw.slice(0, 4)) {
+    const o = asFiniteFracRange(item);
+    if (!o) continue;
+    const style = (
+      typeof o.style === 'string' && VALID_SPLIT_DIVIDER_STYLES.has(o.style) ? o.style : 'concrete'
+    ) as SplitDividerFeature['style'];
+    arr.push({
+      startFrac: round3(clamp(o.startFrac, 0.03, 0.95)),
+      endFrac: round3(clamp(o.endFrac, 0.05, 0.98)),
+      dCenter: round1(clamp(Number(o.dCenter) || 0, -6, 6)),
+      halfWidth: round1(clamp(Number(o.halfWidth) || 3.2, 1.8, 5.0)),
+      style,
+    });
+  }
+  return arr.length > 0 ? arr : undefined;
+}
+
+function sanitizeTunnels(raw: unknown): TunnelFeature[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const arr: TunnelFeature[] = [];
+  for (const item of raw.slice(0, 4)) {
+    const o = asFiniteFracRange(item);
+    if (!o) continue;
+    const style = (
+      typeof o.style === 'string' && VALID_TUNNEL_STYLES.has(o.style) ? o.style : 'neon-cyber'
+    ) as TunnelFeature['style'];
+    arr.push({
+      startFrac: round3(clamp(o.startFrac, 0.02, 0.95)),
+      endFrac: round3(clamp(o.endFrac, 0.04, 0.98)),
+      style,
+      height: round1(clamp(Number(o.height) || 11.5, 9, 16)),
+    });
+  }
+  return arr.length > 0 ? arr : undefined;
+}
+
+function sanitizeDrawbridges(raw: unknown): DrawbridgeFeature[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const arr: DrawbridgeFeature[] = [];
+  for (const item of raw.slice(0, 4)) {
+    const o = asFiniteFracRange(item);
+    if (!o) continue;
+    const bypassSide =
+      o.bypassSide === 'left' || o.bypassSide === 'right' ? o.bypassSide : undefined;
+    arr.push({
+      startFrac: round3(clamp(o.startFrac, 0.02, 0.95)),
+      endFrac: round3(clamp(o.endFrac, 0.04, 0.98)),
+      cycleSec: round1(clamp(Number(o.cycleSec) || 12, 6, 22)),
+      phaseSec: round1(
+        clamp(
+          typeof o.phaseSec === 'number' && Number.isFinite(o.phaseSec) ? o.phaseSec : 1.5,
+          0,
+          22,
+        ),
+      ),
+      maxAngleDeg: round1(clamp(Number(o.maxAngleDeg) || 30, 16, 36)),
+      ...(bypassSide
+        ? { bypassSide, bypassWidth: round1(clamp(Number(o.bypassWidth) || 5.8, 4.5, 8)) }
+        : {}),
+    });
+  }
+  return arr.length > 0 ? arr : undefined;
+}
+
+function sanitizeSmashGates(raw: unknown): SmashGateFeature[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const arr: SmashGateFeature[] = [];
+  for (const item of raw.slice(0, 12)) {
+    if (!item || typeof item !== 'object') continue;
+    const o = item as Record<string, unknown>;
+    if (typeof o.sFrac !== 'number' || !Number.isFinite(o.sFrac)) continue;
+    const style = (
+      typeof o.style === 'string' && VALID_SMASH_GATE_STYLES.has(o.style) ? o.style : 'foam-chevron'
+    ) as SmashGateFeature['style'];
+    arr.push({
+      sFrac: round3(clamp(o.sFrac, 0.02, 0.98)),
+      dCenter: round1(clamp(Number(o.dCenter) || 0, -14, 14)),
+      halfWidth: round1(clamp(Number(o.halfWidth) || 5.0, 2.5, 10)),
+      style,
+      boostBonus: round3(
+        clamp(
+          typeof o.boostBonus === 'number' && Number.isFinite(o.boostBonus) ? o.boostBonus : 0.5,
+          0,
+          1.0,
+        ),
+      ),
+    });
+  }
+  return arr.length > 0 ? arr : undefined;
+}
+
+function sanitizeHazardItem(item: unknown): TrackHazardFeature | null {
+  if (!item || typeof item !== 'object') return null;
+  const o = item as Record<string, unknown>;
+  if (
+    o.kind === 'puddle' &&
+    typeof o.startFrac === 'number' &&
+    Number.isFinite(o.startFrac) &&
+    typeof o.endFrac === 'number' &&
+    Number.isFinite(o.endFrac)
+  ) {
+    return {
+      kind: 'puddle',
+      startFrac: round3(clamp(o.startFrac, 0.02, 0.96)),
+      endFrac: round3(clamp(o.endFrac, 0.03, 0.98)),
+      dCenter: round1(clamp(Number(o.dCenter) || 0, -12, 12)),
+      halfWidth: round1(clamp(Number(o.halfWidth) || 4.8, 2.5, 9)),
+    };
+  }
+  if (
+    o.kind === 'crosswind' &&
+    typeof o.startFrac === 'number' &&
+    Number.isFinite(o.startFrac) &&
+    typeof o.endFrac === 'number' &&
+    Number.isFinite(o.endFrac)
+  ) {
+    return {
+      kind: 'crosswind',
+      startFrac: round3(clamp(o.startFrac, 0.02, 0.96)),
+      endFrac: round3(clamp(o.endFrac, 0.04, 0.98)),
+      strength: round1(clamp(Number(o.strength) || 9.5, -14, 14)),
+      cycleSec: round1(clamp(Number(o.cycleSec) || 5.0, 2.5, 14)),
+      phaseSec: round1(clamp(Number(o.phaseSec) || 0, 0, 14)),
+    };
+  }
+  if (o.kind === 'sweeper' && typeof o.sFrac === 'number' && Number.isFinite(o.sFrac)) {
+    const style = o.style === 'crane' || o.style === 'drone' ? o.style : 'laser';
+    return {
+      kind: 'sweeper',
+      sFrac: round3(clamp(o.sFrac, 0.03, 0.97)),
+      sweepHalfSpan: round1(clamp(Number(o.sweepHalfSpan) || 6.5, 2.5, 12)),
+      barHalfWidth: round1(clamp(Number(o.barHalfWidth) || 2.2, 1.2, 4.0)),
+      cycleSec: round1(clamp(Number(o.cycleSec) || 4.5, 2.4, 10)),
+      phaseSec: round1(clamp(Number(o.phaseSec) || 0, 0, 10)),
+      style,
+    };
+  }
+  return null;
+}
+
+function sanitizeHazards(raw: unknown): TrackHazardFeature[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const arr: TrackHazardFeature[] = [];
+  for (const item of raw.slice(0, 12)) {
+    const hazard = sanitizeHazardItem(item);
+    if (hazard) arr.push(hazard);
+  }
+  return arr.length > 0 ? arr : undefined;
+}
+
 function sanitizeStuntFeatures(raw: unknown): TrackStuntFeatures {
   const out: TrackStuntFeatures = {};
   if (!raw || typeof raw !== 'object') return out;
   const f = raw as Record<string, unknown>;
 
-  if (Array.isArray(f.boostPads)) {
-    const arr: BoostPadFeature[] = [];
-    for (const item of f.boostPads.slice(0, 10)) {
-      if (!item || typeof item !== 'object') continue;
-      const o = item as Record<string, unknown>;
-      if (typeof o.startFrac !== 'number' || typeof o.endFrac !== 'number') continue;
-      if (!Number.isFinite(o.startFrac) || !Number.isFinite(o.endFrac)) continue;
-      arr.push({
-        startFrac: round3(clamp(o.startFrac, 0.01, 0.98)),
-        endFrac: round3(clamp(o.endFrac, 0.02, 0.99)),
-        dCenter: round1(clamp(Number(o.dCenter) || 0, -14, 14)),
-        halfWidth: round1(clamp(Number(o.halfWidth) || 5.5, 2.5, 11)),
-        boostSpeed: round1(clamp(Number(o.boostSpeed) || 17, 10, 22)),
-        duration: round3(clamp(Number(o.duration) || 1.5, 0.6, 2.5)),
-      });
-    }
-    if (arr.length > 0) out.boostPads = arr;
-  }
+  const boostPads = sanitizeBoostPads(f.boostPads);
+  if (boostPads) out.boostPads = boostPads;
 
-  if (Array.isArray(f.ramps)) {
-    const arr: KickerRampFeature[] = [];
-    for (const item of f.ramps.slice(0, 8)) {
-      if (!item || typeof item !== 'object') continue;
-      const o = item as Record<string, unknown>;
-      if (typeof o.startFrac !== 'number' || typeof o.endFrac !== 'number') continue;
-      if (!Number.isFinite(o.startFrac) || !Number.isFinite(o.endFrac)) continue;
-      arr.push({
-        startFrac: round3(clamp(o.startFrac, 0.01, 0.98)),
-        endFrac: round3(clamp(o.endFrac, 0.02, 0.99)),
-        dCenter: round1(clamp(Number(o.dCenter) || 0, -12, 12)),
-        halfWidth: round1(clamp(Number(o.halfWidth) || 8.5, 3, 12)),
-        height: round1(clamp(Number(o.height) || 3.2, 1.5, 5.2)),
-        launchVy: round1(clamp(Number(o.launchVy) || 14.5, 8, 18)),
-        ...(o.isShortcut ? { isShortcut: true } : {}),
-      });
-    }
-    if (arr.length > 0) out.ramps = arr;
-  }
+  const ramps = sanitizeKickerRamps(f.ramps);
+  if (ramps) out.ramps = ramps;
 
-  if (Array.isArray(f.gaps)) {
-    const arr: ChasmGapFeature[] = [];
-    for (const item of f.gaps.slice(0, 4)) {
-      if (!item || typeof item !== 'object') continue;
-      const o = item as Record<string, unknown>;
-      if (typeof o.startFrac !== 'number' || typeof o.endFrac !== 'number') continue;
-      if (!Number.isFinite(o.startFrac) || !Number.isFinite(o.endFrac)) continue;
-      const bypassSide = o.bypassSide === 'left' || o.bypassSide === 'right' ? o.bypassSide : undefined;
-      arr.push({
-        startFrac: round3(clamp(o.startFrac, 0.02, 0.96)),
-        endFrac: round3(clamp(o.endFrac, 0.03, 0.98)),
-        ...(bypassSide ? { bypassSide, bypassWidth: round1(clamp(Number(o.bypassWidth) || 5.4, 4.2, 8)) } : {}),
-        dropDepth: round1(clamp(Number(o.dropDepth) || 2.8, 2.0, 5.0)),
-      });
-    }
-    if (arr.length > 0) out.gaps = arr;
-  }
+  const gaps = sanitizeChasmGaps(f.gaps);
+  if (gaps) out.gaps = gaps;
 
-  if (Array.isArray(f.splitDividers)) {
-    const arr: SplitDividerFeature[] = [];
-    const styles = new Set(['concrete', 'neon-island', 'canyon-rock', 'ice-ridge']);
-    for (const item of f.splitDividers.slice(0, 4)) {
-      if (!item || typeof item !== 'object') continue;
-      const o = item as Record<string, unknown>;
-      if (typeof o.startFrac !== 'number' || typeof o.endFrac !== 'number') continue;
-      if (!Number.isFinite(o.startFrac) || !Number.isFinite(o.endFrac)) continue;
-      const style = (typeof o.style === 'string' && styles.has(o.style)
-        ? o.style
-        : 'concrete') as SplitDividerFeature['style'];
-      arr.push({
-        startFrac: round3(clamp(o.startFrac, 0.03, 0.95)),
-        endFrac: round3(clamp(o.endFrac, 0.05, 0.98)),
-        dCenter: round1(clamp(Number(o.dCenter) || 0, -6, 6)),
-        halfWidth: round1(clamp(Number(o.halfWidth) || 3.2, 1.8, 5.0)),
-        style,
-      });
-    }
-    if (arr.length > 0) out.splitDividers = arr;
-  }
+  const splitDividers = sanitizeSplitDividers(f.splitDividers);
+  if (splitDividers) out.splitDividers = splitDividers;
 
-  if (Array.isArray(f.tunnels)) {
-    const arr: TunnelFeature[] = [];
-    const styles = new Set(['neon-cyber', 'underwater-glass', 'alpine-bore', 'crystal-cavern']);
-    for (const item of f.tunnels.slice(0, 4)) {
-      if (!item || typeof item !== 'object') continue;
-      const o = item as Record<string, unknown>;
-      if (typeof o.startFrac !== 'number' || typeof o.endFrac !== 'number') continue;
-      if (!Number.isFinite(o.startFrac) || !Number.isFinite(o.endFrac)) continue;
-      const style = (typeof o.style === 'string' && styles.has(o.style)
-        ? o.style
-        : 'neon-cyber') as TunnelFeature['style'];
-      arr.push({
-        startFrac: round3(clamp(o.startFrac, 0.02, 0.95)),
-        endFrac: round3(clamp(o.endFrac, 0.04, 0.98)),
-        style,
-        height: round1(clamp(Number(o.height) || 11.5, 9, 16)),
-      });
-    }
-    if (arr.length > 0) out.tunnels = arr;
-  }
+  const tunnels = sanitizeTunnels(f.tunnels);
+  if (tunnels) out.tunnels = tunnels;
 
-  if (Array.isArray(f.drawbridges)) {
-    const arr: DrawbridgeFeature[] = [];
-    for (const item of f.drawbridges.slice(0, 4)) {
-      if (!item || typeof item !== 'object') continue;
-      const o = item as Record<string, unknown>;
-      if (typeof o.startFrac !== 'number' || typeof o.endFrac !== 'number') continue;
-      if (!Number.isFinite(o.startFrac) || !Number.isFinite(o.endFrac)) continue;
-      const bypassSide = o.bypassSide === 'left' || o.bypassSide === 'right' ? o.bypassSide : undefined;
-      arr.push({
-        startFrac: round3(clamp(o.startFrac, 0.02, 0.95)),
-        endFrac: round3(clamp(o.endFrac, 0.04, 0.98)),
-        cycleSec: round1(clamp(Number(o.cycleSec) || 12, 6, 22)),
-        phaseSec: round1(clamp(Number(o.phaseSec) || 1.5, 0, 22)),
-        maxAngleDeg: round1(clamp(Number(o.maxAngleDeg) || 30, 16, 36)),
-        ...(bypassSide ? { bypassSide, bypassWidth: round1(clamp(Number(o.bypassWidth) || 5.8, 4.5, 8)) } : {}),
-      });
-    }
-    if (arr.length > 0) out.drawbridges = arr;
-  }
+  const drawbridges = sanitizeDrawbridges(f.drawbridges);
+  if (drawbridges) out.drawbridges = drawbridges;
 
-  if (Array.isArray(f.smashGates)) {
-    const arr: SmashGateFeature[] = [];
-    const styles = new Set(['foam-chevron', 'neon-glass', 'rally-crates']);
-    for (const item of f.smashGates.slice(0, 12)) {
-      if (!item || typeof item !== 'object') continue;
-      const o = item as Record<string, unknown>;
-      if (typeof o.sFrac !== 'number' || !Number.isFinite(o.sFrac)) continue;
-      const style = (typeof o.style === 'string' && styles.has(o.style)
-        ? o.style
-        : 'foam-chevron') as SmashGateFeature['style'];
-      arr.push({
-        sFrac: round3(clamp(o.sFrac, 0.02, 0.98)),
-        dCenter: round1(clamp(Number(o.dCenter) || 0, -14, 14)),
-        halfWidth: round1(clamp(Number(o.halfWidth) || 5.0, 2.5, 10)),
-        style,
-        boostBonus: round3(clamp(Number(o.boostBonus) || 0.5, 0, 1.0)),
-      });
-    }
-    if (arr.length > 0) out.smashGates = arr;
-  }
+  const smashGates = sanitizeSmashGates(f.smashGates);
+  if (smashGates) out.smashGates = smashGates;
 
-  if (Array.isArray(f.hazards)) {
-    const arr: TrackHazardFeature[] = [];
-    for (const item of f.hazards.slice(0, 12)) {
-      if (!item || typeof item !== 'object') continue;
-      const o = item as Record<string, unknown>;
-      if (o.kind === 'puddle' && typeof o.startFrac === 'number' && typeof o.endFrac === 'number') {
-        arr.push({
-          kind: 'puddle',
-          startFrac: round3(clamp(o.startFrac, 0.02, 0.96)),
-          endFrac: round3(clamp(o.endFrac, 0.03, 0.98)),
-          dCenter: round1(clamp(Number(o.dCenter) || 0, -12, 12)),
-          halfWidth: round1(clamp(Number(o.halfWidth) || 4.8, 2.5, 9)),
-        });
-      } else if (o.kind === 'crosswind' && typeof o.startFrac === 'number' && typeof o.endFrac === 'number') {
-        arr.push({
-          kind: 'crosswind',
-          startFrac: round3(clamp(o.startFrac, 0.02, 0.96)),
-          endFrac: round3(clamp(o.endFrac, 0.04, 0.98)),
-          strength: round1(clamp(Number(o.strength) || 9.5, -14, 14)),
-          cycleSec: round1(clamp(Number(o.cycleSec) || 5.0, 2.5, 14)),
-          phaseSec: round1(clamp(Number(o.phaseSec) || 0, 0, 14)),
-        });
-      } else if (o.kind === 'sweeper' && typeof o.sFrac === 'number') {
-        const style = o.style === 'crane' || o.style === 'drone' ? o.style : 'laser';
-        arr.push({
-          kind: 'sweeper',
-          sFrac: round3(clamp(o.sFrac, 0.03, 0.97)),
-          sweepHalfSpan: round1(clamp(Number(o.sweepHalfSpan) || 6.5, 2.5, 12)),
-          barHalfWidth: round1(clamp(Number(o.barHalfWidth) || 2.2, 1.2, 4.0)),
-          cycleSec: round1(clamp(Number(o.cycleSec) || 4.5, 2.4, 10)),
-          phaseSec: round1(clamp(Number(o.phaseSec) || 0, 0, 10)),
-          style,
-        });
-      }
-    }
-    if (arr.length > 0) out.hazards = arr;
-  }
+  const hazards = sanitizeHazards(f.hazards);
+  if (hazards) out.hazards = hazards;
 
   return out;
 }
@@ -417,6 +423,117 @@ export function computeCustomTrackId(
   });
   const hash = crc32(new TextEncoder().encode(canonical)).toString(16).padStart(8, '0');
   return `ct-${hash}`;
+}
+
+function sanitizeSurfaceZones(
+  raw: unknown,
+  surface: TrackSurfaceKind,
+  theme: TrackThemeId,
+): TrackSurfaceZone[] | undefined {
+  if (surface !== 'mixed') return undefined;
+  if (!Array.isArray(raw)) {
+    return [{ startFrac: 0.35, endFrac: 0.65, surface: theme === 'frost' ? 'ice' : 'gravel' }];
+  }
+  const zOut: TrackSurfaceZone[] = [];
+  for (const item of raw.slice(0, 2)) {
+    if (!item || typeof item !== 'object') continue;
+    const zo = item as Record<string, unknown>;
+    if (
+      typeof zo.startFrac !== 'number' ||
+      !Number.isFinite(zo.startFrac) ||
+      typeof zo.endFrac !== 'number' ||
+      !Number.isFinite(zo.endFrac)
+    ) {
+      continue;
+    }
+    const sKind = zo.surface === 'gravel' || zo.surface === 'ice' ? zo.surface : 'asphalt';
+    zOut.push({
+      startFrac: round3(clamp(zo.startFrac, 0, 0.99)),
+      endFrac: round3(clamp(zo.endFrac, 0.01, 1)),
+      surface: sKind,
+    });
+  }
+  return zOut.length > 0 ? zOut : undefined;
+}
+
+function extractTrackAuthorMeta(v: Record<string, unknown>): {
+  authorHandle?: string;
+  authorDid?: string;
+  atUri?: string;
+  createdAt: string;
+} {
+  const authorHandle =
+    typeof v.authorHandle === 'string' ? cleanText(v.authorHandle, 48, '') : undefined;
+  const authorDid =
+    typeof v.authorDid === 'string' && /^did:[a-z]+:[A-Za-z0-9._:%-]+$/.test(v.authorDid.trim())
+      ? v.authorDid.trim()
+      : undefined;
+  const trimmedAtUri = typeof v.atUri === 'string' ? v.atUri.trim() : '';
+  const atUri =
+    trimmedAtUri.startsWith('at://') && trimmedAtUri.length < 240 ? trimmedAtUri : undefined;
+  const createdAt =
+    typeof v.createdAt === 'string' && !Number.isNaN(Date.parse(v.createdAt))
+      ? v.createdAt
+      : new Date().toISOString();
+  return { authorHandle, authorDid, atUri, createdAt };
+}
+
+function buildAutoTrackTagline(
+  controlPoints: TrackControlPoint[],
+  stuntFeatures: TrackStuntFeatures,
+  authorHandle?: string,
+): string {
+  const featureSummary: string[] = [];
+  if (controlPoints.some((p) => (p.loopRadius ?? 0) > 0)) featureSummary.push('360° Loop');
+  if (stuntFeatures.drawbridges?.length) featureSummary.push('Drawbridge');
+  if (stuntFeatures.gaps?.length) featureSummary.push('Chasm Leap');
+  if (stuntFeatures.tunnels?.length) featureSummary.push('Tunnel');
+  if (stuntFeatures.splitDividers?.length) featureSummary.push('Split Route');
+  if (stuntFeatures.boostPads?.length)
+    featureSummary.push(`${stuntFeatures.boostPads.length}× Boost`);
+  const bySuffix = authorHandle ? ` by @${authorHandle}` : '';
+  return featureSummary.length > 0
+    ? `Forged ${featureSummary.join(' · ')}${bySuffix}`
+    : `Custom forged circuit${bySuffix}`;
+}
+
+function sampleSplineElevationAndPace(spline: TrackSpline): {
+  elevationGainMeters: number;
+  avgAiSpeed: number;
+} {
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let avgAiSpeed = 0;
+  for (let i = 0; i < spline.sampleCount; i++) {
+    const y = spline.samples[i].pos.y;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    avgAiSpeed += spline.aiTargetSpeed[i];
+  }
+  avgAiSpeed /= Math.max(1, spline.sampleCount);
+  return {
+    elevationGainMeters: Math.max(0, Math.round(maxY - minY)),
+    avgAiSpeed,
+  };
+}
+
+function computeCalibratedParTimes(
+  totalLength: number,
+  avgAiSpeed: number,
+  surface: TrackSurfaceKind,
+  stuntFeatures: TrackStuntFeatures,
+): TrackDefinition['parTimesMs'] {
+  const padBonusSpeed = Math.min(8, (stuntFeatures.boostPads?.length ?? 0) * 1.4);
+  const surfScale = surface === 'gravel' ? 0.9 : surface === 'ice' ? 0.88 : 1.0;
+  const estPaceMs = Math.round(
+    (totalLength / clamp((avgAiSpeed * 0.86 + padBonusSpeed) * surfScale, 52, 92)) * 1000,
+  );
+  const goldMs = Math.max(14_000, estPaceMs);
+  return {
+    gold: goldMs,
+    silver: Math.round(goldMs * 1.11),
+    bronze: Math.round(goldMs * 1.24),
+  };
 }
 
 /**
@@ -449,41 +566,11 @@ export function validateAndBuildCustomTrack(raw: unknown): CustomTrackValidation
   const defaultWidth = round1(clamp(Number(v.defaultWidth) || 22, 17, 30));
   const wallOffset = round1(clamp(Number(v.wallOffset) || 4.8, 3.2, 6.5));
   const stuntFeatures = sanitizeStuntFeatures(v.stuntFeatures);
-
-  let surfaceZones: TrackSurfaceZone[] | undefined;
-  if (Array.isArray(v.surfaceZones) && surface === 'mixed') {
-    const zOut: TrackSurfaceZone[] = [];
-    for (const item of v.surfaceZones.slice(0, 2)) {
-      if (!item || typeof item !== 'object') continue;
-      const zo = item as Record<string, unknown>;
-      if (typeof zo.startFrac !== 'number' || typeof zo.endFrac !== 'number') continue;
-      const sKind = zo.surface === 'gravel' || zo.surface === 'ice' ? zo.surface : 'asphalt';
-      zOut.push({
-        startFrac: round3(clamp(zo.startFrac, 0, 0.99)),
-        endFrac: round3(clamp(zo.endFrac, 0.01, 1)),
-        surface: sKind,
-      });
-    }
-    if (zOut.length > 0) surfaceZones = zOut;
-  } else if (surface === 'mixed') {
-    surfaceZones = [{ startFrac: 0.35, endFrac: 0.65, surface: theme === 'frost' ? 'ice' : 'gravel' }];
-  }
+  const surfaceZones = sanitizeSurfaceZones(v.surfaceZones, surface, theme);
 
   const name = cleanText(v.name, 36, 'CUSTOM CIRCUIT').toUpperCase();
   const location = cleanText(v.location, 32, 'TRACK FORGE').toUpperCase();
-  const authorHandle = typeof v.authorHandle === 'string' ? cleanText(v.authorHandle, 48, '') : undefined;
-  const authorDid =
-    typeof v.authorDid === 'string' && /^did:[a-z]+:[A-Za-z0-9._:%-]+$/.test(v.authorDid.trim())
-      ? v.authorDid.trim()
-      : undefined;
-  const atUri =
-    typeof v.atUri === 'string' && v.atUri.startsWith('at://') && v.atUri.length < 240
-      ? v.atUri.trim()
-      : undefined;
-  const createdAt =
-    typeof v.createdAt === 'string' && !Number.isNaN(Date.parse(v.createdAt))
-      ? v.createdAt
-      : new Date().toISOString();
+  const { authorHandle, authorDid, atUri, createdAt } = extractTrackAuthorMeta(v);
 
   const id = computeCustomTrackId(controlPoints, surface, stuntFeatures, surfaceZones);
   const seed =
@@ -491,17 +578,7 @@ export function validateAndBuildCustomTrack(raw: unknown): CustomTrackValidation
       ? Math.abs(Math.round(v.seed)) % 1_000_000 || 9001
       : parseInt(id.slice(3), 16) % 1_000_000;
 
-  const featureSummary: string[] = [];
-  if (controlPoints.some((p) => (p.loopRadius ?? 0) > 0)) featureSummary.push('360° Loop');
-  if (stuntFeatures.drawbridges?.length) featureSummary.push('Drawbridge');
-  if (stuntFeatures.gaps?.length) featureSummary.push('Chasm Leap');
-  if (stuntFeatures.tunnels?.length) featureSummary.push('Tunnel');
-  if (stuntFeatures.splitDividers?.length) featureSummary.push('Split Route');
-  if (stuntFeatures.boostPads?.length) featureSummary.push(`${stuntFeatures.boostPads.length}× Boost`);
-  const autoTagline =
-    featureSummary.length > 0
-      ? `Forged ${featureSummary.join(' · ')}${authorHandle ? ` by @${authorHandle}` : ''}`
-      : `Custom forged circuit${authorHandle ? ` by @${authorHandle}` : ''}`;
+  const autoTagline = buildAutoTrackTagline(controlPoints, stuntFeatures, authorHandle);
   const tagline = cleanText(v.tagline, 110, autoTagline);
 
   const prelimTrack: TrackDefinition = {
@@ -514,7 +591,7 @@ export function validateAndBuildCustomTrack(raw: unknown): CustomTrackValidation
     theme,
     surface,
     ...(surfaceZones ? { surfaceZones } : {}),
-    isStunt: true,
+    isStunt: false,
     isCustom: true,
     stuntFeatures,
     ...(authorHandle ? { authorHandle } : {}),
@@ -529,6 +606,7 @@ export function validateAndBuildCustomTrack(raw: unknown): CustomTrackValidation
     seed,
     controlPoints,
   };
+  prelimTrack.isStunt = trackHasStuntFeatures(prelimTrack);
 
   let spline: TrackSpline;
   try {
@@ -541,25 +619,20 @@ export function validateAndBuildCustomTrack(raw: unknown): CustomTrackValidation
     };
   }
 
-  const geom = spline.validateGeometry(8.0);
-  const issues = [...geom.issues];
+  const issues: string[] = [];
   if (spline.totalLength < 900) {
     issues.push(`Track too short (${Math.round(spline.totalLength)}m < 900m minimum)`);
   }
   if (spline.totalLength > 6000) {
     issues.push(`Track too long (${Math.round(spline.totalLength)}m > 6000m maximum)`);
   }
-
-  let minY = Infinity;
-  let maxY = -Infinity;
-  let avgAiSpeed = 0;
-  for (let i = 0; i < spline.sampleCount; i++) {
-    const y = spline.samples[i].pos.y;
-    if (y < minY) minY = y;
-    if (y > maxY) maxY = y;
-    avgAiSpeed += spline.aiTargetSpeed[i];
+  // Guard length cap before O(N^2) pairwise geometry validation so oversized tracks cannot DoS the tab
+  if (issues.length === 0) {
+    const geom = spline.validateGeometry(8.0);
+    issues.push(...geom.issues);
   }
-  avgAiSpeed /= Math.max(1, spline.sampleCount);
+
+  const { elevationGainMeters, avgAiSpeed } = sampleSplineElevationAndPace(spline);
 
   if (issues.length > 0) {
     return {
@@ -567,30 +640,24 @@ export function validateAndBuildCustomTrack(raw: unknown): CustomTrackValidation
       reason: 'GEOMETRY_INVALID',
       issues,
       lengthMeters: Math.round(spline.totalLength),
-      elevationGainMeters: Math.max(0, Math.round(maxY - minY)),
+      elevationGainMeters,
     };
   }
 
   // Auto-calibrate realistic Gold / Silver / Bronze par times at canonical 200CC pace
-  const padBonusSpeed = Math.min(8, (stuntFeatures.boostPads?.length ?? 0) * 1.4);
-  const surfScale = surface === 'gravel' ? 0.90 : surface === 'ice' ? 0.88 : 1.0;
-  const estPaceMs = Math.round(
-    (spline.totalLength / clamp((avgAiSpeed * 0.86 + padBonusSpeed) * surfScale, 52, 92)) * 1000,
+  prelimTrack.parTimesMs = computeCalibratedParTimes(
+    spline.totalLength,
+    avgAiSpeed,
+    surface,
+    stuntFeatures,
   );
-  const goldMs = Math.max(14_000, estPaceMs);
-  prelimTrack.parTimesMs = {
-    gold: goldMs,
-    silver: Math.round(goldMs * 1.11),
-    bronze: Math.round(goldMs * 1.24),
-  };
-  prelimTrack.isStunt = trackHasStuntFeatures(prelimTrack);
 
   return {
     ok: true,
     issues: [],
     track: prelimTrack,
     lengthMeters: Math.round(spline.totalLength),
-    elevationGainMeters: Math.max(0, Math.round(maxY - minY)),
+    elevationGainMeters,
   };
 }
 
@@ -684,9 +751,7 @@ export async function decodeTrackCode(rawCode: string): Promise<TrackDefinition>
   return res.track;
 }
 
-export type TrackHashTarget =
-  | { kind: 'code'; value: string }
-  | { kind: 'aturi'; value: string };
+export type TrackHashTarget = { kind: 'code'; value: string } | { kind: 'aturi'; value: string };
 
 /**
  * Parse `#track=BSCT1:...` or `#track=at://did/com.mike10010100.blueskycircuit.track/rkey` from URL hash or paste input.
@@ -724,7 +789,10 @@ export function extractTrackTargetFromHash(hash: string): TrackHashTarget | null
 }
 
 export function buildTrackShareUrl(targetValue: string, originHref?: string): string {
-  const base = (originHref ?? (typeof window !== 'undefined' ? window.location.href : 'https://circuit.mike10010100.com/')).split('#')[0];
+  const base = (
+    originHref ??
+    (typeof window !== 'undefined' ? window.location.href : 'https://circuit.mike10010100.com/')
+  ).split('#')[0];
   return `${base}#track=${encodeURIComponent(targetValue)}`;
 }
 
@@ -775,7 +843,9 @@ function persistCustomTracks(list: TrackDefinition[]): void {
 export function upsertCustomTrack(track: TrackDefinition): TrackDefinition[] {
   registerDynamicTrack(track);
   const current = [...loadSavedCustomTracks()];
-  const idx = current.findIndex((t) => t.id === track.id || (track.atUri && t.atUri === track.atUri));
+  const idx = current.findIndex(
+    (t) => t.id === track.id || (track.atUri && t.atUri === track.atUri),
+  );
   if (idx >= 0) {
     current[idx] = { ...current[idx], ...track };
   } else {
@@ -820,11 +890,32 @@ export const TRACK_FORGE_TEMPLATES: TrackTemplateDef[] = [
       ],
       stuntFeatures: {
         boostPads: [
-          { startFrac: 0.08, endFrac: 0.115, dCenter: 0, halfWidth: 6.5, boostSpeed: 17.5, duration: 1.7 },
-          { startFrac: 0.58, endFrac: 0.615, dCenter: 0, halfWidth: 6.0, boostSpeed: 16.5, duration: 1.5 },
+          {
+            startFrac: 0.08,
+            endFrac: 0.115,
+            dCenter: 0,
+            halfWidth: 6.5,
+            boostSpeed: 17.5,
+            duration: 1.7,
+          },
+          {
+            startFrac: 0.58,
+            endFrac: 0.615,
+            dCenter: 0,
+            halfWidth: 6.0,
+            boostSpeed: 16.5,
+            duration: 1.5,
+          },
         ],
         ramps: [
-          { startFrac: 0.62, endFrac: 0.65, dCenter: 0, halfWidth: 8.5, height: 3.0, launchVy: 13.5 },
+          {
+            startFrac: 0.62,
+            endFrac: 0.65,
+            dCenter: 0,
+            halfWidth: 8.5,
+            height: 3.0,
+            launchVy: 13.5,
+          },
         ],
       },
     },
@@ -832,7 +923,8 @@ export const TRACK_FORGE_TEMPLATES: TrackTemplateDef[] = [
   {
     id: 'drawbridge-bay',
     label: '🌉 NEON DRAWBRIDGE',
-    summary: 'Midnight Neo-Tokyo expressway with a timed hydraulic drawbridge, neon tunnel & smash glass',
+    summary:
+      'Midnight Neo-Tokyo expressway with a timed hydraulic drawbridge, neon tunnel & smash glass',
     draft: {
       name: 'MIDNIGHT BRIDGE',
       location: 'CYBER BAY',
@@ -853,15 +945,35 @@ export const TRACK_FORGE_TEMPLATES: TrackTemplateDef[] = [
       ],
       stuntFeatures: {
         boostPads: [
-          { startFrac: 0.05, endFrac: 0.08, dCenter: -2, halfWidth: 6, boostSpeed: 16.5, duration: 1.5 },
-          { startFrac: 0.57, endFrac: 0.605, dCenter: -9.5, halfWidth: 4.5, boostSpeed: 17.5, duration: 1.6 },
+          {
+            startFrac: 0.05,
+            endFrac: 0.08,
+            dCenter: -2,
+            halfWidth: 6,
+            boostSpeed: 16.5,
+            duration: 1.5,
+          },
+          {
+            startFrac: 0.57,
+            endFrac: 0.605,
+            dCenter: -9.5,
+            halfWidth: 4.5,
+            boostSpeed: 17.5,
+            duration: 1.6,
+          },
         ],
         drawbridges: [
-          { startFrac: 0.085, endFrac: 0.13, cycleSec: 11.5, phaseSec: 1.5, maxAngleDeg: 30, bypassSide: 'right', bypassWidth: 6 },
+          {
+            startFrac: 0.085,
+            endFrac: 0.13,
+            cycleSec: 11.5,
+            phaseSec: 1.5,
+            maxAngleDeg: 30,
+            bypassSide: 'right',
+            bypassWidth: 6,
+          },
         ],
-        tunnels: [
-          { startFrac: 0.34, endFrac: 0.46, style: 'neon-cyber', height: 11.5 },
-        ],
+        tunnels: [{ startFrac: 0.34, endFrac: 0.46, style: 'neon-cyber', height: 11.5 }],
         splitDividers: [
           { startFrac: 0.54, endFrac: 0.65, dCenter: 0, halfWidth: 3.4, style: 'neon-island' },
         ],
@@ -896,11 +1008,32 @@ export const TRACK_FORGE_TEMPLATES: TrackTemplateDef[] = [
       ],
       stuntFeatures: {
         boostPads: [
-          { startFrac: 0.055, endFrac: 0.088, dCenter: 0, halfWidth: 8.5, boostSpeed: 18, duration: 1.7 },
-          { startFrac: 0.51, endFrac: 0.545, dCenter: 9.5, halfWidth: 4.8, boostSpeed: 17, duration: 1.6 },
+          {
+            startFrac: 0.055,
+            endFrac: 0.088,
+            dCenter: 0,
+            halfWidth: 8.5,
+            boostSpeed: 18,
+            duration: 1.7,
+          },
+          {
+            startFrac: 0.51,
+            endFrac: 0.545,
+            dCenter: 9.5,
+            halfWidth: 4.8,
+            boostSpeed: 17,
+            duration: 1.6,
+          },
         ],
         ramps: [
-          { startFrac: 0.09, endFrac: 0.12, dCenter: 0, halfWidth: 10, height: 3.4, launchVy: 15.2 },
+          {
+            startFrac: 0.09,
+            endFrac: 0.12,
+            dCenter: 0,
+            halfWidth: 10,
+            height: 3.4,
+            launchVy: 15.2,
+          },
         ],
         gaps: [
           { startFrac: 0.122, endFrac: 0.15, bypassSide: 'left', bypassWidth: 5.4, dropDepth: 2.8 },
@@ -912,7 +1045,14 @@ export const TRACK_FORGE_TEMPLATES: TrackTemplateDef[] = [
           { sFrac: 0.495, dCenter: 9.5, halfWidth: 5.2, style: 'rally-crates', boostBonus: 0.6 },
         ],
         hazards: [
-          { kind: 'crosswind', startFrac: 0.68, endFrac: 0.80, strength: 10, cycleSec: 5.0, phaseSec: 0.5 },
+          {
+            kind: 'crosswind',
+            startFrac: 0.68,
+            endFrac: 0.8,
+            strength: 10,
+            cycleSec: 5.0,
+            phaseSec: 0.5,
+          },
         ],
       },
     },
@@ -920,7 +1060,8 @@ export const TRACK_FORGE_TEMPLATES: TrackTemplateDef[] = [
   {
     id: 'wallride-bowl',
     label: '⚡ 74° WALL-RIDE BOWL',
-    summary: 'Synthwave F-Zero half-pipe arena with 74° vertical banks, laser sweepers & turbo strips',
+    summary:
+      'Synthwave F-Zero half-pipe arena with 74° vertical banks, laser sweepers & turbo strips',
     draft: {
       name: 'HYPER HALF-PIPE',
       location: 'NEON ORBIT',
@@ -940,12 +1081,41 @@ export const TRACK_FORGE_TEMPLATES: TrackTemplateDef[] = [
       ],
       stuntFeatures: {
         boostPads: [
-          { startFrac: 0.04, endFrac: 0.075, dCenter: 0, halfWidth: 7.5, boostSpeed: 18, duration: 1.7 },
-          { startFrac: 0.48, endFrac: 0.515, dCenter: 0, halfWidth: 7.5, boostSpeed: 18, duration: 1.7 },
-          { startFrac: 0.84, endFrac: 0.875, dCenter: 0, halfWidth: 7.5, boostSpeed: 18, duration: 1.7 },
+          {
+            startFrac: 0.04,
+            endFrac: 0.075,
+            dCenter: 0,
+            halfWidth: 7.5,
+            boostSpeed: 18,
+            duration: 1.7,
+          },
+          {
+            startFrac: 0.48,
+            endFrac: 0.515,
+            dCenter: 0,
+            halfWidth: 7.5,
+            boostSpeed: 18,
+            duration: 1.7,
+          },
+          {
+            startFrac: 0.84,
+            endFrac: 0.875,
+            dCenter: 0,
+            halfWidth: 7.5,
+            boostSpeed: 18,
+            duration: 1.7,
+          },
         ],
         hazards: [
-          { kind: 'sweeper', sFrac: 0.55, sweepHalfSpan: 7.0, barHalfWidth: 2.2, cycleSec: 4.5, phaseSec: 0.2, style: 'laser' },
+          {
+            kind: 'sweeper',
+            sFrac: 0.55,
+            sweepHalfSpan: 7.0,
+            barHalfWidth: 2.2,
+            cycleSec: 4.5,
+            phaseSec: 0.2,
+            style: 'laser',
+          },
         ],
       },
     },
@@ -977,11 +1147,16 @@ export const TRACK_FORGE_TEMPLATES: TrackTemplateDef[] = [
       ],
       stuntFeatures: {
         boostPads: [
-          { startFrac: 0.44, endFrac: 0.48, dCenter: 0, halfWidth: 6.5, boostSpeed: 17, duration: 1.5 },
+          {
+            startFrac: 0.44,
+            endFrac: 0.48,
+            dCenter: 0,
+            halfWidth: 6.5,
+            boostSpeed: 17,
+            duration: 1.5,
+          },
         ],
-        tunnels: [
-          { startFrac: 0.22, endFrac: 0.31, style: 'alpine-bore', height: 11.5 },
-        ],
+        tunnels: [{ startFrac: 0.22, endFrac: 0.31, style: 'alpine-bore', height: 11.5 }],
       },
     },
   },

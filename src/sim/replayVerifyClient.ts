@@ -1,8 +1,5 @@
 import { getCanonicalTrack } from './ghostVerifier';
-import {
-  verifyInputProofDeterministic,
-  type DeterministicReplayResult,
-} from './inputProof';
+import { verifyInputProofDeterministic, type DeterministicReplayResult } from './inputProof';
 import type { ReplayWorkerRequest, ReplayWorkerResponse } from './replayVerifyWorker';
 import type { LapRecord } from './types';
 
@@ -43,18 +40,18 @@ function getWorker(): Worker | null {
     const w = new Worker(new URL('./replayVerifyWorker.ts', import.meta.url), {
       type: 'module',
     });
-    w.onmessage = (ev: MessageEvent<ReplayWorkerResponse>) => {
+    w.addEventListener('message', (ev: MessageEvent<ReplayWorkerResponse>) => {
       const msg = ev.data;
       const job = pendingJobs.get(msg.id);
       if (!job) return;
       clearTimeout(job.timer);
       pendingJobs.delete(msg.id);
       job.resolve(msg.result);
-    };
-    w.onerror = () => {
+    });
+    w.addEventListener('error', () => {
       workerUnavailable = true;
       resetWorker('WORKER_RUNTIME_ERROR');
-    };
+    });
     workerInstance = w;
     return w;
   } catch {
@@ -72,7 +69,14 @@ export async function verifyInputProofAsync(
   expected?: Partial<
     Pick<
       LapRecord,
-      'trackId' | 'carId' | 'lapMs' | 'sectorMs' | 'simVersion' | 'ghostCode' | 'proofHash' | 'anchor'
+      | 'trackId'
+      | 'carId'
+      | 'lapMs'
+      | 'sectorMs'
+      | 'simVersion'
+      | 'ghostCode'
+      | 'proofHash'
+      | 'anchor'
     >
   >,
   opts?: { includeSimulatedGhost?: boolean },

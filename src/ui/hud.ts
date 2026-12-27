@@ -11,7 +11,7 @@ import type { ActiveSurfaceKind, CameraMode, GameSettings, ParMedal } from '../s
 import type { ChampionshipSession } from '../storage/saveData';
 
 function escapeHtml(s: string): string {
-  return String(s)
+  return s
     .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -316,10 +316,16 @@ export class RaceHud {
 
     this.camBtnEl.addEventListener('click', () => this.actions.onCycleCamera(0));
     this.ghostBtnEl.addEventListener('click', () => this.actions.onOpenGhostDialog());
-    this.root.querySelector('[data-pause-btn]')!.addEventListener('click', () => this.actions.onPause());
+    this.root
+      .querySelector('[data-pause-btn]')!
+      .addEventListener('click', () => this.actions.onPause());
     this.proofCamSpeedBtn.addEventListener('click', () => this.actions.onToggleReplaySpeed?.());
-    this.root.querySelector('[data-pc-restart]')!.addEventListener('click', () => this.actions.onRestartReplayInspect?.());
-    this.root.querySelector('[data-pc-exit]')!.addEventListener('click', () => this.actions.onExitReplayInspect?.());
+    this.root
+      .querySelector('[data-pc-restart]')!
+      .addEventListener('click', () => this.actions.onRestartReplayInspect?.());
+    this.root
+      .querySelector('[data-pc-exit]')!
+      .addEventListener('click', () => this.actions.onExitReplayInspect?.());
   }
 
   show(): void {
@@ -334,7 +340,12 @@ export class RaceHud {
     if (activePad) {
       const fam = resolvePromptFamily(bindings.buttonPromptStyle, activePad.id);
       const fmt = (list: ControlBindings['gamepad']['throttle']) =>
-        list.length > 0 ? list.slice(0, 2).map((b) => `<kbd>${escapeHtml(formatGamepadBindingShort(b, fam))}</kbd>`).join('/') : '<kbd>—</kbd>';
+        list.length > 0
+          ? list
+              .slice(0, 2)
+              .map((b) => `<kbd>${escapeHtml(formatGamepadBindingShort(b, fam))}</kbd>`)
+              .join('/')
+          : '<kbd>—</kbd>';
       const gas = bindings.autoAccelerate ? '<kbd>AUTO</kbd>' : fmt(bindings.gamepad.throttle);
       const brk = fmt(bindings.gamepad.brake);
       const drf = fmt(bindings.gamepad.drift);
@@ -349,10 +360,19 @@ export class RaceHud {
       return;
     }
     const fmtK = (list: string[]) =>
-      list.length > 0 ? list.slice(0, 2).map((k) => `<kbd>${escapeHtml(formatKeyCode(k))}</kbd>`).join('/') : '<kbd>—</kbd>';
+      list.length > 0
+        ? list
+            .slice(0, 2)
+            .map((k) => `<kbd>${escapeHtml(formatKeyCode(k))}</kbd>`)
+            .join('/')
+        : '<kbd>—</kbd>';
     const gas = bindings.autoAccelerate ? '<kbd>AUTO</kbd>' : fmtK(bindings.keyboard.throttle);
-    const left = bindings.keyboard.steerLeft[0] ? formatKeyCode(bindings.keyboard.steerLeft[0]) : 'A';
-    const right = bindings.keyboard.steerRight[0] ? formatKeyCode(bindings.keyboard.steerRight[0]) : 'D';
+    const left = bindings.keyboard.steerLeft[0]
+      ? formatKeyCode(bindings.keyboard.steerLeft[0])
+      : 'A';
+    const right = bindings.keyboard.steerRight[0]
+      ? formatKeyCode(bindings.keyboard.steerRight[0])
+      : 'D';
     const drf = fmtK(bindings.keyboard.drift.slice(0, 1));
     const cam = fmtK(bindings.keyboard.camera.slice(0, 1));
     const rst = fmtK(bindings.keyboard.restart.slice(0, 1));
@@ -366,7 +386,48 @@ export class RaceHud {
       `<span>${pau} PAUSE</span>`;
   }
 
-  resetForRace(sim: RaceSimulation, settings: GameSettings, ctx?: { championship?: ChampionshipSession | null }): void {
+  private updateSingleModeBadge(
+    sim: RaceSimulation,
+    ctx?: { championship?: ChampionshipSession | null },
+  ): void {
+    const ccMeta = RACE_CC_META[sim.raceCc];
+    this.modeBadgeEl.dataset.cc = String(sim.raceCc);
+    if (sim.config.timeAttack) {
+      this.modeBadgeEl.textContent = `${ccMeta.shortLabel} · TIME ATTACK · HOT LAP`;
+    } else if (ctx?.championship) {
+      this.modeBadgeEl.textContent = `${ccMeta.shortLabel} · ROUND ${ctx.championship.currentRound + 1}/${ctx.championship.trackIds.length} · ${ctx.championship.cupName}`;
+    } else {
+      this.modeBadgeEl.textContent = ccMeta.label;
+    }
+    this.modeBadgeEl.classList.remove('hidden');
+  }
+
+  private computeMinimapBounds(sim: RaceSimulation): void {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const s of sim.spline.samples) {
+      if (s.pos.x < minX) minX = s.pos.x;
+      if (s.pos.x > maxX) maxX = s.pos.x;
+      if (s.pos.z < minZ) minZ = s.pos.z;
+      if (s.pos.z > maxZ) maxZ = s.pos.z;
+    }
+    const pad = 16;
+    const avail = this.minimapCanvas.width - pad * 2;
+    const spanX = Math.max(1, maxX - minX);
+    const spanZ = Math.max(1, maxZ - minZ);
+    const scale = avail / Math.max(spanX, spanZ);
+    const ox = pad + (avail - spanX * scale) * 0.5;
+    const oz = pad + (avail - spanZ * scale) * 0.5;
+    this.minimapBounds = { minX, maxX, minZ, maxZ, scale, ox, oz };
+  }
+
+  resetForRace(
+    sim: RaceSimulation,
+    settings: GameSettings,
+    ctx?: { championship?: ChampionshipSession | null },
+  ): void {
     this.finishRendered = false;
     this.lastCountdownShown = '';
     this.lastChipsHtml = '';
@@ -396,39 +457,10 @@ export class RaceHud {
     } else {
       this.splitLayerEl.innerHTML = '';
       this.splitPanes = [];
-      const ccMeta = RACE_CC_META[sim.raceCc];
-      this.modeBadgeEl.dataset.cc = String(sim.raceCc);
-      if (sim.config.timeAttack) {
-        this.modeBadgeEl.textContent = `${ccMeta.shortLabel} · TIME ATTACK · HOT LAP`;
-        this.modeBadgeEl.classList.remove('hidden');
-      } else if (ctx?.championship) {
-        this.modeBadgeEl.textContent = `${ccMeta.shortLabel} · ROUND ${ctx.championship.currentRound + 1}/${ctx.championship.trackIds.length} · ${ctx.championship.cupName}`;
-        this.modeBadgeEl.classList.remove('hidden');
-      } else {
-        this.modeBadgeEl.textContent = `${ccMeta.label}`;
-        this.modeBadgeEl.classList.remove('hidden');
-      }
+      this.updateSingleModeBadge(sim, ctx);
     }
 
-    // Precompute minimap bounds
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minZ = Infinity;
-    let maxZ = -Infinity;
-    for (const s of sim.spline.samples) {
-      if (s.pos.x < minX) minX = s.pos.x;
-      if (s.pos.x > maxX) maxX = s.pos.x;
-      if (s.pos.z < minZ) minZ = s.pos.z;
-      if (s.pos.z > maxZ) maxZ = s.pos.z;
-    }
-    const pad = 16;
-    const avail = this.minimapCanvas.width - pad * 2;
-    const spanX = Math.max(1, maxX - minX);
-    const spanZ = Math.max(1, maxZ - minZ);
-    const scale = avail / Math.max(spanX, spanZ);
-    const ox = pad + (avail - spanX * scale) * 0.5;
-    const oz = pad + (avail - spanZ * scale) * 0.5;
-    this.minimapBounds = { minX, maxX, minZ, maxZ, scale, ox, oz };
+    this.computeMinimapBounds(sim);
     this.renderStaticMinimapTrack(sim);
   }
 
@@ -582,7 +614,9 @@ export class RaceHud {
       };
     });
 
-    this.splitLayerEl.querySelector('[data-sp-pause]')!.addEventListener('click', () => this.actions.onPause());
+    this.splitLayerEl
+      .querySelector('[data-sp-pause]')!
+      .addEventListener('click', () => this.actions.onPause());
   }
 
   update(sim: RaceSimulation, settings: GameSettings, ctx: HudUpdateContext): void {
@@ -621,7 +655,16 @@ export class RaceHud {
     }
   }
 
+  private getSplitCarChip(car: RaceSimulation['humanCars'][number]): string {
+    if (car.finished) return '<span class="chip chip-boost">FINISHED!</span>';
+    if (car.wrongWay) return '<span class="chip chip-danger">WRONG WAY!</span>';
+    if (car.boostTimer > 0) return '<span class="chip chip-boost">BOOST!</span>';
+    return '';
+  }
+
   private updateSplitHud(sim: RaceSimulation, settings: GameSettings, ctx: HudUpdateContext): void {
+    const speedFactor = settings.speedUnit === 'mph' ? 2.23694 : 3.6;
+    const unitLabel = settings.speedUnit.toUpperCase();
     for (let i = 0; i < this.splitPanes.length; i++) {
       const pane = this.splitPanes[i];
       const car = sim.humanCars[i];
@@ -630,22 +673,16 @@ export class RaceHud {
       pane.ordEl.textContent = ordinalSuffix(car.position);
       const dispLap = Math.min(sim.config.laps, Math.max(1, car.lap));
       pane.lapEl.textContent = `L${dispLap}/${sim.config.laps}`;
-      const spd = Math.round(Math.abs(car.speed) * (settings.speedUnit === 'mph' ? 2.23694 : 3.6));
+      const spd = Math.round(Math.abs(car.speed) * speedFactor);
       pane.speedEl.textContent = String(spd).padStart(3, '0');
-      pane.unitEl.textContent = settings.speedUnit.toUpperCase();
+      pane.unitEl.textContent = unitLabel;
       pane.gearEl.textContent = String(car.gear);
       const rpmPct = Math.max(0, Math.min(100, (car.rpm / car.spec.maxRpm) * 100));
       pane.tachEl.style.width = `${rpmPct.toFixed(0)}%`;
       const mode = ctx.playerCameraModes[i] ?? settings.cameraMode;
       pane.camBtn.textContent = CAMERA_LABELS[mode].split(' ')[0];
 
-      const chip = car.finished
-        ? '<span class="chip chip-boost">FINISHED!</span>'
-        : car.wrongWay
-          ? '<span class="chip chip-danger">WRONG WAY!</span>'
-          : car.boostTimer > 0
-            ? '<span class="chip chip-boost">BOOST!</span>'
-            : '';
+      const chip = this.getSplitCarChip(car);
       if (chip !== pane.lastChip) {
         pane.lastChip = chip;
         pane.chipEl.innerHTML = chip;
@@ -653,20 +690,22 @@ export class RaceHud {
     }
   }
 
-  private updateSingleHud(sim: RaceSimulation, settings: GameSettings, ctx: HudUpdateContext): void {
+  private updateSingleTimingAndGhost(sim: RaceSimulation, ctx: HudUpdateContext): void {
     const p = sim.playerCar;
-
     this.posEl.textContent = String(p.position);
     this.posOrdEl.textContent = ordinalSuffix(p.position);
     const displayLap = sim.config.timeAttack
       ? Math.max(1, p.lap)
       : Math.min(sim.config.laps, Math.max(1, p.lap));
-    this.lapEl.textContent = sim.config.timeAttack ? `${displayLap} · TA` : `${displayLap} / ${sim.config.laps}`;
+    this.lapEl.textContent = sim.config.timeAttack
+      ? `${displayLap} · TA`
+      : `${displayLap} / ${sim.config.laps}`;
     this.curTimeEl.textContent = p.lap >= 1 ? formatLapTime(p.currentLapMs) : '00:00.00';
     this.bestTimeEl.textContent = formatLapTime(p.bestLapMs);
 
-    // Live Ghost split delta row in Time Attack
-    if (ctx.ghostLabel) {
+    if (!ctx.ghostLabel) {
+      this.ghostRowEl.classList.add('hidden');
+    } else {
       this.ghostRowEl.classList.remove('hidden');
       this.ghostLabelEl.textContent = `VS ${ctx.ghostLabel.slice(0, 10)}`;
       if (ctx.ghostDeltaMs !== null && p.lap >= 1) {
@@ -678,12 +717,17 @@ export class RaceHud {
         this.ghostDeltaEl.textContent = '0.00s';
         this.ghostDeltaEl.className = '';
       }
-    } else {
-      this.ghostRowEl.classList.add('hidden');
     }
 
     this.ghostBtnEl.classList.toggle('hidden', !sim.config.timeAttack && !ctx.hasRecordedGhost);
+  }
 
+  private updateSingleGauges(
+    sim: RaceSimulation,
+    settings: GameSettings,
+    ctx: HudUpdateContext,
+  ): void {
+    const p = sim.playerCar;
     const speedVal = Math.round(Math.abs(p.speed) * (settings.speedUnit === 'mph' ? 2.23694 : 3.6));
     this.speedEl.textContent = String(speedVal).padStart(3, '0');
     this.unitEl.textContent = settings.speedUnit.toUpperCase();
@@ -705,7 +749,8 @@ export class RaceHud {
     }
     this.tachBarEl.dataset.zone = rpmRatio > 0.88 ? 'red' : rpmRatio > 0.72 ? 'gold' : 'cyan';
 
-    const driftPct = p.boostTimer > 0 ? 100 : p.isDrifting ? Math.min(100, (p.driftTime / 0.85) * 100) : 0;
+    const driftPct =
+      p.boostTimer > 0 ? 100 : p.isDrifting ? Math.min(100, (p.driftTime / 0.85) * 100) : 0;
     this.driftBarEl.style.width = `${driftPct.toFixed(1)}%`;
     this.driftBarEl.dataset.boost = p.boostTimer > 0 ? '1' : '0';
 
@@ -715,28 +760,11 @@ export class RaceHud {
     if (sim.raceTimeSec > 8 && !this.hintsEl.classList.contains('faded')) {
       this.hintsEl.classList.add('faded');
     }
+  }
 
-    if (ctx.replayInspect) {
-      const ri = ctx.replayInspect;
-      this.hintsEl.classList.add('hidden');
-      this.proofCamEl.classList.remove('hidden');
-      const statusTag = ri.finished ? '✓ PROOF VERIFIED' : 'LIVE 120 HZ PLAYBACK';
-      this.proofCamMetaEl.textContent = `${ri.handle} · ${statusTag}${ri.tasSuspect ? ' · TAS?' : ''}`;
-      this.proofCamHashEl.textContent = `SHA256:${ri.chainPreviewHex}`;
-      // Note: steer +1 = LEFT, -1 = RIGHT -> map +1 to left (0%), -1 to right (100%)
-      const steerPct = Math.max(0, Math.min(100, (0.5 - ri.steer * 0.5) * 100));
-      this.proofCamSteerFillEl.style.left = `${steerPct.toFixed(1)}%`;
-      this.proofCamGasFillEl.style.width = `${(ri.throttle * 100).toFixed(0)}%`;
-      this.proofCamBrkFillEl.style.width = `${(ri.brake * 100).toFixed(0)}%`;
-      this.proofCamDriftEl.dataset.on = ri.drift ? '1' : '0';
-      this.proofCamProgEl.textContent = `TICK ${ri.tick} / ${ri.totalTicks} · TARGET ${formatLapTime(ri.claimedLapMs)}`;
-      this.proofCamSpeedBtn.textContent = `${ri.speedMult}X`;
-      const badge = ri.finished
-        ? `SPEEDRUN PROOF VERIFIED · ${ri.handle} · ${formatLapTime(ri.claimedLapMs)}`
-        : `SPEEDRUN PROOF CAM · ${ri.handle} · ${ri.carName}${ri.anchor ? ` · ${ri.anchor.slice(0, 18)}` : ''}`;
-      if (this.modeBadgeEl.textContent !== badge) this.modeBadgeEl.textContent = badge;
-      this.modeBadgeEl.classList.remove('hidden');
-    } else {
+  private updateSingleOverlayModes(ctx: HudUpdateContext): void {
+    const ri = ctx.replayInspect;
+    if (!ri) {
       this.proofCamEl.classList.add('hidden');
       this.hintsEl.classList.remove('hidden');
       if (ctx.p2pBadge) {
@@ -745,21 +773,44 @@ export class RaceHud {
         }
         this.modeBadgeEl.classList.remove('hidden');
       }
+      return;
     }
 
+    this.hintsEl.classList.add('hidden');
+    this.proofCamEl.classList.remove('hidden');
+    const statusTag = ri.finished ? '✓ PROOF VERIFIED' : 'LIVE 120 HZ PLAYBACK';
+    this.proofCamMetaEl.textContent = `${ri.handle} · ${statusTag}${ri.tasSuspect ? ' · TAS?' : ''}`;
+    this.proofCamHashEl.textContent = `SHA256:${ri.chainPreviewHex}`;
+    // Note: steer +1 = LEFT, -1 = RIGHT -> map +1 to left (0%), -1 to right (100%)
+    const steerPct = Math.max(0, Math.min(100, (0.5 - ri.steer * 0.5) * 100));
+    this.proofCamSteerFillEl.style.left = `${steerPct.toFixed(1)}%`;
+    this.proofCamGasFillEl.style.width = `${(ri.throttle * 100).toFixed(0)}%`;
+    this.proofCamBrkFillEl.style.width = `${(ri.brake * 100).toFixed(0)}%`;
+    this.proofCamDriftEl.dataset.on = ri.drift ? '1' : '0';
+    this.proofCamProgEl.textContent = `TICK ${ri.tick} / ${ri.totalTicks} · TARGET ${formatLapTime(ri.claimedLapMs)}`;
+    this.proofCamSpeedBtn.textContent = `${ri.speedMult}X`;
+    const badge = ri.finished
+      ? `SPEEDRUN PROOF VERIFIED · ${ri.handle} · ${formatLapTime(ri.claimedLapMs)}`
+      : `SPEEDRUN PROOF CAM · ${ri.handle} · ${ri.carName}${ri.anchor ? ` · ${ri.anchor.slice(0, 18)}` : ''}`;
+    if (this.modeBadgeEl.textContent !== badge) this.modeBadgeEl.textContent = badge;
+    this.modeBadgeEl.classList.remove('hidden');
+  }
+
+  private updateSingleLapToast(ctx: HudUpdateContext): void {
     const toast = ctx.lapToast ?? null;
     const toastKey = toast ? `${toast.kind}:${toast.text}` : '';
-    if (toastKey !== this.lastToastKey) {
-      this.lastToastKey = toastKey;
-      if (toast) {
-        this.lapToastEl.textContent = toast.text;
-        this.lapToastEl.dataset.kind = toast.kind;
-        this.lapToastEl.classList.remove('hidden');
-      } else {
-        this.lapToastEl.classList.add('hidden');
-      }
+    if (toastKey === this.lastToastKey) return;
+    this.lastToastKey = toastKey;
+    if (toast) {
+      this.lapToastEl.textContent = toast.text;
+      this.lapToastEl.dataset.kind = toast.kind;
+      this.lapToastEl.classList.remove('hidden');
+    } else {
+      this.lapToastEl.classList.add('hidden');
     }
+  }
 
+  private updateSingleStatusChips(p: RaceSimulation['playerCar']): void {
     const chips: string[] = [];
     if (p.wrongWay) chips.push('<span class="chip chip-danger">WRONG WAY!</span>');
     if (p.stuntCallout && p.stuntCalloutTimer > 0) {
@@ -769,17 +820,32 @@ export class RaceHud {
     } else if (p.onLoop) {
       chips.push('<span class="chip chip-stunt">🌀 360° LOOP!</span>');
     }
-    if (Math.abs(p.crosswindForce) > 5.0) chips.push('<span class="chip chip-ice">💨 CROSSWIND</span>');
-    if (p.activeSurface === 'gravel') chips.push('<span class="chip chip-gravel">GRAVEL · DIRT</span>');
+    if (Math.abs(p.crosswindForce) > 5.0)
+      chips.push('<span class="chip chip-ice">💨 CROSSWIND</span>');
+    if (p.activeSurface === 'gravel')
+      chips.push('<span class="chip chip-gravel">GRAVEL · DIRT</span>');
     else if (p.activeSurface === 'ice') chips.push('<span class="chip chip-ice">SNOW · ICE</span>');
     if (p.boostTimer > 0) chips.push('<span class="chip chip-boost">DRIFT BOOST!</span>');
-    else if (p.isDrifting && p.driftTime > 0.35) chips.push('<span class="chip chip-drift">DRIFTING</span>');
+    else if (p.isDrifting && p.driftTime > 0.35)
+      chips.push('<span class="chip chip-drift">DRIFTING</span>');
     if (p.draftAmount > 0.35) chips.push('<span class="chip chip-draft">SLIPSTREAM</span>');
     const chipsHtml = chips.join('');
     if (chipsHtml !== this.lastChipsHtml) {
       this.lastChipsHtml = chipsHtml;
       this.statusChipsEl.innerHTML = chipsHtml;
     }
+  }
+
+  private updateSingleHud(
+    sim: RaceSimulation,
+    settings: GameSettings,
+    ctx: HudUpdateContext,
+  ): void {
+    this.updateSingleTimingAndGhost(sim, ctx);
+    this.updateSingleGauges(sim, settings, ctx);
+    this.updateSingleOverlayModes(ctx);
+    this.updateSingleLapToast(ctx);
+    this.updateSingleStatusChips(sim.playerCar);
 
     const nowPerf = performance.now();
     if (nowPerf - this.lastMinimapDrawMs > 38) {
@@ -835,11 +901,61 @@ export class RaceHud {
     ctx.restore();
   }
 
+  private renderFinishUnlockBanner(ctx: HudUpdateContext): string {
+    if (!ctx.finishUnlocks) return '';
+    const items: string[] = [];
+    if (ctx.finishUnlocks.medal !== 'none') {
+      items.push(
+        `<span class="medal-badge medal-${ctx.finishUnlocks.medal}">${ctx.finishUnlocks.medal.toUpperCase()} LAP MEDAL</span>`,
+      );
+    }
+    if (ctx.finishUnlocks.tracks.length > 0) {
+      items.push('<span class="unlock-pill">UNLOCKED CIRCUIT!</span>');
+    }
+    if (ctx.finishUnlocks.cars.length > 0) {
+      items.push('<span class="unlock-pill">UNLOCKED NEW CAR!</span>');
+    }
+    return items.length > 0 ? `<div class="finish-unlocks">${items.join(' ')}</div>` : '';
+  }
+
+  private renderFinishChampSection(
+    champ: ChampionshipSession | null,
+    ctx: HudUpdateContext,
+  ): string {
+    if (!champ) return '';
+    const cupRows = champ.standings
+      .slice(0, 5)
+      .map(
+        (st, idx) => `
+        <tr class="${st.isPlayer ? 'is-player' : ''}">
+          <td>${idx + 1}${ordinalSuffix(idx + 1)}</td>
+          <td>${escapeHtml(st.name)}</td>
+          <td><strong>${st.points} PTS</strong></td>
+          <td>${st.wins}W</td>
+        </tr>`,
+      )
+      .join('');
+    const cupRank = ctx.finishUnlocks?.cupRank ?? 1;
+    const cupTitle = champ.completed
+      ? `CHAMPIONSHIP COMPLETE · ${cupRank}${ordinalSuffix(cupRank)} OVERALL`
+      : `${escapeHtml(champ.cupName)} STANDINGS (AFTER ROUND ${champ.currentRound}/${champ.trackIds.length})`;
+    return `
+      <div class="finish-champ-box">
+        <div class="finish-kicker">${cupTitle}</div>
+        <table class="finish-table">
+          <thead><tr><th>RK</th><th>DRIVER</th><th>POINTS</th><th>WINS</th></tr></thead>
+          <tbody>${cupRows}</tbody>
+        </table>
+      </div>
+    `;
+  }
+
   private renderFinishCard(sim: RaceSimulation, ctx: HudUpdateContext): void {
     const p = sim.playerCar;
     const champ = ctx.championship;
-    const top6 = sim.getStandings().slice(0, 6);
-    const rows = top6
+    const rows = sim
+      .getStandings()
+      .slice(0, 6)
       .map(
         (c) => `
         <tr class="${c.isPlayer ? 'is-player' : c.isRemoteHuman ? 'is-remote-peer' : ''}">
@@ -851,58 +967,14 @@ export class RaceHud {
       )
       .join('');
 
-    let unlockBanner = '';
-    if (ctx.finishUnlocks) {
-      const items: string[] = [];
-      if (ctx.finishUnlocks.medal !== 'none') {
-        items.push(`<span class="medal-badge medal-${ctx.finishUnlocks.medal}">${ctx.finishUnlocks.medal.toUpperCase()} LAP MEDAL</span>`);
-      }
-      if (ctx.finishUnlocks.tracks.length > 0) {
-        items.push(`<span class="unlock-pill">UNLOCKED CIRCUIT!</span>`);
-      }
-      if (ctx.finishUnlocks.cars.length > 0) {
-        items.push(`<span class="unlock-pill">UNLOCKED NEW CAR!</span>`);
-      }
-      if (items.length > 0) {
-        unlockBanner = `<div class="finish-unlocks">${items.join(' ')}</div>`;
-      }
-    }
-
-    let champSection = '';
-    if (champ) {
-      const cupRows = champ.standings
-        .slice(0, 5)
-        .map(
-          (st, idx) => `
-          <tr class="${st.isPlayer ? 'is-player' : ''}">
-            <td>${idx + 1}${ordinalSuffix(idx + 1)}</td>
-            <td>${escapeHtml(st.name)}</td>
-            <td><strong>${st.points} PTS</strong></td>
-            <td>${st.wins}W</td>
-          </tr>`,
-        )
-        .join('');
-      const cupTitle = champ.completed
-        ? `CHAMPIONSHIP COMPLETE · ${ctx.finishUnlocks?.cupRank ?? 1}${ordinalSuffix(ctx.finishUnlocks?.cupRank ?? 1)} OVERALL`
-        : `${escapeHtml(champ.cupName)} STANDINGS (AFTER ROUND ${champ.currentRound}/${champ.trackIds.length})`;
-      champSection = `
-        <div class="finish-champ-box">
-          <div class="finish-kicker">${cupTitle}</div>
-          <table class="finish-table">
-            <thead><tr><th>RK</th><th>DRIVER</th><th>POINTS</th><th>WINS</th></tr></thead>
-            <tbody>${cupRows}</tbody>
-          </table>
-        </div>
-      `;
-    }
-
+    const unlockBanner = this.renderFinishUnlockBanner(ctx);
+    const champSection = this.renderFinishChampSection(champ, ctx);
     const primaryAction =
       champ && !champ.completed
         ? `<button type="button" class="btn btn-primary" data-finish-next>NEXT ROUND (${champ.currentRound + 1}/${champ.trackIds.length})</button>`
-        : `<button type="button" class="btn btn-primary" data-finish-restart>RACE AGAIN</button>`;
-
+        : '<button type="button" class="btn btn-primary" data-finish-restart>RACE AGAIN</button>';
     const shareBtn = ctx.hasRecordedGhost
-      ? `<button type="button" class="btn" data-finish-ghost>SHARE GHOST</button>`
+      ? '<button type="button" class="btn" data-finish-ghost>SHARE GHOST</button>'
       : '';
 
     this.finishOverlayEl.innerHTML = `
@@ -929,9 +1001,17 @@ export class RaceHud {
       </div>
     `;
     this.finishOverlayEl.classList.remove('hidden');
-    this.finishOverlayEl.querySelector('[data-finish-next]')?.addEventListener('click', () => this.actions.onNextChampionshipRound());
-    this.finishOverlayEl.querySelector('[data-finish-restart]')?.addEventListener('click', () => this.actions.onRestart());
-    this.finishOverlayEl.querySelector('[data-finish-ghost]')?.addEventListener('click', () => this.actions.onOpenGhostDialog());
-    this.finishOverlayEl.querySelector('[data-finish-menu]')!.addEventListener('click', () => this.actions.onMenu());
+    this.finishOverlayEl
+      .querySelector('[data-finish-next]')
+      ?.addEventListener('click', () => this.actions.onNextChampionshipRound());
+    this.finishOverlayEl
+      .querySelector('[data-finish-restart]')
+      ?.addEventListener('click', () => this.actions.onRestart());
+    this.finishOverlayEl
+      .querySelector('[data-finish-ghost]')
+      ?.addEventListener('click', () => this.actions.onOpenGhostDialog());
+    this.finishOverlayEl
+      .querySelector('[data-finish-menu]')!
+      .addEventListener('click', () => this.actions.onMenu());
   }
 }

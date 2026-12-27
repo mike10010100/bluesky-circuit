@@ -24,38 +24,22 @@ export type ChassisArchetype =
   | 'classicgp'
   | 'interceptor';
 export type TrackThemeId =
-  | 'coastal'
-  | 'alpine'
-  | 'neotokyo'
-  | 'europe'
-  | 'americana'
-  | 'outback'
-  | 'frost'
-  | 'fantasy';
+  'coastal' | 'alpine' | 'neotokyo' | 'europe' | 'americana' | 'outback' | 'frost' | 'fantasy';
 export type TrackSurfaceKind = 'asphalt' | 'gravel' | 'ice' | 'mixed';
 export type ActiveSurfaceKind = 'asphalt' | 'gravel' | 'ice';
 export interface TrackSurfaceZone {
   startFrac: number; // 0..1 normalized lap arc-length start
-  endFrac: number;   // 0..1 normalized lap arc-length end
+  endFrac: number; // 0..1 normalized lap arc-length end
   surface: ActiveSurfaceKind;
 }
 export type WeatherKind = 'clear' | 'snow' | 'dust' | 'neon-rain';
 export type Difficulty = 'novice' | 'pro' | 'ace';
 export type AiPersonality =
-  | 'apex-hunter'
-  | 'late-braker'
-  | 'slipstreamer'
-  | 'drifter'
-  | 'defensive'
-  | 'wildcard';
+  'apex-hunter' | 'late-braker' | 'slipstreamer' | 'drifter' | 'defensive' | 'wildcard';
 export type CameraMode = 'chase-far' | 'chase-close' | 'hood' | 'cockpit';
 export type AspectPreset = 'auto' | '4:3' | '16:9' | '21:9' | '32:9';
 export type GameMode =
-  | 'quick-race'
-  | 'championship'
-  | 'time-attack'
-  | 'split-screen'
-  | 'online-p2p';
+  'quick-race' | 'championship' | 'time-attack' | 'split-screen' | 'online-p2p';
 export type SplitScreenLayout = '2p-horizontal' | '2p-vertical' | '4p-quad';
 export type ParMedal = 'none' | 'bronze' | 'silver' | 'gold';
 export type GhostTargetKind = 'gold' | 'silver' | 'bronze' | 'pb' | 'custom' | 'none';
@@ -71,43 +55,43 @@ export interface TrackControlPoint {
   y: number;
   z: number;
   width?: number; // total road width in meters (default 18)
-  bank?: number;  // banking angle in degrees (+ tilts right side up, aiding left turns)
+  bank?: number; // banking angle in degrees (+ tilts right side up, aiding left turns)
   /** When set (> 0), splices an exact C2-smooth 360° vertical helical loop from this point to the next control point */
   loopRadius?: number;
 }
 
 export interface BoostPadFeature {
-  startFrac: number;    // 0..1 normalized arc-length start
-  endFrac: number;      // 0..1 normalized arc-length end
-  dCenter: number;      // lateral center offset in meters (+ = right, - = left)
-  halfWidth: number;    // half-width of pad in meters
-  boostSpeed?: number;  // extra top speed m/s while active (default 15.5)
-  duration?: number;    // seconds of super-boost granted on hit (default 1.35)
+  startFrac: number; // 0..1 normalized arc-length start
+  endFrac: number; // 0..1 normalized arc-length end
+  dCenter: number; // lateral center offset in meters (+ = right, - = left)
+  halfWidth: number; // half-width of pad in meters
+  boostSpeed?: number; // extra top speed m/s while active (default 15.5)
+  duration?: number; // seconds of super-boost granted on hit (default 1.35)
 }
 
 export interface KickerRampFeature {
-  startFrac: number;    // 0..1 normalized arc-length start
-  endFrac: number;      // 0..1 normalized arc-length end
-  dCenter: number;      // lateral center offset (0 for full-width, +/- for half-width shortcut kicker)
-  halfWidth: number;    // half-width of ramp in meters
-  height: number;       // ramp crest height above road in meters (e.g. 2.2..4.5)
-  launchVy: number;     // upward launch velocity (m/s) at canonical reference speed (75 m/s)
+  startFrac: number; // 0..1 normalized arc-length start
+  endFrac: number; // 0..1 normalized arc-length end
+  dCenter: number; // lateral center offset (0 for full-width, +/- for half-width shortcut kicker)
+  halfWidth: number; // half-width of ramp in meters
+  height: number; // ramp crest height above road in meters (e.g. 2.2..4.5)
+  launchVy: number; // upward launch velocity (m/s) at canonical reference speed (75 m/s)
   isShortcut?: boolean; // visual styling hint (orange-gold shortcut kicker)
 }
 
 export interface ChasmGapFeature {
-  startFrac: number;       // 0..1 where road deck opens into abyss
-  endFrac: number;         // 0..1 where landing deck resumes
+  startFrac: number; // 0..1 where road deck opens into abyss
+  endFrac: number; // 0..1 where landing deck resumes
   bypassSide?: 'left' | 'right'; // optional narrow slow side catwalk for safe fallback
-  bypassWidth?: number;    // width of side bypass catwalk (m, default 5.2)
-  dropDepth?: number;      // depth car falls before recovery drone catches it (m, default 2.6)
+  bypassWidth?: number; // width of side bypass catwalk (m, default 5.2)
+  dropDepth?: number; // depth car falls before recovery drone catches it (m, default 2.6)
 }
 
 export interface SplitDividerFeature {
   startFrac: number;
   endFrac: number;
   dCenter: number;
-  halfWidth: number;       // physical half-width of divider island (m)
+  halfWidth: number; // physical half-width of divider island (m)
   style: 'concrete' | 'neon-island' | 'canyon-rock' | 'ice-ridge';
 }
 
@@ -115,25 +99,25 @@ export interface TunnelFeature {
   startFrac: number;
   endFrac: number;
   style: 'neon-cyber' | 'underwater-glass' | 'alpine-bore' | 'crystal-cavern';
-  height?: number;         // arch ceiling height above road (m, default 11.5)
+  height?: number; // arch ceiling height above road (m, default 11.5)
 }
 
 export interface DrawbridgeFeature {
-  startFrac: number;       // 0..1 hinge line where deck lifts
-  endFrac: number;         // 0..1 far lip where deck lands
-  cycleSec: number;        // full cycle period in seconds (e.g. 12s)
-  phaseSec: number;        // deterministic phase offset at t=0
-  maxAngleDeg: number;     // peak angle in degrees (e.g. 34°)
+  startFrac: number; // 0..1 hinge line where deck lifts
+  endFrac: number; // 0..1 far lip where deck lands
+  cycleSec: number; // full cycle period in seconds (e.g. 12s)
+  phaseSec: number; // deterministic phase offset at t=0
+  maxAngleDeg: number; // peak angle in degrees (e.g. 34°)
   bypassSide?: 'left' | 'right';
-  bypassWidth?: number;    // narrow side lane that stays flat (m, default 5.5)
+  bypassWidth?: number; // narrow side lane that stays flat (m, default 5.5)
 }
 
 export interface SmashGateFeature {
-  sFrac: number;           // 0..1 arc-length position
-  dCenter: number;         // lateral center offset
-  halfWidth: number;       // gate half-width (m)
+  sFrac: number; // 0..1 arc-length position
+  dCenter: number; // lateral center offset
+  halfWidth: number; // gate half-width (m)
   style: 'foam-chevron' | 'neon-glass' | 'rally-crates';
-  boostBonus?: number;     // optional tiny thrill burst or 0 (default 0)
+  boostBonus?: number; // optional tiny thrill burst or 0 (default 0)
 }
 
 export type TrackHazardFeature =
@@ -148,15 +132,15 @@ export type TrackHazardFeature =
       kind: 'crosswind';
       startFrac: number;
       endFrac: number;
-      strength: number;    // peak lateral acceleration m/s^2 (e.g. 8..13)
-      cycleSec: number;    // gust oscillation period
+      strength: number; // peak lateral acceleration m/s^2 (e.g. 8..13)
+      cycleSec: number; // gust oscillation period
       phaseSec: number;
     }
   | {
       kind: 'sweeper';
       sFrac: number;
       sweepHalfSpan: number; // max +/- d sweep travel (m)
-      barHalfWidth: number;  // hazard obstacle half-width (m)
+      barHalfWidth: number; // hazard obstacle half-width (m)
       cycleSec: number;
       phaseSec: number;
       style: 'laser' | 'crane' | 'drone';
@@ -259,17 +243,17 @@ export interface CarSpec {
   accentColor: string;
   number: number;
   // Physical performance stats
-  massKg: number;              // chassis mass in kg (affects inertia, momentum carry & collisions)
-  downforce: number;           // aero downforce factor (increases lateral grip at high speed)
-  frontBias: number;           // static handling balance (>0.5 sharper turn-in, <0.5 livelier rear)
+  massKg: number; // chassis mass in kg (affects inertia, momentum carry & collisions)
+  downforce: number; // aero downforce factor (increases lateral grip at high speed)
+  frontBias: number; // static handling balance (>0.5 sharper turn-in, <0.5 livelier rear)
   suspensionStiffness: number; // suspension spring stiffness (0.75 plush rally .. 1.5 stiff F1)
-  topSpeed: number;            // m/s (e.g. 87 m/s = 313 km/h)
-  accel: number;               // base longitudinal acceleration m/s^2
-  brakePower: number;          // braking deceleration m/s^2
-  grip: number;                // lateral turning grip multiplier (0.85 - 1.25)
-  driftFactor: number;         // ease and control of power-sliding (0.85 - 1.35)
-  driftBoostPower: number;     // extra m/s^2 burst on clean drift exit
-  offroadGrip: number;         // speed & grip retention off asphalt (0.45 - 0.88)
+  topSpeed: number; // m/s (e.g. 87 m/s = 313 km/h)
+  accel: number; // base longitudinal acceleration m/s^2
+  brakePower: number; // braking deceleration m/s^2
+  grip: number; // lateral turning grip multiplier (0.85 - 1.25)
+  driftFactor: number; // ease and control of power-sliding (0.85 - 1.35)
+  driftBoostPower: number; // extra m/s^2 burst on clean drift exit
+  offroadGrip: number; // speed & grip retention off asphalt (0.45 - 0.88)
   gears: number;
   maxRpm: number;
   // Display stat ratings 1-100 for menu UI
@@ -283,8 +267,8 @@ export interface CarSpec {
 
 export interface DriverInput {
   throttle: number; // 0..1
-  brake: number;    // 0..1
-  steer: number;    // -1 (right) .. +1 (left)
+  brake: number; // 0..1
+  steer: number; // -1 (right) .. +1 (left)
   drift: boolean;
   shiftUp?: boolean;
   shiftDown?: boolean;
@@ -307,10 +291,10 @@ export interface CarState {
   raceNumber: number;
 
   // Spline-space coordinates
-  s: number;        // arc-length along track [0, trackLength)
-  d: number;        // lateral offset from centerline (+ = right, - = left)
-  yOffset: number;  // vertical height above road surface (for jumps/crests)
-  vy: number;       // vertical velocity relative to road
+  s: number; // arc-length along track [0, trackLength)
+  d: number; // lateral offset from centerline (+ = right, - = left)
+  yOffset: number; // vertical height above road surface (for jumps/crests)
+  vy: number; // vertical velocity relative to road
 
   // Previous fixed-step snapshot for silky render interpolation (alpha = accumulator / FIXED_DT)
   prevS: number;
@@ -325,69 +309,69 @@ export interface CarState {
 
   // World-space cached transform
   worldPos: Vec3;
-  worldForward: Vec3;   // visual car nose direction
-  travelForward: Vec3;  // actual momentum travel direction (anchors chase camera cleanly)
+  worldForward: Vec3; // visual car nose direction
+  travelForward: Vec3; // actual momentum travel direction (anchors chase camera cleanly)
   worldRight: Vec3;
   worldUp: Vec3;
 
   // 2D Body-frame kinematics, momentum & weight transfer
-  speed: number;         // signed ground speed magnitude along travel (m/s)
-  vLong: number;         // body-frame longitudinal velocity along nose (m/s)
-  vLat: number;          // body-frame lateral velocity (+ = sliding right of nose, m/s)
-  slipAngle: number;     // true physical velocity slip angle atan2(vLat, vLong) (rad)
-  tireSlip: number;      // 0..1 normalized tire slip/scrub intensity (drives audio & smoke)
-  latG: number;          // smoothed lateral G-force (+ = right, - = left)
-  longG: number;         // smoothed longitudinal G-force (+ = accel, - = braking)
-  normalLoad: number;    // suspension compression load (1.0 nominal, <1 crest, >1 dip/bank)
+  speed: number; // signed ground speed magnitude along travel (m/s)
+  vLong: number; // body-frame longitudinal velocity along nose (m/s)
+  vLat: number; // body-frame lateral velocity (+ = sliding right of nose, m/s)
+  slipAngle: number; // true physical velocity slip angle atan2(vLat, vLong) (rad)
+  tireSlip: number; // 0..1 normalized tire slip/scrub intensity (drives audio & smoke)
+  latG: number; // smoothed lateral G-force (+ = right, - = left)
+  longG: number; // smoothed longitudinal G-force (+ = accel, - = braking)
+  normalLoad: number; // suspension compression load (1.0 nominal, <1 crest, >1 dip/bank)
   frontLoadBias: number; // dynamic front weight share (0.35..0.68)
-  psi: number;           // nose heading angle relative to track tangent (+ = left, - = right)
-  yawVel: number;        // world angular velocity around surface normal (+ = left, rad/s)
-  throttleVisual: number;// smoothed throttle load (0..1) for audio intake/exhaust
-  driftAngle: number;    // tracked power-drift angle (radians)
+  psi: number; // nose heading angle relative to track tangent (+ = left, - = right)
+  yawVel: number; // world angular velocity around surface normal (+ = left, rad/s)
+  throttleVisual: number; // smoothed throttle load (0..1) for audio intake/exhaust
+  driftAngle: number; // tracked power-drift angle (radians)
   isDrifting: boolean;
-  driftTime: number;     // continuous seconds in current drift
-  driftDir: number;      // -1 right, +1 left, 0 none
-  boostTimer: number;    // seconds of drift-exit boost remaining
-  draftAmount: number;   // 0..1 slipstream charge
-  steerVisual: number;   // smoothed front wheel / steering wheel angle (-1..1)
-  bodyRoll: number;      // spring-driven chassis roll angle
-  bodyRollVel: number;   // chassis roll angular velocity
-  bodyPitch: number;     // spring-driven chassis pitch angle
-  bodyPitchVel: number;  // chassis pitch angular velocity
-  wheelSpin: number;     // accumulated wheel rotation radians
+  driftTime: number; // continuous seconds in current drift
+  driftDir: number; // -1 right, +1 left, 0 none
+  boostTimer: number; // seconds of drift-exit boost remaining
+  draftAmount: number; // 0..1 slipstream charge
+  steerVisual: number; // smoothed front wheel / steering wheel angle (-1..1)
+  bodyRoll: number; // spring-driven chassis roll angle
+  bodyRollVel: number; // chassis roll angular velocity
+  bodyPitch: number; // spring-driven chassis pitch angle
+  bodyPitchVel: number; // chassis pitch angular velocity
+  wheelSpin: number; // accumulated wheel rotation radians
 
   // Powertrain
-  gear: number;          // 1..N
-  rpm: number;           // 1800..maxRpm
+  gear: number; // 1..N
+  rpm: number; // 1800..maxRpm
   braking: boolean;
   onCurb: boolean;
   offTrack: boolean;
   activeSurface: ActiveSurfaceKind;
-  wallScraping: number;  // 0..1 intensity for sparks & audio
+  wallScraping: number; // 0..1 intensity for sparks & audio
   collisionImpulse: number; // transient hit impulse for audio/shake
-  spinFactor: number;       // 0..1 real physical traction loss during high-angle spinouts (>38 deg slip)
+  spinFactor: number; // 0..1 real physical traction loss during high-angle spinouts (>38 deg slip)
 
   // Stunt & Chaos track runtime state (zero-overhead / inactive on classic tracks)
-  padBoostTimer: number;     // seconds of super boost-pad burst remaining
-  airTime: number;           // continuous airborne seconds (for clean landing mini-boost & MEGA AIR)
-  inTunnel: number;          // 0..1 smoothed tunnel enclosure factor (WebAudio reverb + bright headlights)
-  onLoop: boolean;           // true while riding inside a 360° vertical loop
-  inPuddle: boolean;         // true while hydroplaning through a water puddle trap
-  crosswindForce: number;    // signed lateral wind gust acceleration (m/s^2)
-  smashedGateMask: number;   // bitmask of smashable shortcut gates destroyed on current lap
-  smashImpulse: number;      // 0..1 transient shatter impulse for audio/haptics/debris burst
-  padImpulse: number;        // 0..1 transient boost-pad trigger pulse
-  rampImpulse: number;       // 0..1 transient ramp/drawbridge launch pulse
-  puddleImpulse: number;     // 0..1 transient hydroplane splash pulse
-  recoveryTimer: number;     // >0 while recovery drone resets car after falling into chasm gap
-  stuntCallout: string;      // active arcade HUD stunt banner text
+  padBoostTimer: number; // seconds of super boost-pad burst remaining
+  airTime: number; // continuous airborne seconds (for clean landing mini-boost & MEGA AIR)
+  inTunnel: number; // 0..1 smoothed tunnel enclosure factor (WebAudio reverb + bright headlights)
+  onLoop: boolean; // true while riding inside a 360° vertical loop
+  inPuddle: boolean; // true while hydroplaning through a water puddle trap
+  crosswindForce: number; // signed lateral wind gust acceleration (m/s^2)
+  smashedGateMask: number; // bitmask of smashable shortcut gates destroyed on current lap
+  smashImpulse: number; // 0..1 transient shatter impulse for audio/haptics/debris burst
+  padImpulse: number; // 0..1 transient boost-pad trigger pulse
+  rampImpulse: number; // 0..1 transient ramp/drawbridge launch pulse
+  puddleImpulse: number; // 0..1 transient hydroplane splash pulse
+  recoveryTimer: number; // >0 while recovery drone resets car after falling into chasm gap
+  stuntCallout: string; // active arcade HUD stunt banner text
   stuntCalloutTimer: number; // remaining seconds to display stuntCallout
 
   // Race timing & progress
-  lap: number;                // 1-indexed current lap (0 before start line)
-  checkpointMask: number;     // bitmask of passed sectors in current lap
-  totalProgress: number;      // monotonic distance for live standings
-  lapStartTime: number;       // race time (s) when current lap started
+  lap: number; // 1-indexed current lap (0 before start line)
+  checkpointMask: number; // bitmask of passed sectors in current lap
+  totalProgress: number; // monotonic distance for live standings
+  lapStartTime: number; // race time (s) when current lap started
   currentLapMs: number;
   bestLapMs: number | null;
   lastLapMs: number | null;
@@ -395,7 +379,7 @@ export interface CarState {
   finished: boolean;
   finishTimeMs: number | null;
   wrongWay: boolean;
-  position: number;           // 1..N live race rank
+  position: number; // 1..N live race rank
 
   // AI personality parameters (only used when !isPlayer)
   aiPersonality: AiPersonality;
@@ -420,8 +404,8 @@ export interface GameSettings {
   raceCc: RaceCc; // 100 | 150 | 200 | 300 race-wide speed class (applies to every car on the grid!)
   aiCount: number;
   lapsOverride: number; // 0 = use track default
-  sfxVolume: number;    // 0..1
-  musicVolume: number;  // 0..1
+  sfxVolume: number; // 0..1
+  musicVolume: number; // 0..1
   muted: boolean;
   cameraShake: boolean;
   speedUnit: 'kmh' | 'mph';
@@ -429,11 +413,11 @@ export interface GameSettings {
   splitLayout: SplitScreenLayout;
   vrHorizonLock: boolean;
   hapticsEnabled: boolean;
-  hapticsIntensity: number;           // 0..1 whole-controller rumble strength
+  hapticsIntensity: number; // 0..1 whole-controller rumble strength
   triggerResistanceIntensity: number; // 0..1 PS5 DualSense adaptive trigger resistance strength
   touchControls: 'auto' | 'on' | 'off';
-  atprotoRelayUrl: string;  // Default: https://relay1.us-east.bsky.network (100% client-side discovery)
-  refereeUrl: string;       // Optional stateless ATProto Referee Worker URL for real-time pacing stamps
+  atprotoRelayUrl: string; // Default: https://relay1.us-east.bsky.network (100% client-side discovery)
+  refereeUrl: string; // Optional stateless ATProto Referee Worker URL for real-time pacing stamps
   autoPublishLaps: boolean; // auto-publish new Time Attack PBs to sovereign PDS when signed in
 }
 
@@ -483,11 +467,11 @@ export interface LapRecord {
 }
 
 export interface GhostSample {
-  s: number;       // track arc length [0, trackLength)
-  d: number;       // lateral offset (m)
+  s: number; // track arc length [0, trackLength)
+  d: number; // lateral offset (m)
   yOffset: number; // jump height above road (m)
-  psi: number;     // heading relative to track tangent (rad)
-  steer: number;   // steering wheel visual [-1, 1]
+  psi: number; // heading relative to track tangent (rad)
+  steer: number; // steering wheel visual [-1, 1]
 }
 
 export interface GhostReplayData {
@@ -502,7 +486,7 @@ export interface GhostReplayData {
   samples: GhostSample[];
 }
 
-export interface ChampionshipCupResult {
+interface ChampionshipCupResult {
   cupId: string;
   bestPoints: number;
   bestPosition: number;

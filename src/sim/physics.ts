@@ -11,7 +11,7 @@ import {
   sampleStuntDeckAt,
 } from './stuntFeatures';
 import { computeOffroadAffinity, getActiveSurfaceAtS } from './surface';
-import type { CarState, DriverInput } from './types';
+import type { ActiveSurfaceKind, CarState, DriverInput, TrackStuntFeatures } from './types';
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -39,13 +39,912 @@ function wrapAngle(a: number): number {
  * - Heroic Sega-Rally / OutRun 2 controllable power-drifting + spring-damped G-force suspension
  */
 // Reusable zero-allocation scratch scalars for stepCarPhysics (synchronous single-threaded)
-const _smpCurr = { halfWidth: 0, bank: 0, curvature: 0, slope: 0, isLoop: false, loopRadius: 0, upY: 1 };
-const _smpAhead = { halfWidth: 0, bank: 0, curvature: 0, slope: 0, isLoop: false, loopRadius: 0, upY: 1 };
-const _smpNext = { halfWidth: 0, bank: 0, curvature: 0, slope: 0, isLoop: false, loopRadius: 0, upY: 1 };
+const _smpCurr = {
+  halfWidth: 0,
+  bank: 0,
+  curvature: 0,
+  slope: 0,
+  isLoop: false,
+  loopRadius: 0,
+  upY: 1,
+};
+const _smpAhead = {
+  halfWidth: 0,
+  bank: 0,
+  curvature: 0,
+  slope: 0,
+  isLoop: false,
+  loopRadius: 0,
+  upY: 1,
+};
+const _smpNext = {
+  halfWidth: 0,
+  bank: 0,
+  curvature: 0,
+  slope: 0,
+  isLoop: false,
+  loopRadius: 0,
+  upY: 1,
+};
+type ScalarSample = typeof _smpCurr;
+
+const _stuntPre = {
+  padBoostSpeedBonus: 0,
+  padBoostAccelBonus: 0,
+  puddleLatMult: 1.0,
+  puddleDrag: 0,
+  crosswindLatAccel: 0,
+  stuntDeckFloorY: 0,
+  stuntDeckLaunchVy: 0,
+  stuntDeckIsDrawbridge: false,
+  stuntOverGap: false,
+};
+
+const _surfParams = {
+  roadSurfaceLatGrip: 1.0,
+  roadSurfaceSpeedCap: 1.0,
+  roadSurfaceBrakeScale: 1.0,
+  roadSurfaceDrag: 0.0,
+  surfaceLatGrip: 1.0,
+};
+
+const _latOut = {
+  aLatTire: 0,
+  normSlip: 0,
+};
+
+const _longOut = {
+  rawLongAccel: 0,
+  effectiveTopSpeed: 0,
+  isoSlideLat: 0,
+};
 
 function setStuntCallout(car: CarState, text: string, durationSec: number): void {
   car.stuntCallout = text;
   car.stuntCalloutTimer = Math.max(car.stuntCalloutTimer, durationSec);
+}
+
+function applyStuntBoostPads(
+  car: CarState,
+  boostPads: NonNullable<TrackStuntFeatures['boostPads']>,
+  sFrac: number,
+): void {
+  if (car.yOffset >= 1.35) return;
+  for (let i = 0; i < boostPads.length; i++) {
+    const pad = boostPads[i];
+    if (
+      isFracInRange(sFrac, pad.startFrac, pad.endFrac) &&
+      Math.abs(car.d - pad.dCenter) <= pad.halfWidth + 0.85
+    ) {
+      const wasActive = car.padBoostTimer > 0.35;
+      const dur = pad.duration ?? 1.4;
+      const padSpd = pad.boostSpeed ?? 16.0;
+      car.padBoostTimer = Math.max(car.padBoostTimer, dur);
+      if (!wasActive) {
+        car.padImpulse = 1.0;
+        // Crisp immediate arcade turbo kick without snapping uncontrollably
+        if (car.vLong > 10 && car.vLong < car.spec.topSpeed + padSpd * 0.72) {
+          car.vLong = Math.min(car.spec.topSpeed + padSpd * 0.72, car.vLong + 7.5);
+        }
+        setStuntCallout(car, 'BOOST PAD!', 1.15);
+      }
+      break;
+    }
+  }
+}
+
+function evaluateStuntPreHazards(
+  car: CarState,
+  hazards: NonNullable<TrackStuntFeatures['hazards']> | undefined,
+  sFrac: number,
+  raceTimeSec: number,
+): void {
+  let hitPuddleNow = false;
+  let crosswindLatAccel = 0;
+  if (hazards) {
+    for (let i = 0; i < hazards.length; i++) {
+      const hz = hazards[i];
+      if (hz.kind === 'puddle') {
+        if (
+          car.yOffset < 0.25 &&
+          isFracInRange(sFrac, hz.startFrac, hz.endFrac) &&
+          Math.abs(car.d - hz.dCenter) <= hz.halfWidth + 0.7
+        ) {
+          hitPuddleNow = true;
+          _stuntPre.puddleLatMult = 0.5;
+          _stuntPre.puddleDrag = 5.5;
+        }
+      } else if (hz.kind === 'crosswind') {
+        if (isFracInRange(sFrac, hz.startFrac, hz.endFrac)) {
+          crosswindLatAccel += evalCrosswindAccel(hz, raceTimeSec);
+        }
+      }
+    }
+  }
+  if (hitPuddleNow && !car.inPuddle && car.vLong > 22) {
+    car.puddleImpulse = 1.0;
+    setStuntCallout(car, 'HYDROPLANE!', 0.95);
+  }
+  car.inPuddle = hitPuddleNow;
+  car.crosswindForce = crosswindLatAccel;
+  _stuntPre.crosswindLatAccel = crosswindLatAccel;
+}
+
+function evaluateStuntPreStep(
+  car: CarState,
+  spline: TrackSpline,
+  sample: ScalarSample,
+  stuntFeatures: TrackStuntFeatures | undefined,
+  sFrac: number,
+  dt: number,
+  raceTimeSec: number,
+): void {
+  car.smashImpulse = Math.max(0, car.smashImpulse - dt * 5.0);
+  car.padImpulse = Math.max(0, car.padImpulse - dt * 4.2);
+  car.rampImpulse = Math.max(0, car.rampImpulse - dt * 4.5);
+  car.puddleImpulse = Math.max(0, car.puddleImpulse - dt * 4.0);
+  if (car.recoveryTimer > 0) car.recoveryTimer = Math.max(0, car.recoveryTimer - dt);
+  if (car.stuntCalloutTimer > 0) {
+    car.stuntCalloutTimer = Math.max(0, car.stuntCalloutTimer - dt);
+    if (car.stuntCalloutTimer <= 0) car.stuntCallout = '';
+  }
+  if (car.padBoostTimer > 0) {
+    car.padBoostTimer = Math.max(0, car.padBoostTimer - dt);
+  }
+
+  // 360° vertical loop awareness
+  const wasOnLoop = car.onLoop;
+  car.onLoop = sample.isLoop;
+  if (car.onLoop && !wasOnLoop) {
+    setStuntCallout(car, '360° LOOP!', 1.4);
+  }
+
+  if (!stuntFeatures) {
+    car.inTunnel = 0;
+    car.inPuddle = false;
+    car.crosswindForce = 0;
+    return;
+  }
+
+  // Tunnel acoustic/visual blend
+  const targetTunnel = evalTunnelFactorAtFrac(stuntFeatures, sFrac);
+  car.inTunnel += (targetTunnel - car.inTunnel) * Math.min(1, dt * 10.0);
+
+  // Boost Pads (glowing turbo chevron strips)
+  if (stuntFeatures.boostPads) {
+    applyStuntBoostPads(car, stuntFeatures.boostPads, sFrac);
+  }
+  if (car.padBoostTimer > 0) {
+    _stuntPre.padBoostSpeedBonus = 16.0;
+    _stuntPre.padBoostAccelBonus = 34.0;
+  }
+
+  // Deck elevation (kicker ramps, timed hydraulic drawbridges, and chasm gaps)
+  const deck = sampleStuntDeckAt(
+    stuntFeatures,
+    sFrac,
+    car.d,
+    sample.halfWidth,
+    spline.totalLength,
+    raceTimeSec,
+  );
+  _stuntPre.stuntDeckFloorY = deck.floorY;
+  _stuntPre.stuntDeckLaunchVy = deck.launchVy;
+  _stuntPre.stuntDeckIsDrawbridge = deck.isDrawbridge;
+  _stuntPre.stuntOverGap = deck.overGap;
+
+  // Hazards: hydroplane puddles & crosswind gusts (sweepers checked after s/d update)
+  evaluateStuntPreHazards(car, stuntFeatures.hazards, sFrac, raceTimeSec);
+}
+
+function evaluateSurfaceParams(
+  activeSurface: ActiveSurfaceKind,
+  offroadAff: number,
+  car: CarState,
+  puddleLatMult: number,
+): void {
+  // Surface lateral traction:
+  // - Asphalt: full 1.00 grip (aero rails dominate)
+  // - Gravel: 0.60..0.98 based on offroadGrip (Rally & Raid 4x4 shred dirt; F1 slides!)
+  // - Snow/Ice: 0.52..0.88 based on offroadGrip (wide sweeping slides; 4WD Rally/Raid hook up!)
+  let roadSurfaceLatGrip = 1.0;
+  let roadSurfaceSpeedCap = 1.0;
+  let roadSurfaceBrakeScale = 1.0;
+  let roadSurfaceDrag = 0.0;
+  if (activeSurface === 'gravel') {
+    roadSurfaceLatGrip = 0.6 + offroadAff * 0.38;
+    roadSurfaceSpeedCap = 0.72 + offroadAff * 0.28;
+    roadSurfaceBrakeScale = 0.78 + offroadAff * 0.2;
+    roadSurfaceDrag = (1.0 - offroadAff) * 9.5;
+  } else if (activeSurface === 'ice') {
+    roadSurfaceLatGrip = 0.52 + offroadAff * 0.36;
+    roadSurfaceSpeedCap = 0.76 + offroadAff * 0.24;
+    roadSurfaceBrakeScale = 0.7 + offroadAff * 0.24;
+    roadSurfaceDrag = (1.0 - offroadAff) * 5.0;
+  }
+
+  const surfaceLatGrip =
+    (car.offTrack
+      ? Math.min(roadSurfaceLatGrip, 0.44 + car.spec.offroadGrip * 0.54)
+      : car.onCurb
+        ? roadSurfaceLatGrip * 0.94
+        : roadSurfaceLatGrip) * puddleLatMult;
+
+  _surfParams.roadSurfaceLatGrip = roadSurfaceLatGrip;
+  _surfParams.roadSurfaceSpeedCap = roadSurfaceSpeedCap;
+  _surfParams.roadSurfaceBrakeScale = roadSurfaceBrakeScale;
+  _surfParams.roadSurfaceDrag = roadSurfaceDrag;
+  _surfParams.surfaceLatGrip = surfaceLatGrip;
+}
+
+function stepCarDriftState(
+  car: CarState,
+  input: DriverInput,
+  sample: ScalarSample,
+  activeSurface: ActiveSurfaceKind,
+  absD: number,
+  steer: number,
+  slipAngle: number,
+  spinF: number,
+  airborne: boolean,
+  dt: number,
+): void {
+  const spec = car.spec;
+  const minDriftSpeed = activeSurface === 'asphalt' ? 24.0 : 18.0;
+  const canStartDrift = !car.offTrack || spec.offroadGrip >= 0.8;
+  const canKeepDrift = absD <= sample.halfWidth + 3.4 || spec.offroadGrip >= 0.8;
+  const counterSteerExit = car.isDrifting && !input.drift && steer * car.driftDir < -0.52;
+
+  const naturalBreakaway =
+    !car.isDrifting &&
+    spinF < 0.2 &&
+    (spec.driftFactor >= 1.08 || activeSurface !== 'asphalt') &&
+    Math.abs(slipAngle) > (activeSurface === 'asphalt' ? 0.2 : 0.15) &&
+    Math.abs(steer) > 0.52 &&
+    Math.sign(steer) === Math.sign(slipAngle);
+
+  const wantsDrift =
+    spinF < 0.35 &&
+    !airborne &&
+    car.vLong >= minDriftSpeed &&
+    !counterSteerExit &&
+    (car.isDrifting ? canKeepDrift : canStartDrift) &&
+    ((input.drift && Math.abs(steer) > 0.12) ||
+      (car.isDrifting && input.drift && Math.abs(steer) > 0.04) ||
+      (car.isDrifting && steer * car.driftDir > 0.14) ||
+      (input.brake > 0.35 && Math.abs(steer) > 0.58) ||
+      naturalBreakaway);
+
+  if (wantsDrift) {
+    if (!car.isDrifting) {
+      car.isDrifting = true;
+      car.driftDir = Math.sign(steer) || Math.sign(slipAngle) || 1;
+      car.driftTime = 0;
+    }
+    car.driftTime += dt;
+    const insideBias = steer * car.driftDir;
+    const targetDriftSlip =
+      car.driftDir * (0.22 + clamp(insideBias, -0.65, 1.0) * 0.18) * spec.driftFactor;
+    car.driftAngle = approach(car.driftAngle, clamp(targetDriftSlip, -0.54, 0.54), 4.2, dt);
+  } else {
+    if (car.isDrifting) {
+      if (spinF < 0.3 && car.driftTime >= 0.42 && canKeepDrift && car.wallScraping < 0.2) {
+        car.boostTimer = clamp(0.52 + car.driftTime * 0.25, 0.55, 1.2);
+      }
+      car.isDrifting = false;
+      car.driftDir = 0;
+      car.driftTime = 0;
+    }
+    car.driftAngle = approach(car.driftAngle, clamp(slipAngle, -0.6, 0.6), 6.5, dt);
+  }
+}
+
+function stepCarLateralGrip(
+  car: CarState,
+  steer: number,
+  slipAngle: number,
+  maxLatAccel: number,
+  groundSpeedPrev: number,
+  spinF: number,
+  airborne: boolean,
+  dt: number,
+): void {
+  const spec = car.spec;
+  const peakSlip = car.isDrifting ? 0.28 * spec.driftFactor : 0.135;
+  const normSlip = slipAngle / Math.max(0.06, peakSlip);
+  const pacejka = detSin(1.26 * detAtan(1.38 * normSlip));
+  const driftLatMult = car.isDrifting ? 0.88 : 1.0;
+  // As spinF rises (tires skidding broadside/backwards), directional lateral grip falls off into isotropic sliding scrub
+  let aLatTire = -maxLatAccel * driftLatMult * pacejka * (1.0 - spinF * 0.78);
+
+  if (!airborne && groundSpeedPrev < 8.5 && spinF < 0.2) {
+    const blend = clamp(groundSpeedPrev / 8.5, 0, 1);
+    const staticDamp = clamp(-car.vLat * 15.0, -maxLatAccel, maxLatAccel);
+    aLatTire = staticDamp * (1 - blend) + aLatTire * blend;
+  }
+
+  const massNorm = spec.massKg / 1100.0;
+  const inertiaResponse = 1.0 / detPow(massNorm, 0.42);
+  const lowSpeedScale = clamp(groundSpeedPrev / 11.0, 0, 1);
+  const dirSign = car.vLong >= -0.2 ? 1 : -1;
+
+  const frontGripShare = 0.56 + car.frontLoadBias * 0.92;
+  const frontLatCap = maxLatAccel * frontGripShare;
+  const gripLimitedYaw = (frontLatCap / Math.max(17.0, Math.abs(car.vLong))) * 1.08;
+  const kinematicYawCap = Math.min(2.35, Math.abs(car.vLong) * 0.145);
+  const maxTurnYaw = Math.min(kinematicYawCap, gripLimitedYaw);
+
+  if (airborne) {
+    car.yawVel *= 1.0 - 0.5 * dt;
+  } else if (spinF > 0.05) {
+    // EMERGENT SPINOUT PHYSICS:
+    // Rotational inertia carries the car through 90°/180°/360° naturally without artificial yaw killing!
+    // Counter-steering against yawVel still exerts partial front-tire catch torque (so skilled drivers can catch early slides!).
+    const counterAuthority = steer * Math.sign(car.yawVel) < 0 ? 1.0 : 0.35;
+    const frontCatchTorque = steer * 4.8 * counterAuthority * (1.0 - spinF * 0.55);
+    // Natural tire sliding angular drag slows the spin gradually as speed bleeds off
+    const spinAngularDamp = 1.05 + (1.0 - spinF) * 4.5 + (groundSpeedPrev < 16 ? 2.8 : 0);
+    // Once nearly straight again or slow, blend back smoothly toward normal steering target
+    const targetNormalYaw =
+      steer * maxTurnYaw * lowSpeedScale * dirSign - slipAngle * 2.2 * lowSpeedScale;
+    const normalBlend = (1.0 - spinF) * 6.0 * inertiaResponse;
+    car.yawVel +=
+      ((targetNormalYaw - car.yawVel) * normalBlend +
+        frontCatchTorque -
+        car.yawVel * spinAngularDamp * spinF) *
+      dt;
+    car.yawVel = clamp(car.yawVel, -10.5, 10.5);
+  } else {
+    let targetYawVel = 0;
+    if (car.isDrifting) {
+      const insideBias = steer * car.driftDir;
+      const physicalTurnRate =
+        (-aLatTire / Math.max(16.0, Math.abs(car.vLong))) * (1.02 + insideBias * 0.16);
+      const baseArcYaw =
+        Math.abs(physicalTurnRate) > 0.25
+          ? physicalTurnRate
+          : car.driftDir * Math.min(1.45, gripLimitedYaw * (0.68 + insideBias * 0.25));
+      const slipGovernor = clamp((car.driftAngle - slipAngle) * 4.4, -1.4, 1.4);
+      targetYawVel = clamp(baseArcYaw + slipGovernor, -2.15, 2.15) * lowSpeedScale * dirSign;
+    } else {
+      const steerYaw = steer * maxTurnYaw * lowSpeedScale * dirSign;
+      const weathervaneStrength = Math.abs(steer) < 0.05 ? 3.2 : 1.05;
+      const rearStabilize = -slipAngle * weathervaneStrength * lowSpeedScale;
+      targetYawVel = steerYaw + rearStabilize;
+    }
+
+    // Notice: if an external collision/PIT just imparted high |yawVel| > 2.4 rad/s, tire resistance builds
+    // progressively instead of instantly deleting angular momentum on tick 1!
+    const excessSpin = clamp((Math.abs(car.yawVel - targetYawVel) - 1.6) / 3.2, 0, 1);
+    const yawResponse = (car.isDrifting ? 9.5 : 13.5) * inertiaResponse * (1.0 - excessSpin * 0.62);
+    car.yawVel += (targetYawVel - car.yawVel) * Math.min(1, dt * yawResponse);
+  }
+
+  // Prevent lateral tire force from overshooting vLat=0 in a single step during low-speed grip driving
+  if (spinF < 0.1 && Math.abs(car.vLat) > 1e-4 && Math.sign(aLatTire) === -Math.sign(car.vLat)) {
+    const maxStopAccel = Math.abs(car.vLat) / dt;
+    if (
+      Math.abs(aLatTire) > maxStopAccel &&
+      Math.abs(car.yawVel * car.vLong) < maxStopAccel * 0.5
+    ) {
+      aLatTire = -Math.sign(car.vLat) * maxStopAccel;
+    }
+  }
+
+  // Physical tire slip/scrub intensity (0..1) for audio howl & tire smoke
+  const steerDemandRatio =
+    Math.abs(steer) > 0.15 && gripLimitedYaw < 1.35
+      ? clamp((Math.abs(steer) * 1.35 - gripLimitedYaw) * 0.75, 0, 0.85)
+      : 0;
+  const rawTireSlip = airborne
+    ? 0
+    : clamp(
+        Math.max(
+          spinF > 0.15 ? 0.65 + spinF * 0.35 : 0,
+          Math.abs(normSlip) * 0.65,
+          steerDemandRatio,
+          car.isDrifting ? 0.55 + Math.abs(slipAngle) : 0,
+        ),
+        0,
+        1,
+      );
+  car.tireSlip += (rawTireSlip - car.tireSlip) * Math.min(1, dt * 12.0);
+
+  _latOut.aLatTire = aLatTire;
+  _latOut.normSlip = normSlip;
+}
+
+function computeLongitudinalForces(
+  car: CarState,
+  input: DriverInput,
+  sample: ScalarSample,
+  activeSurface: ActiveSurfaceKind,
+  offroadAff: number,
+  draftSpeedBonus: number,
+  boostSpeedBonus: number,
+  boostAccelBonus: number,
+  slipAngle: number,
+  spinF: number,
+  gripControl: number,
+  groundSpeedPrev: number,
+  airborne: boolean,
+  hasStunt: boolean,
+): void {
+  const spec = car.spec;
+  const { roadSurfaceSpeedCap, roadSurfaceBrakeScale, roadSurfaceDrag, surfaceLatGrip } =
+    _surfParams;
+  const { aLatTire, normSlip } = _latOut;
+  const { puddleDrag } = _stuntPre;
+
+  const surfaceCap = car.offTrack
+    ? Math.min(roadSurfaceSpeedCap, spec.offroadGrip)
+    : roadSurfaceSpeedCap;
+  const loopGravityScale = hasStunt && sample.isLoop && sample.slope > 0 ? 0.52 : 0.88;
+  const slopeGravity = -sample.slope * 9.81 * loopGravityScale * detCos(car.psi);
+  const effectiveTopSpeed = (spec.topSpeed + draftSpeedBonus + boostSpeedBonus) * surfaceCap;
+
+  const speedRatio = clamp(Math.max(0, car.vLong) / Math.max(1, effectiveTopSpeed), 0, 1.2);
+  const torqueCurve = Math.max(0.32, 1.18 - 0.72 * speedRatio * speedRatio);
+  const draftAccelBonus = car.draftAmount * 5.2;
+  const surfaceDriveTraction = activeSurface === 'asphalt' ? 1.0 : 0.74 + offroadAff * 0.28;
+
+  let accelForce = 0;
+  if (!airborne && input.throttle > 0.01) {
+    const driveTraction =
+      (car.isDrifting ? 0.9 + (spec.offroadGrip - 0.5) * 0.18 : 1.0) *
+      surfaceDriveTraction *
+      (1.0 - spinF * 0.75);
+    accelForce +=
+      input.throttle *
+      (spec.accel * torqueCurve * driveTraction + draftAccelBonus + boostAccelBonus);
+  }
+  // Safety magnetic loop assist: if a slow car enters a 360° vertical loop too slow, keep it rolling over the top (never stalls upside down!)
+  if (
+    hasStunt &&
+    sample.isLoop &&
+    car.vLong < 42 &&
+    (sample.slope > 0.2 || (sample.upY ?? 1) < 0.2)
+  ) {
+    accelForce += 28.0;
+  }
+
+  car.braking = input.brake > 0.08 && car.vLong > 2 && spinF < 0.4;
+  if (!airborne && input.brake > 0.01) {
+    if (car.vLong > 1.0) {
+      const driftBrakeScale = car.isDrifting ? 0.42 : 1.0;
+      accelForce -=
+        input.brake * spec.brakePower * roadSurfaceBrakeScale * driftBrakeScale * gripControl;
+    } else if (groundSpeedPrev < 5.0 && Math.abs(car.psi) < 1.25) {
+      accelForce -= input.brake * 13.0;
+    }
+  }
+
+  const aeroDrag = 0.00125 * car.vLong * Math.abs(car.vLong);
+  const rollingDrag = car.vLong > 0.1 ? 1.4 : car.vLong < -0.1 ? -1.4 : 0;
+  const coastDrag = input.throttle < 0.05 && car.vLong > 1.0 && spinF < 0.3 ? 5.0 : 0;
+  const offroadDrag =
+    car.offTrack && groundSpeedPrev > 14
+      ? (1.0 - spec.offroadGrip) * 24.0 * Math.sign(car.vLong || 1)
+      : roadSurfaceDrag > 0 && groundSpeedPrev > 18
+        ? roadSurfaceDrag * Math.sign(car.vLong || 1)
+        : 0;
+  const slipMag = Math.abs(slipAngle);
+  const overcookScrub =
+    !car.isDrifting && spinF < 0.2 && Math.abs(normSlip) > 0.9
+      ? (Math.abs(normSlip) - 0.9) * 3.8
+      : 0;
+  const tireScrubDrag =
+    (Math.abs(aLatTire) * detSin(slipMag) * (car.isDrifting ? 0.11 : 0.17) + overcookScrub) *
+    (car.vLong >= 0 ? 1 : -1);
+
+  // Isotropic 4-wheel sliding friction when spinning out (opposes total 2D velocity cleanly in all 360°!)
+  let isoSlideLong = 0;
+  let isoSlideLat = 0;
+  if (!airborne && spinF > 0.05 && groundSpeedPrev > 0.5) {
+    const slideDecel = (15.5 + input.brake * 12.0) * spinF * surfaceLatGrip;
+    isoSlideLong = -(car.vLong / groundSpeedPrev) * slideDecel;
+    isoSlideLat = -(car.vLat / groundSpeedPrev) * slideDecel;
+  }
+
+  _longOut.rawLongAccel =
+    accelForce +
+    slopeGravity -
+    aeroDrag -
+    rollingDrag -
+    coastDrag -
+    offroadDrag -
+    puddleDrag -
+    tireScrubDrag +
+    isoSlideLong;
+  _longOut.effectiveTopSpeed = effectiveTopSpeed;
+  _longOut.isoSlideLat = isoSlideLat;
+}
+
+function integrateCarVelocity(
+  car: CarState,
+  input: DriverInput,
+  spinF: number,
+  hasStunt: boolean,
+  dt: number,
+): void {
+  const { rawLongAccel, effectiveTopSpeed, isoSlideLat } = _longOut;
+  const { aLatTire } = _latOut;
+  const { crosswindLatAccel } = _stuntPre;
+
+  // ---- 6. EXACT ENERGY-CONSERVING 2D ROTATING-FRAME VELOCITY UPDATE ----
+  const dTheta = car.yawVel * dt;
+  const cosT = detCos(dTheta);
+  const sinT = detSin(dTheta);
+  let nextVLong = car.vLong * cosT - car.vLat * sinT + rawLongAccel * dt;
+  let nextVLat = car.vLong * sinT + car.vLat * cosT + (aLatTire + isoSlideLat) * dt;
+  if (crosswindLatAccel !== 0) {
+    nextVLat += crosswindLatAccel * detCos(car.psi) * dt * 0.62;
+  }
+
+  // Smooth top-speed governor when pointing forward
+  if (spinF < 0.2 && nextVLong > effectiveTopSpeed) {
+    nextVLong = approach(nextVLong, effectiveTopSpeed, car.offTrack ? 26 : 16, dt);
+  }
+  const nextSpeedMag = detHypot2(nextVLong, nextVLat);
+  const maxAllowedSpeed = hasStunt ? car.spec.topSpeed * 1.38 + 10.0 : car.spec.topSpeed * 1.22;
+  if (nextSpeedMag > maxAllowedSpeed) {
+    const scale = maxAllowedSpeed / nextSpeedMag;
+    nextVLong *= scale;
+    nextVLat *= scale;
+  }
+  if (spinF < 0.1 && nextVLong < -12) {
+    nextVLong = -12;
+  }
+
+  // Note: NO artificial 38° vLat clamp during real spins — only keep low-speed reverse clean
+  if (detHypot2(nextVLong, nextVLat) < 0.08 && input.throttle < 0.02 && input.brake < 0.02) {
+    nextVLong = 0;
+    nextVLat = 0;
+  }
+
+  car.vLong = nextVLong;
+  car.vLat = nextVLat;
+  const groundSpeed = detHypot2(car.vLong, car.vLat);
+  car.speed = car.vLong >= -0.05 || spinF > 0.2 ? groundSpeed : -groundSpeed;
+  car.slipAngle = groundSpeed > 3.5 ? detAtan2(car.vLat, car.vLong) : 0;
+  car.throttleVisual = approach(car.throttleVisual, input.throttle * (1.0 - spinF * 0.6), 10.0, dt);
+}
+
+function stepCarLongitudinalAndVelocity(
+  car: CarState,
+  input: DriverInput,
+  sample: ScalarSample,
+  activeSurface: ActiveSurfaceKind,
+  offroadAff: number,
+  draftSpeedBonus: number,
+  boostSpeedBonus: number,
+  boostAccelBonus: number,
+  slipAngle: number,
+  spinF: number,
+  gripControl: number,
+  groundSpeedPrev: number,
+  airborne: boolean,
+  hasStunt: boolean,
+  dt: number,
+): number {
+  computeLongitudinalForces(
+    car,
+    input,
+    sample,
+    activeSurface,
+    offroadAff,
+    draftSpeedBonus,
+    boostSpeedBonus,
+    boostAccelBonus,
+    slipAngle,
+    spinF,
+    gripControl,
+    groundSpeedPrev,
+    airborne,
+    hasStunt,
+  );
+  integrateCarVelocity(car, input, spinF, hasStunt, dt);
+  return _longOut.rawLongAccel;
+}
+
+function resolveBarrierCollision(
+  car: CarState,
+  wallLimit: number,
+  vAlongTrack: number,
+  vAcrossTrack: number,
+  groundSpeed: number,
+  spinF: number,
+  dt: number,
+): void {
+  car.wallScraping = Math.max(0, car.wallScraping - dt * 4.0);
+  car.collisionImpulse = Math.max(0, car.collisionImpulse - dt * 6.0);
+  if (Math.abs(car.d) <= wallLimit) return;
+
+  const wallSide = Math.sign(car.d); // +1 right wall, -1 left wall
+  car.d = wallSide * wallLimit;
+
+  const impactSpeed = vAcrossTrack * wallSide;
+  const noseIntoWall = -detSin(car.psi) * wallSide > 0.35;
+  if (impactSpeed > 0.4) {
+    const impactRatio = clamp(impactSpeed / Math.max(15, groundSpeed), 0.04, 0.72);
+    const keepFactor = 1.0 - clamp(0.08 + impactRatio * 0.36, 0.08, 0.42);
+    const newVAlong = vAlongTrack * keepFactor;
+    const newVAcross = -wallSide * Math.min(4.2, impactSpeed * 0.22); // crisp elastic wall bounce
+
+    if (spinF > 0.25 || (Math.abs(car.psi) > 1.2 && groundSpeed > 18)) {
+      // Spinning car bounces off barrier naturally in world velocity while wall friction nudges spin!
+      const cP = detCos(car.psi);
+      const sP = detSin(car.psi);
+      car.vLong = newVAlong * cP - newVAcross * sP;
+      car.vLat = newVAlong * sP + newVAcross * cP;
+      car.yawVel = clamp(car.yawVel * 0.65 - wallSide * impactRatio * 2.2, -9.5, 9.5);
+    } else {
+      // Normal angled wall scrape glides smoothly along barrier without ever nose-wedging
+      car.psi *= 0.28;
+      car.yawVel *= 0.35;
+      const cP = detCos(car.psi);
+      const sP = detSin(car.psi);
+      car.vLong = newVAlong * cP - newVAcross * sP;
+      car.vLat = newVAlong * sP + newVAcross * cP;
+    }
+    car.speed = detHypot2(car.vLong, car.vLat);
+    car.wallScraping = 1.0;
+    car.collisionImpulse = Math.max(car.collisionImpulse, clamp(impactRatio * 2.2, 0.22, 1.0));
+    if (car.isDrifting) car.driftTime = 0;
+  } else {
+    // Prevent low-speed nose-first wedging into a barrier (bumper slides smoothly parallel to wall!)
+    if (noseIntoWall && groundSpeed < 16) {
+      car.psi = approach(car.psi, 0, 2.8, dt);
+    }
+    car.wallScraping = Math.max(car.wallScraping, 0.45);
+    // Stronger grazing drag when scrubbing against outside barriers (prevents hairpin wall-riding exploit)
+    const grazeDrag = groundSpeed > 22 ? 1.65 : 0.45;
+    car.vLong *= Math.max(0, 1.0 - grazeDrag * dt);
+    car.vLat *= 0.86;
+    car.speed = detHypot2(car.vLong, car.vLat);
+  }
+}
+
+function resolveSplitDividerCollisions(
+  car: CarState,
+  splitDividers: NonNullable<TrackStuntFeatures['splitDividers']>,
+  newSFrac: number,
+): void {
+  if (car.yOffset >= 2.3) return;
+  for (let i = 0; i < splitDividers.length; i++) {
+    const div = splitDividers[i];
+    const u = fracRangeProgress(newSFrac, div.startFrac, div.endFrac);
+    if (u < 0) continue;
+    const effHw = evalSplitDividerHalfWidth(div, u) + 1.15;
+    const relD = car.d - div.dCenter;
+    if (Math.abs(relD) < effHw) {
+      const side = relD >= 0 ? 1 : -1;
+      car.d = div.dCenter + side * effHw;
+      const cP = detCos(car.psi);
+      const sP = detSin(car.psi);
+      const curVa = car.vLong * cP + car.vLat * sP;
+      const curVr = -car.vLong * sP + car.vLat * cP;
+      const bounceVr = side * Math.max(3.2, Math.abs(curVr) * 0.45);
+      const keepVa = curVa * (u < 0.1 ? 0.86 : 0.93);
+      car.vLong = keepVa * cP - bounceVr * sP;
+      car.vLat = keepVa * sP + bounceVr * cP;
+      car.speed = detHypot2(car.vLong, car.vLat);
+      car.psi *= 0.45;
+      car.wallScraping = 1.0;
+      car.collisionImpulse = Math.max(car.collisionImpulse, u < 0.1 ? 0.55 : 0.35);
+    }
+  }
+}
+
+function resolveSmashGateCollisions(
+  car: CarState,
+  smashGates: NonNullable<TrackStuntFeatures['smashGates']>,
+  newSFrac: number,
+  totalLength: number,
+): void {
+  if (car.yOffset >= 3.4) return;
+  for (let i = 0; i < smashGates.length && i < 30; i++) {
+    const bit = 1 << i;
+    if ((car.smashedGateMask & bit) !== 0) continue;
+    const gate = smashGates[i];
+    const distM = Math.abs(deltaFrac(newSFrac, gate.sFrac)) * totalLength;
+    if (distM < 3.2 && Math.abs(car.d - gate.dCenter) <= gate.halfWidth + 1.05) {
+      car.smashedGateMask |= bit;
+      car.smashImpulse = 1.0;
+      car.collisionImpulse = Math.max(car.collisionImpulse, 0.48);
+      car.vLong *= 0.96;
+      if (gate.boostBonus && gate.boostBonus > 0) {
+        car.boostTimer = Math.max(car.boostTimer, gate.boostBonus);
+      }
+      setStuntCallout(car, 'SHORTCUT SMASH!', 1.2);
+    }
+  }
+}
+
+function resolveSweeperHazardCollisions(
+  car: CarState,
+  hazards: NonNullable<TrackStuntFeatures['hazards']>,
+  newSFrac: number,
+  totalLength: number,
+  wallLimit: number,
+  raceTimeSec: number,
+): void {
+  if (car.yOffset >= 2.5) return;
+  for (let i = 0; i < hazards.length; i++) {
+    const hz = hazards[i];
+    if (hz.kind !== 'sweeper') continue;
+    const distM = Math.abs(deltaFrac(newSFrac, hz.sFrac)) * totalLength;
+    if (distM >= 2.6) continue;
+    const swD = evalSweeperCenterD(hz, raceTimeSec);
+    const relD = car.d - swD;
+    const hitHw = hz.barHalfWidth + 1.05;
+    if (Math.abs(relD) < hitHw) {
+      const pushSide = relD >= 0 ? 1 : -1;
+      car.d = clamp(swD + pushSide * (hitHw + 0.4), -wallLimit + 0.5, wallLimit - 0.5);
+      car.vLong *= 0.82;
+      car.vLat += pushSide * 8.5;
+      car.yawVel = clamp(car.yawVel - pushSide * 2.2, -6.5, 6.5);
+      car.speed = detHypot2(car.vLong, car.vLat);
+      car.collisionImpulse = Math.max(car.collisionImpulse, 0.78);
+      setStuntCallout(car, 'HAZARD CLIP!', 0.95);
+    }
+  }
+}
+
+function resolveStuntObstacles(
+  car: CarState,
+  spline: TrackSpline,
+  stuntFeatures: TrackStuntFeatures,
+  wallLimit: number,
+  raceTimeSec: number,
+): void {
+  const newSFrac = car.s / spline.totalLength;
+  if (stuntFeatures.splitDividers) {
+    resolveSplitDividerCollisions(car, stuntFeatures.splitDividers, newSFrac);
+  }
+  if (stuntFeatures.smashGates) {
+    resolveSmashGateCollisions(car, stuntFeatures.smashGates, newSFrac, spline.totalLength);
+  }
+  if (stuntFeatures.hazards) {
+    resolveSweeperHazardCollisions(
+      car,
+      stuntFeatures.hazards,
+      newSFrac,
+      spline.totalLength,
+      wallLimit,
+      raceTimeSec,
+    );
+  }
+}
+
+function handleStuntGroundAirborne(
+  car: CarState,
+  spline: TrackSpline,
+  sample: ScalarSample,
+  stuntFeatures: TrackStuntFeatures | undefined,
+  stuntDeckLaunchVy: number,
+  stuntDeckIsDrawbridge: boolean,
+  vAlongTrack: number,
+  dt: number,
+  raceTimeSec: number,
+): void {
+  const newSFrac = car.s / spline.totalLength;
+  const deckPost = stuntFeatures
+    ? sampleStuntDeckAt(
+        stuntFeatures,
+        newSFrac,
+        car.d,
+        sample.halfWidth,
+        spline.totalLength,
+        raceTimeSec,
+      )
+    : {
+        floorY: 0,
+        launchVy: 0,
+        isRamp: false,
+        isDrawbridge: false,
+        drawbridgeOpen: 0,
+        overGap: false,
+        gapEndFrac: 0,
+        gapDropDepth: 2.6,
+      };
+  const floorY = deckPost.overGap ? -999 : deckPost.floorY;
+
+  // 9a. Riding up a kicker ramp or rising drawbridge leaf
+  if (!deckPost.overGap && deckPost.floorY > 0.01 && car.yOffset <= deckPost.floorY + 0.35) {
+    car.yOffset = Math.max(car.yOffset, deckPost.floorY);
+    car.bodyPitch = approach(car.bodyPitch, -0.11, 14.0, dt);
+    const launchTarget = Math.max(stuntDeckLaunchVy, deckPost.launchVy);
+    if (launchTarget > 0 && vAlongTrack > 20) {
+      const scaledVy = launchTarget * clamp(vAlongTrack / 70.0, 0.48, 1.42);
+      if (scaledVy > car.vy) {
+        car.vy = scaledVy;
+        car.rampImpulse = 1.0;
+        setStuntCallout(
+          car,
+          stuntDeckIsDrawbridge || deckPost.isDrawbridge ? 'DRAWBRIDGE LAUNCH!' : 'MEGA AIR!',
+          1.3,
+        );
+      }
+    }
+  } else if (!sample.isLoop && !deckPost.overGap) {
+    // Passive crest jumps (never inside 360° vertical loops where centripetal force glues you to the track!)
+    spline.sampleScalarAtS(car.s + 12.5, _smpNext);
+    if (!_smpNext.isLoop) {
+      const crestDrop = (sample.slope - _smpNext.slope) * Math.max(0, vAlongTrack);
+      if (car.yOffset <= floorY + 0.005 && crestDrop > 4.2 && vAlongTrack > 46) {
+        car.vy = Math.min(9.5, (crestDrop - 3.6) * 0.92);
+      }
+    }
+  }
+
+  // 9b. Airborne ballistic flight & chasm recovery drone
+  if (car.yOffset > floorY + 0.005 || car.vy > 0 || deckPost.overGap) {
+    car.vy -= 21.5 * dt;
+    car.yOffset += car.vy * dt;
+    if (car.yOffset > floorY + 0.12) {
+      car.airTime += dt;
+    }
+
+    if (deckPost.overGap) {
+      // Fell short into a chasm or open drawbridge gap -> instant deterministic Recovery Drone!
+      if (car.yOffset <= -deckPost.gapDropDepth) {
+        car.s = spline.wrapS(deckPost.gapEndFrac * spline.totalLength + 6.0);
+        car.d = clamp(car.d, -sample.halfWidth * 0.65, sample.halfWidth * 0.65);
+        car.yOffset = 0.75;
+        car.vy = 0;
+        car.airTime = 0;
+        car.vLong = clamp(car.vLong * 0.55, 22, 40);
+        car.vLat = 0;
+        car.psi = 0;
+        car.yawVel = 0;
+        car.speed = car.vLong;
+        car.recoveryTimer = 1.1;
+        car.collisionImpulse = Math.max(car.collisionImpulse, 0.55);
+        setStuntCallout(car, 'RECOVERY DRONE!', 1.25);
+      }
+    } else if (car.yOffset <= floorY) {
+      // Touchdown! Award Clean Landing Mini-Boost on big straight jumps!
+      const landImpact = clamp(-car.vy * 0.075, 0, 0.42);
+      if (car.airTime >= 0.42 && Math.abs(car.slipAngle) < 0.44 && car.vLong > 28) {
+        car.boostTimer = Math.max(car.boostTimer, 0.9);
+        setStuntCallout(car, 'CLEAN LANDING +BOOST!', 1.25);
+      }
+      car.bodyPitchVel += landImpact * 2.5;
+      car.normalLoad = Math.min(1.85, 1.0 + landImpact * 2.1);
+      car.yOffset = floorY;
+      car.vy = 0;
+      car.airTime = 0;
+    }
+  } else {
+    car.airTime = 0;
+  }
+}
+
+function handleClassicCrestJump(
+  car: CarState,
+  spline: TrackSpline,
+  sample: ScalarSample,
+  vAlongTrack: number,
+  dt: number,
+): void {
+  // Classic 48 tracks: exact untouched bit-identical crest jump physics
+  spline.sampleScalarAtS(car.s + 12.5, _smpNext);
+  const crestDrop = (sample.slope - _smpNext.slope) * Math.max(0, vAlongTrack);
+  if (car.yOffset <= 0.001 && crestDrop > 4.2 && vAlongTrack > 46) {
+    car.vy = Math.min(9.0, (crestDrop - 3.6) * 0.92);
+  }
+  if (car.yOffset > 0 || car.vy > 0) {
+    car.vy -= 22.0 * dt;
+    car.yOffset += car.vy * dt;
+    if (car.yOffset <= 0) {
+      const landImpact = clamp(-car.vy * 0.075, 0, 0.34);
+      car.bodyPitchVel += landImpact * 2.5;
+      car.normalLoad = Math.min(1.6, 1.0 + landImpact * 1.9);
+      car.yOffset = 0;
+      car.vy = 0;
+    }
+  }
 }
 
 export function stepCarPhysics(
@@ -84,129 +983,33 @@ export function stepCarPhysics(
   const hasStunt = spline.hasStuntFeatures;
   const stuntFeatures = hasStunt ? spline.def.stuntFeatures : undefined;
   const sFrac = hasStunt ? car.s / spline.totalLength : 0;
-  let padBoostSpeedBonus = 0;
-  let padBoostAccelBonus = 0;
-  let puddleLatMult = 1.0;
-  let puddleDrag = 0;
-  let crosswindLatAccel = 0;
-  let stuntDeckFloorY = 0;
-  let stuntDeckLaunchVy = 0;
-  let stuntDeckIsDrawbridge = false;
-  let stuntOverGap = false;
+  _stuntPre.padBoostSpeedBonus = 0;
+  _stuntPre.padBoostAccelBonus = 0;
+  _stuntPre.puddleLatMult = 1.0;
+  _stuntPre.puddleDrag = 0;
+  _stuntPre.crosswindLatAccel = 0;
+  _stuntPre.stuntDeckFloorY = 0;
+  _stuntPre.stuntDeckLaunchVy = 0;
+  _stuntPre.stuntDeckIsDrawbridge = false;
+  _stuntPre.stuntOverGap = false;
 
   if (hasStunt) {
-    car.smashImpulse = Math.max(0, car.smashImpulse - dt * 5.0);
-    car.padImpulse = Math.max(0, car.padImpulse - dt * 4.2);
-    car.rampImpulse = Math.max(0, car.rampImpulse - dt * 4.5);
-    car.puddleImpulse = Math.max(0, car.puddleImpulse - dt * 4.0);
-    if (car.recoveryTimer > 0) car.recoveryTimer = Math.max(0, car.recoveryTimer - dt);
-    if (car.stuntCalloutTimer > 0) {
-      car.stuntCalloutTimer = Math.max(0, car.stuntCalloutTimer - dt);
-      if (car.stuntCalloutTimer <= 0) car.stuntCallout = '';
-    }
-    if (car.padBoostTimer > 0) {
-      car.padBoostTimer = Math.max(0, car.padBoostTimer - dt);
-    }
-
-    // 360° vertical loop awareness
-    const wasOnLoop = car.onLoop;
-    car.onLoop = Boolean(sample.isLoop);
-    if (car.onLoop && !wasOnLoop) {
-      setStuntCallout(car, '360° LOOP!', 1.4);
-    }
-
-    if (stuntFeatures) {
-      // Tunnel acoustic/visual blend
-      const targetTunnel = evalTunnelFactorAtFrac(stuntFeatures, sFrac);
-      car.inTunnel += (targetTunnel - car.inTunnel) * Math.min(1, dt * 10.0);
-
-      // Boost Pads (glowing turbo chevron strips)
-      if (stuntFeatures.boostPads && car.yOffset < 1.35) {
-        for (let i = 0; i < stuntFeatures.boostPads.length; i++) {
-          const pad = stuntFeatures.boostPads[i];
-          if (isFracInRange(sFrac, pad.startFrac, pad.endFrac) && Math.abs(car.d - pad.dCenter) <= pad.halfWidth + 0.85) {
-            const wasActive = car.padBoostTimer > 0.35;
-            const dur = pad.duration ?? 1.4;
-            const padSpd = pad.boostSpeed ?? 16.0;
-            car.padBoostTimer = Math.max(car.padBoostTimer, dur);
-            if (!wasActive) {
-              car.padImpulse = 1.0;
-              // Crisp immediate arcade turbo kick without snapping uncontrollably
-              if (car.vLong > 10 && car.vLong < spec.topSpeed + padSpd * 0.72) {
-                car.vLong = Math.min(spec.topSpeed + padSpd * 0.72, car.vLong + 7.5);
-              }
-              setStuntCallout(car, 'BOOST PAD!', 1.15);
-            }
-            break;
-          }
-        }
-      }
-
-      if (car.padBoostTimer > 0) {
-        padBoostSpeedBonus = 16.0;
-        padBoostAccelBonus = 34.0;
-      }
-
-      // Deck elevation (kicker ramps, timed hydraulic drawbridges, and chasm gaps)
-      const deck = sampleStuntDeckAt(
-        stuntFeatures,
-        sFrac,
-        car.d,
-        sample.halfWidth,
-        spline.totalLength,
-        raceTimeSec,
-      );
-      stuntDeckFloorY = deck.floorY;
-      stuntDeckLaunchVy = deck.launchVy;
-      stuntDeckIsDrawbridge = deck.isDrawbridge;
-      stuntOverGap = deck.overGap;
-
-      // Hazards: hydroplane puddles & crosswind gusts (sweepers checked after s/d update)
-      let hitPuddleNow = false;
-      if (stuntFeatures.hazards) {
-        for (let i = 0; i < stuntFeatures.hazards.length; i++) {
-          const hz = stuntFeatures.hazards[i];
-          if (hz.kind === 'puddle') {
-            if (
-              car.yOffset < 0.25 &&
-              isFracInRange(sFrac, hz.startFrac, hz.endFrac) &&
-              Math.abs(car.d - hz.dCenter) <= hz.halfWidth + 0.7
-            ) {
-              hitPuddleNow = true;
-              puddleLatMult = 0.50;
-              puddleDrag = 5.5;
-            }
-          } else if (hz.kind === 'crosswind') {
-            if (isFracInRange(sFrac, hz.startFrac, hz.endFrac)) {
-              crosswindLatAccel += evalCrosswindAccel(hz, raceTimeSec);
-            }
-          }
-        }
-      }
-      if (hitPuddleNow && !car.inPuddle && car.vLong > 22) {
-        car.puddleImpulse = 1.0;
-        setStuntCallout(car, 'HYDROPLANE!', 0.95);
-      }
-      car.inPuddle = hitPuddleNow;
-      car.crosswindForce = crosswindLatAccel;
-    } else {
-      car.inTunnel = 0;
-      car.inPuddle = false;
-      car.crosswindForce = 0;
-    }
+    evaluateStuntPreStep(car, spline, sample, stuntFeatures, sFrac, dt, raceTimeSec);
   }
 
   // Slipstream & drift boost bonuses
   const draftSpeedBonus = car.draftAmount * 6.4;
-  const boostSpeedBonus = (car.boostTimer > 0 ? 7.4 : 0) + padBoostSpeedBonus;
-  const boostAccelBonus = (car.boostTimer > 0 ? spec.driftBoostPower : 0) + padBoostAccelBonus;
+  const boostSpeedBonus = (car.boostTimer > 0 ? 7.4 : 0) + _stuntPre.padBoostSpeedBonus;
+  const boostAccelBonus =
+    (car.boostTimer > 0 ? spec.driftBoostPower : 0) + _stuntPre.padBoostAccelBonus;
   if (car.boostTimer > 0) {
     car.boostTimer = Math.max(0, car.boostTimer - dt);
   }
 
   // ---- 1. NORMAL LOAD, ELEVATION COMPRESSION & AERO DOWNFORCE ----
   const airborne = hasStunt
-    ? car.yOffset > stuntDeckFloorY + 0.08 || (stuntOverGap && car.yOffset > -0.2)
+    ? car.yOffset > _stuntPre.stuntDeckFloorY + 0.08 ||
+      (_stuntPre.stuntOverGap && car.yOffset > -0.2)
     : car.yOffset > 0.04;
   const groundSpeedPrev = detHypot2(car.vLong, car.vLat);
   spline.sampleScalarAtS(car.s + 6.5, _smpAhead);
@@ -215,7 +1018,12 @@ export function stepCarPhysics(
   const bankCompression = 1.0 + Math.abs(detSin(sample.bank)) * 0.24;
   const loopCentripetalLoad =
     hasStunt && sample.isLoop
-      ? clamp((Math.max(0, car.vLong) * Math.max(0, car.vLong)) / (Math.max(18, sample.loopRadius ?? 26) * 20.0), 0.35, 1.35)
+      ? clamp(
+          (Math.max(0, car.vLong) * Math.max(0, car.vLong)) /
+            (Math.max(18, sample.loopRadius ?? 26) * 20.0),
+          0.35,
+          1.35,
+        )
       : 0;
   const targetNormalLoad = airborne ? 0.06 : vertLoad * bankCompression + loopCentripetalLoad;
   car.normalLoad = approach(car.normalLoad, targetNormalLoad, 14.0, dt);
@@ -249,283 +1057,36 @@ export function stepCarPhysics(
   const spinF = car.spinFactor;
   const gripControl = 1.0 - spinF;
 
-  // Surface lateral traction:
-  // - Asphalt: full 1.00 grip (aero rails dominate)
-  // - Gravel: 0.60..0.98 based on offroadGrip (Rally & Raid 4x4 shred dirt; F1 slides!)
-  // - Snow/Ice: 0.52..0.88 based on offroadGrip (wide sweeping slides; 4WD Rally/Raid hook up!)
-  let roadSurfaceLatGrip = 1.0;
-  let roadSurfaceSpeedCap = 1.0;
-  let roadSurfaceBrakeScale = 1.0;
-  let roadSurfaceDrag = 0.0;
-  if (activeSurface === 'gravel') {
-    roadSurfaceLatGrip = 0.60 + offroadAff * 0.38;
-    roadSurfaceSpeedCap = 0.72 + offroadAff * 0.28;
-    roadSurfaceBrakeScale = 0.78 + offroadAff * 0.20;
-    roadSurfaceDrag = (1.0 - offroadAff) * 9.5;
-  } else if (activeSurface === 'ice') {
-    roadSurfaceLatGrip = 0.52 + offroadAff * 0.36;
-    roadSurfaceSpeedCap = 0.76 + offroadAff * 0.24;
-    roadSurfaceBrakeScale = 0.70 + offroadAff * 0.24;
-    roadSurfaceDrag = (1.0 - offroadAff) * 5.0;
-  }
-
-  const surfaceLatGrip =
-    (car.offTrack
-      ? Math.min(roadSurfaceLatGrip, 0.44 + spec.offroadGrip * 0.54)
-      : car.onCurb
-        ? roadSurfaceLatGrip * 0.94
-        : roadSurfaceLatGrip) * puddleLatMult;
-
+  evaluateSurfaceParams(activeSurface, offroadAff, car, _stuntPre.puddleLatMult);
   const brakeFrictionCircle = 1.0 - input.brake * 0.15;
-  const maxLatAccel = 56.0 * spec.grip * surfaceLatGrip * totalTireLoad * brakeFrictionCircle;
+  const maxLatAccel =
+    56.0 * spec.grip * _surfParams.surfaceLatGrip * totalTireLoad * brakeFrictionCircle;
 
   // ---- 3. POWER-DRIFT ENGAGEMENT, NATURAL MOMENTUM BREAKAWAY & ARC CONTROL ----
-  const minDriftSpeed = activeSurface === 'asphalt' ? 24.0 : 18.0;
-  const canStartDrift = !car.offTrack || spec.offroadGrip >= 0.80;
-  const canKeepDrift = absD <= sample.halfWidth + 3.4 || spec.offroadGrip >= 0.80;
-  const counterSteerExit = car.isDrifting && !input.drift && steer * car.driftDir < -0.52;
-
-  const naturalBreakaway =
-    !car.isDrifting &&
-    spinF < 0.2 &&
-    (spec.driftFactor >= 1.08 || activeSurface !== 'asphalt') &&
-    Math.abs(slipAngle) > (activeSurface === 'asphalt' ? 0.20 : 0.15) &&
-    Math.abs(steer) > 0.52 &&
-    Math.sign(steer) === Math.sign(slipAngle);
-
-  const wantsDrift =
-    spinF < 0.35 &&
-    !airborne &&
-    car.vLong >= minDriftSpeed &&
-    !counterSteerExit &&
-    (car.isDrifting ? canKeepDrift : canStartDrift) &&
-    ((input.drift && Math.abs(steer) > 0.12) ||
-      (car.isDrifting && input.drift && Math.abs(steer) > 0.04) ||
-      (car.isDrifting && steer * car.driftDir > 0.14) ||
-      (input.brake > 0.35 && Math.abs(steer) > 0.58) ||
-      naturalBreakaway);
-
-  if (wantsDrift) {
-    if (!car.isDrifting) {
-      car.isDrifting = true;
-      car.driftDir = Math.sign(steer) || Math.sign(slipAngle) || 1;
-      car.driftTime = 0;
-    }
-    car.driftTime += dt;
-    const insideBias = steer * car.driftDir;
-    const targetDriftSlip = car.driftDir * (0.22 + clamp(insideBias, -0.65, 1.0) * 0.18) * spec.driftFactor;
-    car.driftAngle = approach(car.driftAngle, clamp(targetDriftSlip, -0.54, 0.54), 4.2, dt);
-  } else {
-    if (car.isDrifting) {
-      if (spinF < 0.3 && car.driftTime >= 0.42 && canKeepDrift && car.wallScraping < 0.2) {
-        car.boostTimer = clamp(0.52 + car.driftTime * 0.25, 0.55, 1.2);
-      }
-      car.isDrifting = false;
-      car.driftDir = 0;
-      car.driftTime = 0;
-    }
-    car.driftAngle = approach(car.driftAngle, clamp(slipAngle, -0.6, 0.6), 6.5, dt);
-  }
+  stepCarDriftState(car, input, sample, activeSurface, absD, steer, slipAngle, spinF, airborne, dt);
 
   // ---- 4. PACEJKA LATERAL TIRE FORCE & REAL ROTATIONAL INERTIA YAW DYNAMICS ----
-  const peakSlip = car.isDrifting ? 0.28 * spec.driftFactor : 0.135;
-  const normSlip = slipAngle / Math.max(0.06, peakSlip);
-  const pacejka = detSin(1.26 * detAtan(1.38 * normSlip));
-  const driftLatMult = car.isDrifting ? 0.88 : 1.0;
-  // As spinF rises (tires skidding broadside/backwards), directional lateral grip falls off into isotropic sliding scrub
-  let aLatTire = -maxLatAccel * driftLatMult * pacejka * (1.0 - spinF * 0.78);
+  stepCarLateralGrip(car, steer, slipAngle, maxLatAccel, groundSpeedPrev, spinF, airborne, dt);
 
-  if (!airborne && groundSpeedPrev < 8.5 && spinF < 0.2) {
-    const blend = clamp(groundSpeedPrev / 8.5, 0, 1);
-    const staticDamp = clamp(-car.vLat * 15.0, -maxLatAccel, maxLatAccel);
-    aLatTire = staticDamp * (1 - blend) + aLatTire * blend;
-  }
-
-  const massNorm = spec.massKg / 1100.0;
-  const inertiaResponse = 1.0 / detPow(massNorm, 0.42);
-  const lowSpeedScale = clamp(groundSpeedPrev / 11.0, 0, 1);
-  const dirSign = car.vLong >= -0.2 ? 1 : -1;
-
-  const frontGripShare = 0.56 + car.frontLoadBias * 0.92;
-  const frontLatCap = maxLatAccel * frontGripShare;
-  const gripLimitedYaw = (frontLatCap / Math.max(17.0, Math.abs(car.vLong))) * 1.08;
-  const kinematicYawCap = Math.min(2.35, Math.abs(car.vLong) * 0.145);
-  const maxTurnYaw = Math.min(kinematicYawCap, gripLimitedYaw);
-
-  if (airborne) {
-    car.yawVel *= 1.0 - 0.5 * dt;
-  } else if (spinF > 0.05) {
-    // EMERGENT SPINOUT PHYSICS:
-    // Rotational inertia carries the car through 90°/180°/360° naturally without artificial yaw killing!
-    // Counter-steering against yawVel still exerts partial front-tire catch torque (so skilled drivers can catch early slides!).
-    const counterAuthority = steer * Math.sign(car.yawVel) < 0 ? 1.0 : 0.35;
-    const frontCatchTorque = steer * 4.8 * counterAuthority * (1.0 - spinF * 0.55);
-    // Natural tire sliding angular drag slows the spin gradually as speed bleeds off
-    const spinAngularDamp = 1.05 + (1.0 - spinF) * 4.5 + (groundSpeedPrev < 16 ? 2.8 : 0);
-    // Once nearly straight again or slow, blend back smoothly toward normal steering target
-    const targetNormalYaw = steer * maxTurnYaw * lowSpeedScale * dirSign - slipAngle * 2.2 * lowSpeedScale;
-    const normalBlend = (1.0 - spinF) * 6.0 * inertiaResponse;
-    car.yawVel +=
-      ((targetNormalYaw - car.yawVel) * normalBlend + frontCatchTorque - car.yawVel * spinAngularDamp * spinF) * dt;
-    car.yawVel = clamp(car.yawVel, -10.5, 10.5);
-  } else {
-    let targetYawVel = 0;
-    if (car.isDrifting) {
-      const insideBias = steer * car.driftDir;
-      const physicalTurnRate = (-aLatTire / Math.max(16.0, Math.abs(car.vLong))) * (1.02 + insideBias * 0.16);
-      const baseArcYaw =
-        Math.abs(physicalTurnRate) > 0.25
-          ? physicalTurnRate
-          : car.driftDir * Math.min(1.45, gripLimitedYaw * (0.68 + insideBias * 0.25));
-      const slipGovernor = clamp((car.driftAngle - slipAngle) * 4.4, -1.4, 1.4);
-      targetYawVel = clamp(baseArcYaw + slipGovernor, -2.15, 2.15) * lowSpeedScale * dirSign;
-    } else {
-      const steerYaw = steer * maxTurnYaw * lowSpeedScale * dirSign;
-      const weathervaneStrength = Math.abs(steer) < 0.05 ? 3.2 : 1.05;
-      const rearStabilize = -slipAngle * weathervaneStrength * lowSpeedScale;
-      targetYawVel = steerYaw + rearStabilize;
-    }
-
-    // Notice: if an external collision/PIT just imparted high |yawVel| > 2.4 rad/s, tire resistance builds
-    // progressively instead of instantly deleting angular momentum on tick 1!
-    const excessSpin = clamp((Math.abs(car.yawVel - targetYawVel) - 1.6) / 3.2, 0, 1);
-    const yawResponse = (car.isDrifting ? 9.5 : 13.5) * inertiaResponse * (1.0 - excessSpin * 0.62);
-    car.yawVel += (targetYawVel - car.yawVel) * Math.min(1, dt * yawResponse);
-  }
-
-  // Prevent lateral tire force from overshooting vLat=0 in a single step during low-speed grip driving
-  if (spinF < 0.1 && Math.abs(car.vLat) > 1e-4 && Math.sign(aLatTire) === -Math.sign(car.vLat)) {
-    const maxStopAccel = Math.abs(car.vLat) / dt;
-    if (Math.abs(aLatTire) > maxStopAccel && Math.abs(car.yawVel * car.vLong) < maxStopAccel * 0.5) {
-      aLatTire = -Math.sign(car.vLat) * maxStopAccel;
-    }
-  }
-
-  // Physical tire slip/scrub intensity (0..1) for audio howl & tire smoke
-  const steerDemandRatio =
-    Math.abs(steer) > 0.15 && gripLimitedYaw < 1.35
-      ? clamp((Math.abs(steer) * 1.35 - gripLimitedYaw) * 0.75, 0, 0.85)
-      : 0;
-  const rawTireSlip = airborne
-    ? 0
-    : clamp(
-        Math.max(
-          spinF > 0.15 ? 0.65 + spinF * 0.35 : 0,
-          Math.abs(normSlip) * 0.65,
-          steerDemandRatio,
-          car.isDrifting ? 0.55 + Math.abs(slipAngle) : 0,
-        ),
-        0,
-        1,
-      );
-  car.tireSlip += (rawTireSlip - car.tireSlip) * Math.min(1, dt * 12.0);
-
-  // ---- 5. LONGITUDINAL POWERTRAIN, BRAKING & ISOTROPIC SPIN FRICTION ----
-  const surfaceCap = car.offTrack ? Math.min(roadSurfaceSpeedCap, spec.offroadGrip) : roadSurfaceSpeedCap;
-  const loopGravityScale = hasStunt && sample.isLoop && sample.slope > 0 ? 0.52 : 0.88;
-  const slopeGravity = -sample.slope * 9.81 * loopGravityScale * detCos(car.psi);
-  const effectiveTopSpeed = (spec.topSpeed + draftSpeedBonus + boostSpeedBonus) * surfaceCap;
-
-  const speedRatio = clamp(Math.max(0, car.vLong) / Math.max(1, effectiveTopSpeed), 0, 1.2);
-  const torqueCurve = Math.max(0.32, 1.18 - 0.72 * speedRatio * speedRatio);
-  const draftAccelBonus = car.draftAmount * 5.2;
-  const surfaceDriveTraction = activeSurface === 'asphalt' ? 1.0 : 0.74 + offroadAff * 0.28;
-
-  let accelForce = 0;
-  if (!airborne && input.throttle > 0.01) {
-    const driveTraction =
-      (car.isDrifting ? 0.90 + (spec.offroadGrip - 0.5) * 0.18 : 1.0) *
-      surfaceDriveTraction *
-      (1.0 - spinF * 0.75);
-    accelForce += input.throttle * (spec.accel * torqueCurve * driveTraction + draftAccelBonus + boostAccelBonus);
-  }
-  // Safety magnetic loop assist: if a slow car enters a 360° vertical loop too slow, keep it rolling over the top (never stalls upside down!)
-  if (hasStunt && sample.isLoop && car.vLong < 42 && (sample.slope > 0.2 || (sample.upY ?? 1) < 0.2)) {
-    accelForce += 28.0;
-  }
-
-  car.braking = input.brake > 0.08 && car.vLong > 2 && spinF < 0.4;
-  if (!airborne && input.brake > 0.01) {
-    if (car.vLong > 1.0) {
-      const driftBrakeScale = car.isDrifting ? 0.42 : 1.0;
-      accelForce -= input.brake * spec.brakePower * roadSurfaceBrakeScale * driftBrakeScale * gripControl;
-    } else if (groundSpeedPrev < 5.0 && Math.abs(car.psi) < 1.25) {
-      accelForce -= input.brake * 13.0;
-    }
-  }
-
-  const aeroDrag = 0.00125 * car.vLong * Math.abs(car.vLong);
-  const rollingDrag = car.vLong > 0.1 ? 1.4 : car.vLong < -0.1 ? -1.4 : 0;
-  const coastDrag = input.throttle < 0.05 && car.vLong > 1.0 && spinF < 0.3 ? 5.0 : 0;
-  const offroadDrag =
-    car.offTrack && groundSpeedPrev > 14
-      ? (1.0 - spec.offroadGrip) * 24.0 * Math.sign(car.vLong || 1)
-      : roadSurfaceDrag > 0 && groundSpeedPrev > 18
-        ? roadSurfaceDrag * Math.sign(car.vLong || 1)
-        : 0;
-  const slipMag = Math.abs(slipAngle);
-  const overcookScrub = !car.isDrifting && spinF < 0.2 && Math.abs(normSlip) > 0.9 ? (Math.abs(normSlip) - 0.9) * 3.8 : 0;
-  const tireScrubDrag =
-    (Math.abs(aLatTire) * detSin(slipMag) * (car.isDrifting ? 0.11 : 0.17) + overcookScrub) *
-    (car.vLong >= 0 ? 1 : -1);
-
-  // Isotropic 4-wheel sliding friction when spinning out (opposes total 2D velocity cleanly in all 360°!)
-  let isoSlideLong = 0;
-  let isoSlideLat = 0;
-  if (!airborne && spinF > 0.05 && groundSpeedPrev > 0.5) {
-    const slideDecel = (15.5 + input.brake * 12.0) * spinF * surfaceLatGrip;
-    isoSlideLong = -(car.vLong / groundSpeedPrev) * slideDecel;
-    isoSlideLat = -(car.vLat / groundSpeedPrev) * slideDecel;
-  }
-
-  const rawLongAccel =
-    accelForce +
-    slopeGravity -
-    aeroDrag -
-    rollingDrag -
-    coastDrag -
-    offroadDrag -
-    puddleDrag -
-    tireScrubDrag +
-    isoSlideLong;
-
-  // ---- 6. EXACT ENERGY-CONSERVING 2D ROTATING-FRAME VELOCITY UPDATE ----
-  const dTheta = car.yawVel * dt;
-  const cosT = detCos(dTheta);
-  const sinT = detSin(dTheta);
-  let nextVLong = car.vLong * cosT - car.vLat * sinT + rawLongAccel * dt;
-  let nextVLat = car.vLong * sinT + car.vLat * cosT + (aLatTire + isoSlideLat) * dt;
-  if (crosswindLatAccel !== 0) {
-    nextVLat += crosswindLatAccel * detCos(car.psi) * dt * 0.62;
-  }
-
-  // Smooth top-speed governor when pointing forward
-  if (spinF < 0.2 && nextVLong > effectiveTopSpeed) {
-    nextVLong = approach(nextVLong, effectiveTopSpeed, car.offTrack ? 26 : 16, dt);
-  }
-  const nextSpeedMag = detHypot2(nextVLong, nextVLat);
-  const maxAllowedSpeed = hasStunt ? spec.topSpeed * 1.38 + 10.0 : spec.topSpeed * 1.22;
-  if (nextSpeedMag > maxAllowedSpeed) {
-    const scale = maxAllowedSpeed / nextSpeedMag;
-    nextVLong *= scale;
-    nextVLat *= scale;
-  }
-  if (spinF < 0.1 && nextVLong < -12) {
-    nextVLong = -12;
-  }
-
-  // Note: NO artificial 38° vLat clamp during real spins — only keep low-speed reverse clean
-  if (detHypot2(nextVLong, nextVLat) < 0.08 && input.throttle < 0.02 && input.brake < 0.02) {
-    nextVLong = 0;
-    nextVLat = 0;
-  }
-
-  car.vLong = nextVLong;
-  car.vLat = nextVLat;
+  // ---- 5-6. LONGITUDINAL POWERTRAIN, BRAKING, DRAG & 2D ROTATING-FRAME VELOCITY UPDATE ----
+  const rawLongAccel = stepCarLongitudinalAndVelocity(
+    car,
+    input,
+    sample,
+    activeSurface,
+    offroadAff,
+    draftSpeedBonus,
+    boostSpeedBonus,
+    boostAccelBonus,
+    slipAngle,
+    spinF,
+    gripControl,
+    groundSpeedPrev,
+    airborne,
+    hasStunt,
+    dt,
+  );
   const groundSpeed = detHypot2(car.vLong, car.vLat);
-  car.speed = car.vLong >= -0.05 || spinF > 0.2 ? groundSpeed : -groundSpeed;
-  car.slipAngle = groundSpeed > 3.5 ? detAtan2(car.vLat, car.vLong) : 0;
-  car.throttleVisual = approach(car.throttleVisual, input.throttle * (1.0 - spinF * 0.6), 10.0, dt);
 
   // ---- 7. ADVANCE UNCLAMPED 360° HEADING `psi` & SPLINE COORDINATES (s, d) ----
   const cosP = detCos(car.psi);
@@ -556,239 +1117,32 @@ export function stepCarPhysics(
   car.d += vAcrossTrack * dt;
 
   // ---- 8. REAL MOMENTUM-DEFLECTING BARRIER COLLISION (WORKS AT ALL 360° ANGLES!) ----
-  car.wallScraping = Math.max(0, car.wallScraping - dt * 4.0);
-  car.collisionImpulse = Math.max(0, car.collisionImpulse - dt * 6.0);
-  if (Math.abs(car.d) > wallLimit) {
-    const wallSide = Math.sign(car.d); // +1 right wall, -1 left wall
-    car.d = wallSide * wallLimit;
-
-    const impactSpeed = vAcrossTrack * wallSide;
-    const noseIntoWall = -detSin(car.psi) * wallSide > 0.35;
-    if (impactSpeed > 0.4) {
-      const impactRatio = clamp(impactSpeed / Math.max(15, groundSpeed), 0.04, 0.72);
-      const keepFactor = 1.0 - clamp(0.08 + impactRatio * 0.36, 0.08, 0.42);
-      const newVAlong = vAlongTrack * keepFactor;
-      const newVAcross = -wallSide * Math.min(4.2, impactSpeed * 0.22); // crisp elastic wall bounce
-
-      if (spinF > 0.25 || (Math.abs(car.psi) > 1.2 && groundSpeed > 18)) {
-        // Spinning car bounces off barrier naturally in world velocity while wall friction nudges spin!
-        const cP = detCos(car.psi);
-        const sP = detSin(car.psi);
-        car.vLong = newVAlong * cP - newVAcross * sP;
-        car.vLat = newVAlong * sP + newVAcross * cP;
-        car.yawVel = clamp(car.yawVel * 0.65 - wallSide * impactRatio * 2.2, -9.5, 9.5);
-      } else {
-        // Normal angled wall scrape glides smoothly along barrier without ever nose-wedging
-        car.psi *= 0.28;
-        car.yawVel *= 0.35;
-        const cP = detCos(car.psi);
-        const sP = detSin(car.psi);
-        car.vLong = newVAlong * cP - newVAcross * sP;
-        car.vLat = newVAlong * sP + newVAcross * cP;
-      }
-      car.speed = detHypot2(car.vLong, car.vLat);
-      car.wallScraping = 1.0;
-      car.collisionImpulse = Math.max(car.collisionImpulse, clamp(impactRatio * 2.2, 0.22, 1.0));
-      if (car.isDrifting) car.driftTime = 0;
-    } else {
-      // Prevent low-speed nose-first wedging into a barrier (bumper slides smoothly parallel to wall!)
-      if (noseIntoWall && groundSpeed < 16) {
-        car.psi = approach(car.psi, 0, 2.8, dt);
-      }
-      car.wallScraping = Math.max(car.wallScraping, 0.45);
-      // Stronger grazing drag when scrubbing against outside barriers (prevents hairpin wall-riding exploit)
-      const grazeDrag = groundSpeed > 22 ? 1.65 : 0.45;
-      car.vLong *= Math.max(0, 1.0 - grazeDrag * dt);
-      car.vLat *= 0.86;
-      car.speed = detHypot2(car.vLong, car.vLat);
-    }
-  }
+  resolveBarrierCollision(car, wallLimit, vAlongTrack, vAcrossTrack, groundSpeed, spinF, dt);
 
   // ---- 8b. STUNT TRACK PHYSICAL OBSTACLES (SPLIT DIVIDER ISLANDS, SMASH GATES, MOVING SWEEPERS) ----
   if (hasStunt && stuntFeatures) {
-    const newSFrac = car.s / spline.totalLength;
-
-    // 1. Split-Route Center Divider Islands (wedge-nosed physical median barriers!)
-    if (stuntFeatures.splitDividers && car.yOffset < 2.3) {
-      for (let i = 0; i < stuntFeatures.splitDividers.length; i++) {
-        const div = stuntFeatures.splitDividers[i];
-        const u = fracRangeProgress(newSFrac, div.startFrac, div.endFrac);
-        if (u >= 0) {
-          const effHw = evalSplitDividerHalfWidth(div, u) + 1.15;
-          const relD = car.d - div.dCenter;
-          if (Math.abs(relD) < effHw) {
-            const side = relD >= 0 ? 1 : -1;
-            car.d = div.dCenter + side * effHw;
-            const cP = detCos(car.psi);
-            const sP = detSin(car.psi);
-            const curVa = car.vLong * cP + car.vLat * sP;
-            const curVr = -car.vLong * sP + car.vLat * cP;
-            const bounceVr = side * Math.max(3.2, Math.abs(curVr) * 0.45);
-            const keepVa = curVa * (u < 0.1 ? 0.86 : 0.93);
-            car.vLong = keepVa * cP - bounceVr * sP;
-            car.vLat = keepVa * sP + bounceVr * cP;
-            car.speed = detHypot2(car.vLong, car.vLat);
-            car.psi *= 0.45;
-            car.wallScraping = 1.0;
-            car.collisionImpulse = Math.max(car.collisionImpulse, u < 0.1 ? 0.55 : 0.35);
-          }
-        }
-      }
-    }
-
-    // 2. Destructible Shortcut Smash Gates (shatter on impact, respawn each lap!)
-    if (stuntFeatures.smashGates && car.yOffset < 3.4) {
-      for (let i = 0; i < stuntFeatures.smashGates.length && i < 30; i++) {
-        const bit = 1 << i;
-        if ((car.smashedGateMask & bit) !== 0) continue;
-        const gate = stuntFeatures.smashGates[i];
-        const distM = Math.abs(deltaFrac(newSFrac, gate.sFrac)) * spline.totalLength;
-        if (distM < 3.2 && Math.abs(car.d - gate.dCenter) <= gate.halfWidth + 1.05) {
-          car.smashedGateMask |= bit;
-          car.smashImpulse = 1.0;
-          car.collisionImpulse = Math.max(car.collisionImpulse, 0.48);
-          car.vLong *= 0.96;
-          if (gate.boostBonus && gate.boostBonus > 0) {
-            car.boostTimer = Math.max(car.boostTimer, gate.boostBonus);
-          }
-          setStuntCallout(car, 'SHORTCUT SMASH!', 1.2);
-        }
-      }
-    }
-
-    // 3. Deterministic Moving Sweeper Obstacles (cyber lasers / cranes / drones)
-    if (stuntFeatures.hazards && car.yOffset < 2.5) {
-      for (let i = 0; i < stuntFeatures.hazards.length; i++) {
-        const hz = stuntFeatures.hazards[i];
-        if (hz.kind !== 'sweeper') continue;
-        const distM = Math.abs(deltaFrac(newSFrac, hz.sFrac)) * spline.totalLength;
-        if (distM < 2.6) {
-          const swD = evalSweeperCenterD(hz, raceTimeSec);
-          const relD = car.d - swD;
-          const hitHw = hz.barHalfWidth + 1.05;
-          if (Math.abs(relD) < hitHw) {
-            const pushSide = relD >= 0 ? 1 : -1;
-            car.d = clamp(swD + pushSide * (hitHw + 0.4), -wallLimit + 0.5, wallLimit - 0.5);
-            car.vLong *= 0.82;
-            car.vLat += pushSide * 8.5;
-            car.yawVel = clamp(car.yawVel - pushSide * 2.2, -6.5, 6.5);
-            car.speed = detHypot2(car.vLong, car.vLat);
-            car.collisionImpulse = Math.max(car.collisionImpulse, 0.78);
-            setStuntCallout(car, 'HAZARD CLIP!', 0.95);
-          }
-        }
-      }
-    }
+    resolveStuntObstacles(car, spline, stuntFeatures, wallLimit, raceTimeSec);
   }
 
   // ---- 9. CREST JUMP, KICKER RAMP, DRAWBRIDGE LAUNCH & CHASM GAP PHYSICS ----
   if (hasStunt) {
-    const newSFrac = car.s / spline.totalLength;
-    const deckPost = stuntFeatures
-      ? sampleStuntDeckAt(stuntFeatures, newSFrac, car.d, sample.halfWidth, spline.totalLength, raceTimeSec)
-      : {
-          floorY: 0,
-          launchVy: 0,
-          isRamp: false,
-          isDrawbridge: false,
-          drawbridgeOpen: 0,
-          overGap: false,
-          gapEndFrac: 0,
-          gapDropDepth: 2.6,
-        };
-    const floorY = deckPost.overGap ? -999 : deckPost.floorY;
-
-    // 9a. Riding up a kicker ramp or rising drawbridge leaf
-    if (!deckPost.overGap && deckPost.floorY > 0.01 && car.yOffset <= deckPost.floorY + 0.35) {
-      car.yOffset = Math.max(car.yOffset, deckPost.floorY);
-      car.bodyPitch = approach(car.bodyPitch, -0.11, 14.0, dt);
-      const launchTarget = Math.max(stuntDeckLaunchVy, deckPost.launchVy);
-      if (launchTarget > 0 && vAlongTrack > 20) {
-        const scaledVy = launchTarget * clamp(vAlongTrack / 70.0, 0.48, 1.42);
-        if (scaledVy > car.vy) {
-          car.vy = scaledVy;
-          car.rampImpulse = 1.0;
-          setStuntCallout(
-            car,
-            stuntDeckIsDrawbridge || deckPost.isDrawbridge ? 'DRAWBRIDGE LAUNCH!' : 'MEGA AIR!',
-            1.3,
-          );
-        }
-      }
-    } else if (!sample.isLoop && !deckPost.overGap) {
-      // Passive crest jumps (never inside 360° vertical loops where centripetal force glues you to the track!)
-      spline.sampleScalarAtS(car.s + 12.5, _smpNext);
-      if (!_smpNext.isLoop) {
-        const crestDrop = (sample.slope - _smpNext.slope) * Math.max(0, vAlongTrack);
-        if (car.yOffset <= floorY + 0.005 && crestDrop > 4.2 && vAlongTrack > 46) {
-          car.vy = Math.min(9.5, (crestDrop - 3.6) * 0.92);
-        }
-      }
-    }
-
-    // 9b. Airborne ballistic flight & chasm recovery drone
-    if (car.yOffset > floorY + 0.005 || car.vy > 0 || deckPost.overGap) {
-      car.vy -= 21.5 * dt;
-      car.yOffset += car.vy * dt;
-      if (car.yOffset > floorY + 0.12) {
-        car.airTime += dt;
-      }
-
-      if (deckPost.overGap) {
-        // Fell short into a chasm or open drawbridge gap -> instant deterministic Recovery Drone!
-        if (car.yOffset <= -deckPost.gapDropDepth) {
-          car.s = spline.wrapS(deckPost.gapEndFrac * spline.totalLength + 6.0);
-          car.d = clamp(car.d, -sample.halfWidth * 0.65, sample.halfWidth * 0.65);
-          car.yOffset = 0.75;
-          car.vy = 0;
-          car.airTime = 0;
-          car.vLong = clamp(car.vLong * 0.55, 22, 40);
-          car.vLat = 0;
-          car.psi = 0;
-          car.yawVel = 0;
-          car.speed = car.vLong;
-          car.recoveryTimer = 1.1;
-          car.collisionImpulse = Math.max(car.collisionImpulse, 0.55);
-          setStuntCallout(car, 'RECOVERY DRONE!', 1.25);
-        }
-      } else if (car.yOffset <= floorY) {
-        // Touchdown! Award Clean Landing Mini-Boost on big straight jumps!
-        const landImpact = clamp(-car.vy * 0.075, 0, 0.42);
-        if (car.airTime >= 0.42 && Math.abs(car.slipAngle) < 0.44 && car.vLong > 28) {
-          car.boostTimer = Math.max(car.boostTimer, 0.9);
-          setStuntCallout(car, 'CLEAN LANDING +BOOST!', 1.25);
-        }
-        car.bodyPitchVel += landImpact * 2.5;
-        car.normalLoad = Math.min(1.85, 1.0 + landImpact * 2.1);
-        car.yOffset = floorY;
-        car.vy = 0;
-        car.airTime = 0;
-      }
-    } else {
-      car.airTime = 0;
-    }
+    handleStuntGroundAirborne(
+      car,
+      spline,
+      sample,
+      stuntFeatures,
+      _stuntPre.stuntDeckLaunchVy,
+      _stuntPre.stuntDeckIsDrawbridge,
+      vAlongTrack,
+      dt,
+      raceTimeSec,
+    );
   } else {
-    // Classic 48 tracks: exact untouched bit-identical crest jump physics
-    spline.sampleScalarAtS(car.s + 12.5, _smpNext);
-    const crestDrop = (sample.slope - _smpNext.slope) * Math.max(0, vAlongTrack);
-    if (car.yOffset <= 0.001 && crestDrop > 4.2 && vAlongTrack > 46) {
-      car.vy = Math.min(9.0, (crestDrop - 3.6) * 0.92);
-    }
-    if (car.yOffset > 0 || car.vy > 0) {
-      car.vy -= 22.0 * dt;
-      car.yOffset += car.vy * dt;
-      if (car.yOffset <= 0) {
-        const landImpact = clamp(-car.vy * 0.075, 0, 0.34);
-        car.bodyPitchVel += landImpact * 2.5;
-        car.normalLoad = Math.min(1.6, 1.0 + landImpact * 1.9);
-        car.yOffset = 0;
-        car.vy = 0;
-      }
-    }
+    handleClassicCrestJump(car, spline, sample, vAlongTrack, dt);
   }
 
   // ---- 10. REAL G-FORCE TELEMETRY & SPRING-DAMPED SUSPENSION ROLL / PITCH ----
-  const rawLatG = clamp(-aLatTire / 9.81, -11.0, 11.0);
+  const rawLatG = clamp(-_latOut.aLatTire / 9.81, -11.0, 11.0);
   const rawLongG = clamp(rawLongAccel / 9.81, -5.5, 4.0);
   car.latG += (rawLatG - car.latG) * Math.min(1, dt * 11.5);
   car.longG += (rawLongG - car.longG) * Math.min(1, dt * 10.5);
@@ -797,12 +1151,14 @@ export function stepCarPhysics(
   const springDamp = 2.0 * 0.68 * springOmega;
 
   const targetRoll = clamp((-car.latG * 0.022) / spec.suspensionStiffness, -0.15, 0.15);
-  const rollAcc = (targetRoll - car.bodyRoll) * springOmega * springOmega - car.bodyRollVel * springDamp;
+  const rollAcc =
+    (targetRoll - car.bodyRoll) * springOmega * springOmega - car.bodyRollVel * springDamp;
   car.bodyRollVel += rollAcc * dt;
   car.bodyRoll = clamp(car.bodyRoll + car.bodyRollVel * dt, -0.17, 0.17);
 
   const targetPitch = clamp((-car.longG * 0.017) / spec.suspensionStiffness, -0.055, 0.075);
-  const pitchAcc = (targetPitch - car.bodyPitch) * springOmega * springOmega - car.bodyPitchVel * springDamp;
+  const pitchAcc =
+    (targetPitch - car.bodyPitch) * springOmega * springOmega - car.bodyPitchVel * springDamp;
   car.bodyPitchVel += pitchAcc * dt;
   car.bodyPitch = clamp(car.bodyPitch + car.bodyPitchVel * dt, -0.07, 0.09);
 
@@ -853,7 +1209,7 @@ function updatePowertrain(
   } else {
     if (car.gear < gears && fwdSpeed > gearMaxSpeed(car.gear) * 0.96) {
       car.gear++;
-    } else if (car.gear > 1 && fwdSpeed < gearMaxSpeed(car.gear - 1) * 0.80) {
+    } else if (car.gear > 1 && fwdSpeed < gearMaxSpeed(car.gear - 1) * 0.8) {
       car.gear--;
     }
   }
@@ -894,11 +1250,23 @@ function updateLapProgress(
     car.checkpointMask |= 1;
     car.sectorTimesMs[0] = Math.round((raceTimeSec - car.lapStartTime) * 1000);
   }
-  if ((car.checkpointMask & 1) !== 0 && (car.checkpointMask & 2) === 0 && normPrev < cp2 && normCurr >= cp2 && normCurr < 0.7) {
+  if (
+    (car.checkpointMask & 1) !== 0 &&
+    (car.checkpointMask & 2) === 0 &&
+    normPrev < cp2 &&
+    normCurr >= cp2 &&
+    normCurr < 0.7
+  ) {
     car.checkpointMask |= 2;
     car.sectorTimesMs[1] = Math.round((raceTimeSec - car.lapStartTime) * 1000);
   }
-  if ((car.checkpointMask & 3) === 3 && (car.checkpointMask & 4) === 0 && normPrev < cp3 && normCurr >= cp3 && normCurr < 0.95) {
+  if (
+    (car.checkpointMask & 3) === 3 &&
+    (car.checkpointMask & 4) === 0 &&
+    normPrev < cp3 &&
+    normCurr >= cp3 &&
+    normCurr < 0.95
+  ) {
     car.checkpointMask |= 4;
     car.sectorTimesMs[2] = Math.round((raceTimeSec - car.lapStartTime) * 1000);
   }
@@ -934,7 +1302,8 @@ function updateLapProgress(
     }
   }
 
-  car.currentLapMs = car.lap >= 1 ? Math.max(0, Math.round((raceTimeSec - car.lapStartTime) * 1000)) : 0;
+  car.currentLapMs =
+    car.lap >= 1 ? Math.max(0, Math.round((raceTimeSec - car.lapStartTime) * 1000)) : 0;
 
   // Prevent reverse-crossing behind s=0 from jumping +1 full lap in standings
   const effectiveLap =
@@ -965,26 +1334,51 @@ function parseRemoteSlot(car: CarState): number | null {
   return m ? Number(m[1]) : null;
 }
 
-/**
- * Resolve continuous rigid-body pairwise collisions with REAL lever-arm torque (tau = r x F / Iz)
- * and slipstream drafting.
- * - Light taps on a rear quarter give a realistic 10-15° wiggle that the rival catches.
- * - Sustained firm pressure pushing through a rival's rear quarter continuously applies torque
- *   until their rear tires break past peak slip (~40°), causing an authentic physics-driven spinout!
- * - In live P2P FULL CONTACT mode, collisions with `isRemoteHuman` cars apply solid 100% separation
- *   to the local car (zero phasing through remote telemetry!) and emit a bounded `RemoteBumpEvent`
- *   so the remote player also receives the real physical bump impulse over WebRTC!
- */
-export function resolveCarInteractions(
-  cars: CarState[],
-  spline: TrackSpline,
-  dt: number,
-  options?: { noRemoteContact?: boolean; onRemoteBump?: (evt: RemoteBumpEvent) => void },
-): void {
-  const carLength = 4.45;
-  const carWidth = 2.1;
-  const n = cars.length;
+const COLLISION_CAR_LENGTH = 4.45;
+const COLLISION_CAR_WIDTH = 2.1;
 
+function getTrackVel(c: CarState): { va: number; vr: number } {
+  const cp = detCos(c.psi);
+  const sp = detSin(c.psi);
+  return {
+    va: c.vLong * cp + c.vLat * sp,
+    vr: -c.vLong * sp + c.vLat * cp,
+  };
+}
+
+function applyTrackVelDelta(c: CarState, dVa: number, dVr: number): void {
+  const cp = detCos(c.psi);
+  const sp = detSin(c.psi);
+  c.vLong += dVa * cp - dVr * sp;
+  c.vLat += dVa * sp + dVr * cp;
+  c.speed = detHypot2(c.vLong, c.vLat);
+}
+
+// Newtonian mass + aerodynamic downforce + rotational inertia (Iz) pairwise contact helpers
+function computeAeroLoad(c: CarState): number {
+  const fwd = Math.max(0, c.vLong);
+  const vNorm = fwd / 62.0; // ~1.0 at 223 km/h, ~1.45 at 324 km/h
+  return c.spec.downforce * clamp(vNorm * vNorm, 0, 2.35);
+}
+
+function computeLatEffMass(c: CarState, aeroLoad: number): number {
+  const gripPlant = 1.0 - c.spinFactor * 0.72;
+  const offTrackFactor = c.offTrack ? 0.55 : 1.0;
+  return c.spec.massKg * (1.0 + aeroLoad * 0.85 * gripPlant * offTrackFactor);
+}
+
+function computeEffIz(c: CarState, aeroLoad: number): number {
+  const baseIz =
+    (c.spec.massKg *
+      (COLLISION_CAR_LENGTH * COLLISION_CAR_LENGTH + COLLISION_CAR_WIDTH * COLLISION_CAR_WIDTH)) /
+    12.0;
+  const gripPlant = 1.0 - c.spinFactor * 0.78;
+  const offTrackFactor = c.offTrack ? 0.55 : 1.0;
+  return baseIz * (1.0 + aeroLoad * 0.9 * gripPlant * offTrackFactor);
+}
+
+function updateSlipstreamDrafting(cars: CarState[], spline: TrackSpline, dt: number): void {
+  const n = cars.length;
   for (let i = 0; i < n; i++) {
     const car = cars[i];
     let bestDraft = 0;
@@ -1006,246 +1400,373 @@ export function resolveCarInteractions(
     const rate = bestDraft > car.draftAmount ? 1.8 : 2.6;
     car.draftAmount = approach(car.draftAmount, bestDraft, rate, dt);
   }
+}
 
-  const getTrackVel = (c: CarState): { va: number; vr: number } => {
-    const cp = detCos(c.psi);
-    const sp = detSin(c.psi);
-    return {
-      va: c.vLong * cp + c.vLat * sp,
-      vr: -c.vLong * sp + c.vLat * cp,
-    };
+interface PairContactContext {
+  a: CarState;
+  b: CarState;
+  spline: TrackSpline;
+  dt: number;
+  ds: number;
+  dd: number;
+  overlapS: number;
+  overlapD: number;
+  aRemote: boolean;
+  bRemote: boolean;
+  hasRemote: boolean;
+  invLongA: number;
+  invLongB: number;
+  invLongSum: number;
+  longShareA: number;
+  longShareB: number;
+  invLatA: number;
+  invLatB: number;
+  invLatSum: number;
+  latShareA: number;
+  latShareB: number;
+  izEffA: number;
+  izEffB: number;
+  velA: { va: number; vr: number };
+  velB: { va: number; vr: number };
+}
+
+interface PairImpulseResult {
+  dVaA: number;
+  dVrA: number;
+  dYawA: number;
+  dVaB: number;
+  dVrB: number;
+  dYawB: number;
+  hitMag: number;
+}
+
+function resolveSideQuarterContact(ctx: PairContactContext): PairImpulseResult {
+  const {
+    a,
+    b,
+    dt,
+    ds,
+    dd,
+    overlapD,
+    aRemote,
+    bRemote,
+    hasRemote,
+    invLongA,
+    invLongB,
+    invLongSum,
+    invLatA,
+    invLatB,
+    invLatSum,
+    latShareA,
+    latShareB,
+    izEffA,
+    izEffB,
+    velA,
+    velB,
+  } = ctx;
+
+  // Side / quarter-panel contact with mass + downforce tire planting + Iz lever-arm torque
+  const pushDir = dd >= 0 ? 1 : -1; // points from A -> B (+1 right, -1 left)
+
+  if (hasRemote) {
+    // Solid 100% local separation against remote human cars so local car CANNOT phase through telemetry!
+    const solidSep = Math.min(0.95, overlapD * 0.92 + 0.04);
+    if (!aRemote) a.d -= pushDir * solidSep;
+    if (!bRemote) b.d += pushDir * solidSep;
+  } else {
+    // Mass & downforce-weighted positional separation (soft enough for sustained fender-to-fender PIT engagement)
+    const sep = Math.min(0.22, overlapD * 0.42);
+    a.d -= pushDir * sep * latShareA;
+    b.d += pushDir * sep * latShareB;
+  }
+
+  const absDs = Math.abs(ds);
+  const leverArm = clamp(absDs - 0.85, 0, 2.25);
+  const bIsVictim = ds > 0;
+  const victimIz = bIsVictim ? izEffB : izEffA;
+  const attackerIz = bIsVictim ? izEffA : izEffB;
+
+  // Textbook 2D rigid-body contact compliance denominator: 1/mA + 1/mB + r_victim^2/Iz_victim
+  // Center door-to-door hits (leverArm ~ 0) transfer pure linear momentum; off-center rear-quarter
+  // hits naturally partition energy into yaw rotation instead of bouncing fenders apart like pinballs!
+  const rotCompliance = leverArm > 0.12 ? (leverArm * leverArm) / victimIz : 0;
+  const invContactMass = invLatSum + rotCompliance;
+  const mEffContact = 1.0 / invContactMass;
+
+  const closingLat = Math.max(0, (velA.vr - velB.vr) * pushDir);
+  const eLat = hasRemote ? 0.28 : 0.08; // Inelastic sheet-metal door rub (zero bouncy pinball!)
+  const jImpact = (1.0 + eLat) * closingLat * mEffContact;
+  const jPush = Math.min(0.65, overlapD) * (hasRemote ? 36.0 : 32.0) * mEffContact * dt;
+  const jLat = clamp(
+    jImpact + jPush,
+    hasRemote ? 0.45 * mEffContact : 0,
+    (hasRemote ? 7.5 : 5.8) * mEffContact,
+  );
+
+  // Linear center-of-mass impulse (exact conservation: mLatA * dVrA + mLatB * dVrB = 0)
+  // Attenuate linear rebound during sustained quarter-panel PIT contact so fenders stay engaged
+  const linScale = leverArm > 0.6 && !hasRemote ? 0.62 : 1.0;
+  const dVrA = -pushDir * (jLat * invLatA) * linScale;
+  const dVrB = pushDir * (jLat * invLatB) * linScale;
+
+  // Tangential fender-rubbing friction (conserves longitudinal momentum!)
+  let dVaA = 0;
+  let dVaB = 0;
+  if (overlapD > 0.04) {
+    const relVa = velA.va - velB.va;
+    const jRub = clamp(relVa * 0.08, -1.5, 1.5) / invLongSum;
+    dVaA = -jRub * invLongA;
+    dVaB = jRub * invLongB;
+  }
+
+  if (!aRemote) {
+    applyTrackVelDelta(a, dVaA, dVrA);
+    a.bodyRollVel = clamp(a.bodyRollVel + dVrA * 0.24, -2.6, 2.6);
+  }
+  if (!bRemote) {
+    applyTrackVelDelta(b, dVaB, dVrB);
+    b.bodyRollVel = clamp(b.bodyRollVel + dVrB * 0.24, -2.6, 2.6);
+  }
+
+  // REAL LEVER-ARM ROTATIONAL TORQUE: d(omega) = (r x J) / IzEff
+  // Heavy & high-downforce cars resist deflection proportionally to IzEff, while committed PIT pushes
+  // break rear tire peak slip organically past ~40°!
+  let dYawA = 0;
+  let dYawB = 0;
+  if (leverArm > 0.12) {
+    const signDs = ds >= 0 ? 1 : -1;
+    const tauImpulse = leverArm * (jImpact * (hasRemote ? 0.58 : 0.4) + jPush * 6.8);
+    const victimYawDelta = pushDir * signDs * (tauImpulse / victimIz);
+    const attackerYawDelta = pushDir * signDs * ((tauImpulse * 0.16) / attackerIz);
+
+    if (bIsVictim) {
+      dYawB = victimYawDelta;
+      dYawA = attackerYawDelta;
+    } else {
+      dYawA = victimYawDelta;
+      dYawB = attackerYawDelta;
+    }
+    if (!aRemote) a.yawVel = clamp(a.yawVel + dYawA, -9.5, 9.5);
+    if (!bRemote) b.yawVel = clamp(b.yawVel + dYawB, -9.5, 9.5);
+  }
+
+  const hitMag = clamp(0.14 + closingLat * 0.07 + overlapD * 0.18, 0.14, 0.88);
+  a.collisionImpulse = Math.max(a.collisionImpulse, hitMag);
+  b.collisionImpulse = Math.max(b.collisionImpulse, hitMag);
+
+  return { dVaA, dVrA, dYawA, dVaB, dVrB, dYawB, hitMag };
+}
+
+function resolveRearEndContact(ctx: PairContactContext): PairImpulseResult {
+  const {
+    a,
+    b,
+    spline,
+    ds,
+    dd,
+    overlapS,
+    aRemote,
+    bRemote,
+    hasRemote,
+    invLongA,
+    invLongB,
+    invLongSum,
+    longShareA,
+    longShareB,
+    izEffA,
+    izEffB,
+    velA,
+    velB,
+  } = ctx;
+
+  // Rear-end / bump-drafting contact with EXACT Newtonian linear momentum conservation (mA*dVaA + mB*dVaB = 0)
+  const pushDir = ds >= 0 ? 1 : -1;
+  if (hasRemote) {
+    const solidSep = Math.min(1.4, overlapS * 0.92 + 0.06);
+    if (!aRemote) a.s = spline.wrapS(a.s - pushDir * solidSep);
+    if (!bRemote) b.s = spline.wrapS(b.s + pushDir * solidSep);
+  } else {
+    const sep = Math.min(0.45, overlapS * 0.65);
+    a.s = spline.wrapS(a.s - pushDir * sep * longShareA);
+    b.s = spline.wrapS(b.s + pushDir * sep * longShareB);
+  }
+
+  let dVaA = 0;
+  let dVaB = 0;
+  let dYawA = 0;
+  let dYawB = 0;
+  const relLong = (velA.va - velB.va) * pushDir;
+  if (relLong > 0 || hasRemote) {
+    const effRel = Math.max(relLong, hasRemote ? 2.5 : 0);
+    const eLong = 0.22;
+    const jLong = ((1.0 + eLong) * effRel) / invLongSum;
+    const rawDVaA = -pushDir * (jLong * invLongA);
+    const rawDVaB = pushDir * (jLong * invLongB);
+    const peakDelta = Math.max(Math.abs(rawDVaA), Math.abs(rawDVaB));
+    const capScale = peakDelta > 24.0 ? 24.0 / peakDelta : 1.0;
+
+    dVaA = rawDVaA * capScale;
+    dVaB = rawDVaB * capScale;
+    if (!aRemote) {
+      applyTrackVelDelta(a, dVaA, 0);
+      a.bodyPitchVel = clamp(a.bodyPitchVel - dVaA * 0.055, -1.2, 1.2);
+    }
+    if (!bRemote) {
+      applyTrackVelDelta(b, dVaB, 0);
+      b.bodyPitchVel = clamp(b.bodyPitchVel - dVaB * 0.055, -1.2, 1.2);
+    }
+
+    if (Math.abs(dd) > 0.6 && relLong > 3.2) {
+      const latArm = clamp(Math.abs(dd) - 0.5, 0, 1.45);
+      const sideSign = dd >= 0 ? 1 : -1;
+      const cornerTau = latArm * jLong * capScale * 0.18;
+      if (ds > 0) {
+        dYawB = -sideSign * clamp(cornerTau / izEffB, 0, 2.8);
+        dYawA = sideSign * clamp((cornerTau * 0.18) / izEffA, 0, 1.2);
+      } else {
+        dYawA = sideSign * clamp(cornerTau / izEffA, 0, 2.8);
+        dYawB = -sideSign * clamp((cornerTau * 0.18) / izEffB, 0, 1.2);
+      }
+      if (!aRemote) a.yawVel = clamp(a.yawVel + dYawA, -10.5, 10.5);
+      if (!bRemote) b.yawVel = clamp(b.yawVel + dYawB, -10.5, 10.5);
+    }
+  }
+  const hitMag = clamp(0.24 + Math.max(0, relLong) * 0.05, 0.24, 0.95);
+  a.collisionImpulse = Math.max(a.collisionImpulse, hitMag);
+  b.collisionImpulse = Math.max(b.collisionImpulse, hitMag);
+
+  return { dVaA, dVrA: 0, dYawA, dVaB, dVrB: 0, dYawB, hitMag };
+}
+
+function emitRemoteBumpIfNeeded(
+  a: CarState,
+  b: CarState,
+  bRemote: boolean,
+  imp: PairImpulseResult,
+  onRemoteBump: (evt: RemoteBumpEvent) => void,
+): void {
+  if (!a.isPlayer && !b.isPlayer) return;
+  const remoteCar = bRemote ? b : a;
+  const targetSlot = parseRemoteSlot(remoteCar);
+  if (targetSlot === null) return;
+  const rVa = bRemote ? imp.dVaB : imp.dVaA;
+  const rVr = bRemote ? imp.dVrB : imp.dVrA;
+  const rYaw = bRemote ? imp.dYawB : imp.dYawA;
+  if (Math.abs(rVa) + Math.abs(rVr) + Math.abs(rYaw) > 0.25) {
+    onRemoteBump({
+      targetSlot,
+      dVa: clamp(rVa, -16, 16),
+      dVr: clamp(rVr, -12, 12),
+      dYaw: clamp(rYaw, -4.5, 4.5),
+      hitMag: clamp(imp.hitMag, 0.15, 0.95),
+    });
+  }
+}
+
+function resolveCarPairCollision(
+  a: CarState,
+  b: CarState,
+  spline: TrackSpline,
+  dt: number,
+  noRemoteContact: boolean,
+  onRemoteBump: ((evt: RemoteBumpEvent) => void) | undefined,
+): void {
+  const aRemote = Boolean(a.isRemoteHuman);
+  const bRemote = Boolean(b.isRemoteHuman);
+  if (noRemoteContact && (aRemote || bRemote)) return;
+  if (aRemote && bRemote) return;
+  // Disable collision impulses from teleporting/speed-hacking P2P griefers
+  if (a.p2pSuspect || b.p2pSuspect) return;
+  const ds = spline.deltaS(a.s, b.s); // >0 means b is ahead of a
+  if (Math.abs(ds) >= COLLISION_CAR_LENGTH) return;
+  const dd = b.d - a.d; // >0 means b is to the right of a
+  if (Math.abs(dd) >= COLLISION_CAR_WIDTH) return;
+  // Allow airborne stunt jumpers to soar cleanly OVER rival roofs!
+  if (spline.hasStuntFeatures && Math.abs(a.yOffset - b.yOffset) > 1.85) return;
+
+  const invLongA = 1 / a.spec.massKg;
+  const invLongB = 1 / b.spec.massKg;
+  const invLongSum = invLongA + invLongB;
+  const longShareA = invLongA / invLongSum;
+  const longShareB = invLongB / invLongSum;
+
+  const aeroA = computeAeroLoad(a);
+  const aeroB = computeAeroLoad(b);
+  const invLatA = 1 / computeLatEffMass(a, aeroA);
+  const invLatB = 1 / computeLatEffMass(b, aeroB);
+  const invLatSum = invLatA + invLatB;
+  const latShareA = invLatA / invLatSum;
+  const latShareB = invLatB / invLatSum;
+  const izEffA = computeEffIz(a, aeroA);
+  const izEffB = computeEffIz(b, aeroB);
+
+  const overlapS = COLLISION_CAR_LENGTH - Math.abs(ds);
+  const overlapD = COLLISION_CAR_WIDTH - Math.abs(dd);
+  const hasRemote = aRemote || bRemote;
+
+  const ctx: PairContactContext = {
+    a,
+    b,
+    spline,
+    dt,
+    ds,
+    dd,
+    overlapS,
+    overlapD,
+    aRemote,
+    bRemote,
+    hasRemote,
+    invLongA,
+    invLongB,
+    invLongSum,
+    longShareA,
+    longShareB,
+    invLatA,
+    invLatB,
+    invLatSum,
+    latShareA,
+    latShareB,
+    izEffA,
+    izEffB,
+    velA: getTrackVel(a),
+    velB: getTrackVel(b),
   };
 
-  const applyTrackVelDelta = (c: CarState, dVa: number, dVr: number): void => {
-    const cp = detCos(c.psi);
-    const sp = detSin(c.psi);
-    c.vLong += dVa * cp - dVr * sp;
-    c.vLat += dVa * sp + dVr * cp;
-    c.speed = detHypot2(c.vLong, c.vLat);
-  };
+  const imp = overlapD < overlapS ? resolveSideQuarterContact(ctx) : resolveRearEndContact(ctx);
+
+  // Notify WebRTC P2P session when our local player car physically bumps a remote human peer!
+  if (hasRemote && onRemoteBump) {
+    emitRemoteBumpIfNeeded(a, b, bRemote, imp, onRemoteBump);
+  }
+}
+
+/**
+ * Resolve continuous rigid-body pairwise collisions with REAL lever-arm torque (tau = r x F / Iz)
+ * and slipstream drafting.
+ * - Light taps on a rear quarter give a realistic 10-15° wiggle that the rival catches.
+ * - Sustained firm pressure pushing through a rival's rear quarter continuously applies torque
+ *   until their rear tires break past peak slip (~40°), causing an authentic physics-driven spinout!
+ * - In live P2P FULL CONTACT mode, collisions with `isRemoteHuman` cars apply solid 100% separation
+ *   to the local car (zero phasing through remote telemetry!) and emit a bounded `RemoteBumpEvent`
+ *   so the remote player also receives the real physical bump impulse over WebRTC!
+ */
+export function resolveCarInteractions(
+  cars: CarState[],
+  spline: TrackSpline,
+  dt: number,
+  options?: { noRemoteContact?: boolean; onRemoteBump?: (evt: RemoteBumpEvent) => void },
+): void {
+  updateSlipstreamDrafting(cars, spline, dt);
 
   // Newtonian mass + aerodynamic downforce + rotational inertia (Iz) pairwise contact
   // (zero canned spin triggers; 100% solo Time Attack compatible since loop is skipped when n === 1)
-  const computeAeroLoad = (c: CarState): number => {
-    const fwd = Math.max(0, c.vLong);
-    const vNorm = fwd / 62.0; // ~1.0 at 223 km/h, ~1.45 at 324 km/h
-    return c.spec.downforce * clamp(vNorm * vNorm, 0, 2.35);
-  };
-  const computeLatEffMass = (c: CarState, aeroLoad: number): number => {
-    const gripPlant = 1.0 - c.spinFactor * 0.72;
-    const offTrackFactor = c.offTrack ? 0.55 : 1.0;
-    return c.spec.massKg * (1.0 + aeroLoad * 0.85 * gripPlant * offTrackFactor);
-  };
-  const computeEffIz = (c: CarState, aeroLoad: number): number => {
-    const baseIz = (c.spec.massKg * (carLength * carLength + carWidth * carWidth)) / 12.0;
-    const gripPlant = 1.0 - c.spinFactor * 0.78;
-    const offTrackFactor = c.offTrack ? 0.55 : 1.0;
-    return baseIz * (1.0 + aeroLoad * 0.90 * gripPlant * offTrackFactor);
-  };
-
+  const n = cars.length;
   const noRemoteContact = Boolean(options?.noRemoteContact);
   const onRemoteBump = options?.onRemoteBump;
   for (let i = 0; i < n; i++) {
     const a = cars[i];
     for (let j = i + 1; j < n; j++) {
-      const b = cars[j];
-      const aRemote = Boolean(a.isRemoteHuman);
-      const bRemote = Boolean(b.isRemoteHuman);
-      if (noRemoteContact && (aRemote || bRemote)) continue;
-      if (aRemote && bRemote) continue;
-      // Disable collision impulses from teleporting/speed-hacking P2P griefers
-      if (a.p2pSuspect || b.p2pSuspect) continue;
-      const ds = spline.deltaS(a.s, b.s); // >0 means b is ahead of a
-      if (Math.abs(ds) >= carLength) continue;
-      const dd = b.d - a.d; // >0 means b is to the right of a
-      if (Math.abs(dd) >= carWidth) continue;
-      // Allow airborne stunt jumpers to soar cleanly OVER rival roofs!
-      if (spline.hasStuntFeatures && Math.abs(a.yOffset - b.yOffset) > 1.85) continue;
-
-      const invLongA = 1 / a.spec.massKg;
-      const invLongB = 1 / b.spec.massKg;
-      const invLongSum = invLongA + invLongB;
-      const longShareA = invLongA / invLongSum;
-      const longShareB = invLongB / invLongSum;
-
-      const aeroA = computeAeroLoad(a);
-      const aeroB = computeAeroLoad(b);
-      const invLatA = 1 / computeLatEffMass(a, aeroA);
-      const invLatB = 1 / computeLatEffMass(b, aeroB);
-      const invLatSum = invLatA + invLatB;
-      const latShareA = invLatA / invLatSum;
-      const latShareB = invLatB / invLatSum;
-      const izEffA = computeEffIz(a, aeroA);
-      const izEffB = computeEffIz(b, aeroB);
-
-      const overlapS = carLength - Math.abs(ds);
-      const overlapD = carWidth - Math.abs(dd);
-      const velA = getTrackVel(a);
-      const velB = getTrackVel(b);
-      const hasRemote = aRemote || bRemote;
-
-      let dVaA = 0;
-      let dVrA = 0;
-      let dYawA = 0;
-      let dVaB = 0;
-      let dVrB = 0;
-      let dYawB = 0;
-      let hitMag = 0;
-
-      if (overlapD < overlapS) {
-        // Side / quarter-panel contact with mass + downforce tire planting + Iz lever-arm torque
-        const pushDir = dd >= 0 ? 1 : -1; // points from A -> B (+1 right, -1 left)
-
-        if (hasRemote) {
-          // Solid 100% local separation against remote human cars so local car CANNOT phase through telemetry!
-          const solidSep = Math.min(0.95, overlapD * 0.92 + 0.04);
-          if (!aRemote) a.d -= pushDir * solidSep;
-          if (!bRemote) b.d += pushDir * solidSep;
-        } else {
-          // Mass & downforce-weighted positional separation (soft enough for sustained fender-to-fender PIT engagement)
-          const sep = Math.min(0.22, overlapD * 0.42);
-          a.d -= pushDir * sep * latShareA;
-          b.d += pushDir * sep * latShareB;
-        }
-
-        const absDs = Math.abs(ds);
-        const leverArm = clamp(absDs - 0.85, 0, 2.25);
-        const bIsVictim = ds > 0;
-        const victimIz = bIsVictim ? izEffB : izEffA;
-        const attackerIz = bIsVictim ? izEffA : izEffB;
-
-        // Textbook 2D rigid-body contact compliance denominator: 1/mA + 1/mB + r_victim^2/Iz_victim
-        // Center door-to-door hits (leverArm ~ 0) transfer pure linear momentum; off-center rear-quarter
-        // hits naturally partition energy into yaw rotation instead of bouncing fenders apart like pinballs!
-        const rotCompliance = leverArm > 0.12 ? (leverArm * leverArm) / victimIz : 0;
-        const invContactMass = invLatSum + rotCompliance;
-        const mEffContact = 1.0 / invContactMass;
-
-        const closingLat = Math.max(0, (velA.vr - velB.vr) * pushDir);
-        const eLat = hasRemote ? 0.28 : 0.08; // Inelastic sheet-metal door rub (zero bouncy pinball!)
-        const jImpact = (1.0 + eLat) * closingLat * mEffContact;
-        const jPush = Math.min(0.65, overlapD) * (hasRemote ? 36.0 : 32.0) * mEffContact * dt;
-        const jLat = clamp(jImpact + jPush, hasRemote ? 0.45 * mEffContact : 0, (hasRemote ? 7.5 : 5.8) * mEffContact);
-
-        // Linear center-of-mass impulse (exact conservation: mLatA * dVrA + mLatB * dVrB = 0)
-        // Attenuate linear rebound during sustained quarter-panel PIT contact so fenders stay engaged
-        const linScale = leverArm > 0.6 && !hasRemote ? 0.62 : 1.0;
-        dVrA = -pushDir * (jLat * invLatA) * linScale;
-        dVrB = +pushDir * (jLat * invLatB) * linScale;
-
-        // Tangential fender-rubbing friction (conserves longitudinal momentum!)
-        if (overlapD > 0.04) {
-          const relVa = velA.va - velB.va;
-          const jRub = clamp(relVa * 0.08, -1.5, 1.5) / invLongSum;
-          dVaA = -jRub * invLongA;
-          dVaB = +jRub * invLongB;
-        }
-
-        if (!aRemote) {
-          applyTrackVelDelta(a, dVaA, dVrA);
-          a.bodyRollVel = clamp(a.bodyRollVel + dVrA * 0.24, -2.6, 2.6);
-        }
-        if (!bRemote) {
-          applyTrackVelDelta(b, dVaB, dVrB);
-          b.bodyRollVel = clamp(b.bodyRollVel + dVrB * 0.24, -2.6, 2.6);
-        }
-
-        // REAL LEVER-ARM ROTATIONAL TORQUE: d(omega) = (r x J) / IzEff
-        // Heavy & high-downforce cars resist deflection proportionally to IzEff, while committed PIT pushes
-        // break rear tire peak slip organically past ~40°!
-        if (leverArm > 0.12) {
-          const signDs = ds >= 0 ? 1 : -1;
-          const tauImpulse = leverArm * (jImpact * (hasRemote ? 0.58 : 0.40) + jPush * 6.8);
-          const victimYawDelta = pushDir * signDs * (tauImpulse / victimIz);
-          const attackerYawDelta = pushDir * signDs * ((tauImpulse * 0.16) / attackerIz);
-
-          if (bIsVictim) {
-            dYawB = victimYawDelta;
-            dYawA = attackerYawDelta;
-          } else {
-            dYawA = victimYawDelta;
-            dYawB = attackerYawDelta;
-          }
-          if (!aRemote) a.yawVel = clamp(a.yawVel + dYawA, -9.5, 9.5);
-          if (!bRemote) b.yawVel = clamp(b.yawVel + dYawB, -9.5, 9.5);
-        }
-
-        hitMag = clamp(0.14 + closingLat * 0.07 + overlapD * 0.18, 0.14, 0.88);
-        a.collisionImpulse = Math.max(a.collisionImpulse, hitMag);
-        b.collisionImpulse = Math.max(b.collisionImpulse, hitMag);
-      } else {
-        // Rear-end / bump-drafting contact with EXACT Newtonian linear momentum conservation (mA*dVaA + mB*dVaB = 0)
-        const pushDir = ds >= 0 ? 1 : -1;
-        if (hasRemote) {
-          const solidSep = Math.min(1.4, overlapS * 0.92 + 0.06);
-          if (!aRemote) a.s = spline.wrapS(a.s - pushDir * solidSep);
-          if (!bRemote) b.s = spline.wrapS(b.s + pushDir * solidSep);
-        } else {
-          const sep = Math.min(0.45, overlapS * 0.65);
-          a.s = spline.wrapS(a.s - pushDir * sep * longShareA);
-          b.s = spline.wrapS(b.s + pushDir * sep * longShareB);
-        }
-
-        const relLong = (velA.va - velB.va) * pushDir;
-        if (relLong > 0 || hasRemote) {
-          const effRel = Math.max(relLong, hasRemote ? 2.5 : 0);
-          const eLong = 0.22;
-          const jLong = ((1.0 + eLong) * effRel) / invLongSum;
-          const rawDVaA = -pushDir * (jLong * invLongA);
-          const rawDVaB = +pushDir * (jLong * invLongB);
-          const peakDelta = Math.max(Math.abs(rawDVaA), Math.abs(rawDVaB));
-          const capScale = peakDelta > 24.0 ? 24.0 / peakDelta : 1.0;
-
-          dVaA = rawDVaA * capScale;
-          dVaB = rawDVaB * capScale;
-          if (!aRemote) {
-            applyTrackVelDelta(a, dVaA, 0);
-            a.bodyPitchVel = clamp(a.bodyPitchVel - dVaA * 0.055, -1.2, 1.2);
-          }
-          if (!bRemote) {
-            applyTrackVelDelta(b, dVaB, 0);
-            b.bodyPitchVel = clamp(b.bodyPitchVel - dVaB * 0.055, -1.2, 1.2);
-          }
-
-          if (Math.abs(dd) > 0.60 && relLong > 3.2) {
-            const latArm = clamp(Math.abs(dd) - 0.50, 0, 1.45);
-            const sideSign = dd >= 0 ? 1 : -1;
-            const cornerTau = latArm * jLong * capScale * 0.18;
-            if (ds > 0) {
-              dYawB = -sideSign * clamp(cornerTau / izEffB, 0, 2.8);
-              dYawA = +sideSign * clamp((cornerTau * 0.18) / izEffA, 0, 1.2);
-            } else {
-              dYawA = +sideSign * clamp(cornerTau / izEffA, 0, 2.8);
-              dYawB = -sideSign * clamp((cornerTau * 0.18) / izEffB, 0, 1.2);
-            }
-            if (!aRemote) a.yawVel = clamp(a.yawVel + dYawA, -10.5, 10.5);
-            if (!bRemote) b.yawVel = clamp(b.yawVel + dYawB, -10.5, 10.5);
-          }
-        }
-        hitMag = clamp(0.24 + Math.max(0, relLong) * 0.05, 0.24, 0.95);
-        a.collisionImpulse = Math.max(a.collisionImpulse, hitMag);
-        b.collisionImpulse = Math.max(b.collisionImpulse, hitMag);
-      }
-
-      // Notify WebRTC P2P session when our local player car physically bumps a remote human peer!
-      if (hasRemote && onRemoteBump && (a.isPlayer || b.isPlayer)) {
-        const remoteCar = bRemote ? b : a;
-        const targetSlot = parseRemoteSlot(remoteCar);
-        if (targetSlot !== null) {
-          const rVa = bRemote ? dVaB : dVaA;
-          const rVr = bRemote ? dVrB : dVrA;
-          const rYaw = bRemote ? dYawB : dYawA;
-          if (Math.abs(rVa) + Math.abs(rVr) + Math.abs(rYaw) > 0.25) {
-            onRemoteBump({
-              targetSlot,
-              dVa: clamp(rVa, -16, 16),
-              dVr: clamp(rVr, -12, 12),
-              dYaw: clamp(rYaw, -4.5, 4.5),
-              hitMag: clamp(hitMag, 0.15, 0.95),
-            });
-          }
-        }
-      }
+      resolveCarPairCollision(a, cars[j], spline, dt, noRemoteContact, onRemoteBump);
     }
   }
 }

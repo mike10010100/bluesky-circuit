@@ -3,26 +3,19 @@ import { trackHasStuntFeatures } from './stuntFeatures';
 import type { TrackControlPoint, TrackDefinition, Vec3 } from './types';
 
 export interface SplineSample {
-  s: number;           // cumulative arc length [0, totalLength)
-  pos: Vec3;           // centerline position on road surface
-  tangent: Vec3;       // unit forward direction along track
-  right: Vec3;         // unit rightward vector (banked / parallel-transported)
-  up: Vec3;            // unit upward surface normal (rotates 360° in vertical loops!)
-  flatRight: Vec3;     // unbanked horizontal right vector (or loop-axis right inside loops)
-  width: number;       // full road width (m)
-  halfWidth: number;   // width / 2
-  bank: number;        // radians (+ tilts right edge up)
-  curvature: number;   // signed horizontal curvature (+ = left turn, - = right turn)
-  slope: number;       // dy/ds
-  isLoop?: boolean;    // true on 360° vertical loop segments
+  s: number; // cumulative arc length [0, totalLength)
+  pos: Vec3; // centerline position on road surface
+  tangent: Vec3; // unit forward direction along track
+  right: Vec3; // unit rightward vector (banked / parallel-transported)
+  up: Vec3; // unit upward surface normal (rotates 360° in vertical loops!)
+  flatRight: Vec3; // unbanked horizontal right vector (or loop-axis right inside loops)
+  width: number; // full road width (m)
+  halfWidth: number; // width / 2
+  bank: number; // radians (+ tilts right edge up)
+  curvature: number; // signed horizontal curvature (+ = left turn, - = right turn)
+  slope: number; // dy/ds
+  isLoop?: boolean; // true on 360° vertical loop segments
   loopRadius?: number; // radius (m) when isLoop is true
-}
-
-export interface TrackProjection {
-  s: number;
-  d: number;
-  yOffset: number;
-  sample: SplineSample;
 }
 
 function sub(a: Vec3, b: Vec3): Vec3 {
@@ -201,6 +194,9 @@ export class TrackSpline {
     }
 
     this.totalLength = rawArc[rawCount];
+    if (!Number.isFinite(this.totalLength) || this.totalLength <= 0) {
+      throw new Error('Track spline has invalid non-finite or zero length');
+    }
     this.sampleCount = Math.max(240, Math.round(this.totalLength / targetStepMeters));
     this.sampleStep = this.totalLength / this.sampleCount;
 
@@ -543,7 +539,9 @@ export class TrackSpline {
     }
 
     if (maxCurvature > 0.056) {
-      issues.push(`Excessive curvature ${maxCurvature.toFixed(4)} (min radius ${(1 / maxCurvature).toFixed(1)}m)`);
+      issues.push(
+        `Excessive curvature ${maxCurvature.toFixed(4)} (min radius ${(1 / maxCurvature).toFixed(1)}m)`,
+      );
     }
     if (maxSlope > 0.38) {
       issues.push(`Excessive slope grade ${(maxSlope * 100).toFixed(1)}%`);
@@ -559,7 +557,8 @@ export class TrackSpline {
         const b = this.samples[j];
         const horizDist = Math.hypot(a.pos.x - b.pos.x, a.pos.z - b.pos.z);
         // Inside a 360° helical loop, entry/exit lanes run parallel tightly by design; verify true 3D clearance!
-        const minClear = a.isLoop || b.isLoop ? a.halfWidth + b.halfWidth + 2.0 : a.halfWidth + b.halfWidth + 4.0;
+        const minClear =
+          a.isLoop || b.isLoop ? a.halfWidth + b.halfWidth + 2.0 : a.halfWidth + b.halfWidth + 4.0;
         if (horizDist < minClear) {
           const vertDist = Math.abs(a.pos.y - b.pos.y);
           if (vertDist < minBridgeClearance) {

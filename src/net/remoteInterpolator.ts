@@ -107,7 +107,8 @@ export class RemoteCarInterpolator {
    * Returns true if a remote telemetry state was applied, false if no signal has arrived yet.
    */
   applyToCar(car: CarState, spline: TrackSpline, dt: number, nowMs = performance.now()): boolean {
-    const st = this.streams.get(car.playerSlot >= 0 ? car.playerSlot : -1) ?? this.findStreamByCar(car);
+    const st =
+      this.streams.get(car.playerSlot >= 0 ? car.playerSlot : -1) ?? this.findStreamByCar(car);
     if (!st || st.buffer.length === 0) return false;
 
     const buf = st.buffer;
@@ -161,7 +162,11 @@ export class RemoteCarInterpolator {
       refPacket = t >= 0.5 ? p1 : p0;
     } else {
       // Bounded dead-reckoning prediction when awaiting the next 20 Hz frame
-      const extrapSec = clamp((targetSimMs - latest.simTimeMs) * 0.001, 0, this.maxExtrapMs * 0.001);
+      const extrapSec = clamp(
+        (targetSimMs - latest.simTimeMs) * 0.001,
+        0,
+        this.maxExtrapMs * 0.001,
+      );
       const damp = Math.exp(-extrapSec * 1.4);
       const va = (latest.vLong * Math.cos(latest.psi) + latest.vLat * Math.sin(latest.psi)) * damp;
       const vr = (-latest.vLong * Math.sin(latest.psi) + latest.vLat * Math.cos(latest.psi)) * damp;
@@ -169,7 +174,11 @@ export class RemoteCarInterpolator {
       const dsDt = va / Math.max(0.4, 1.0 + smp.curvature * latest.d);
 
       s = spline.wrapS(latest.s + dsDt * extrapSec);
-      d = clamp(latest.d + vr * extrapSec, -(smp.halfWidth + spline.def.wallOffset), smp.halfWidth + spline.def.wallOffset);
+      d = clamp(
+        latest.d + vr * extrapSec,
+        -(smp.halfWidth + spline.def.wallOffset),
+        smp.halfWidth + spline.def.wallOffset,
+      );
       psi = wrapAngle(latest.psi + latest.yawVel * extrapSec * damp);
       vLong = latest.vLong * damp;
       vLat = latest.vLat * damp;
@@ -205,13 +214,30 @@ export class RemoteCarInterpolator {
         const L = spline.totalLength;
         const normPrev = st.prevTrackedS / L;
         const normCurr = sanitizedS / L;
-        if ((car.checkpointMask & 1) === 0 && normPrev < 0.25 && normCurr >= 0.25 && normCurr < 0.45) {
+        if (
+          (car.checkpointMask & 1) === 0 &&
+          normPrev < 0.25 &&
+          normCurr >= 0.25 &&
+          normCurr < 0.45
+        ) {
           car.checkpointMask |= 1;
         }
-        if ((car.checkpointMask & 1) !== 0 && (car.checkpointMask & 2) === 0 && normPrev < 0.5 && normCurr >= 0.5 && normCurr < 0.7) {
+        if (
+          (car.checkpointMask & 1) !== 0 &&
+          (car.checkpointMask & 2) === 0 &&
+          normPrev < 0.5 &&
+          normCurr >= 0.5 &&
+          normCurr < 0.7
+        ) {
           car.checkpointMask |= 2;
         }
-        if ((car.checkpointMask & 3) === 3 && (car.checkpointMask & 4) === 0 && normPrev < 0.75 && normCurr >= 0.75 && normCurr < 0.95) {
+        if (
+          (car.checkpointMask & 3) === 3 &&
+          (car.checkpointMask & 4) === 0 &&
+          normPrev < 0.75 &&
+          normCurr >= 0.75 &&
+          normCurr < 0.95
+        ) {
           car.checkpointMask |= 4;
         }
         if (normPrev > 0.85 && normCurr < 0.15) {

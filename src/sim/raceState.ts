@@ -4,7 +4,12 @@ import { quantizeDriverInput, type QuantizedInputTick } from './inputQuant';
 import type { RemoteCarInterpolator } from '../net/remoteInterpolator';
 import { resolveCarInteractions, stepCarPhysics, type RemoteBumpEvent } from './physics';
 import { TrackSpline } from './spline';
-import { applyRaceCcToSpec, CANONICAL_TIME_ATTACK_CC, getActiveSurfaceAtS, sanitizeRaceCc } from './surface';
+import {
+  applyRaceCcToSpec,
+  CANONICAL_TIME_ATTACK_CC,
+  getActiveSurfaceAtS,
+  sanitizeRaceCc,
+} from './surface';
 import {
   FIXED_DT,
   type CarSpec,
@@ -28,11 +33,35 @@ function makeRng(seed: number): () => number {
 }
 
 const AI_DRIVER_NAMES = [
-  'K. SATO', 'M. ROSSI', 'L. VANCE', 'E. MOREAU', 'H. TANAKA', 'S. KOWALSKI',
-  'R. SILVA', 'J. MERCER', 'A. LINDBERG', 'C. VEGA', 'T. NAKAMURA', 'D. BISHOP',
-  'P. CONTI', 'N. VOS', 'G. ALVAREZ', 'F. MULLER', 'Y. CHEN', 'B. CALLAHAN',
-  'O. PETROV', 'I. COSTA', 'V. SORENSEN', 'W. TAKAHASHI', 'Z. HARPER', 'K. DUBOIS',
-  'M. KANE', 'S. FERRARI', 'R. HOFFMAN', 'T. PATEL', 'A. NOVAK',
+  'K. SATO',
+  'M. ROSSI',
+  'L. VANCE',
+  'E. MOREAU',
+  'H. TANAKA',
+  'S. KOWALSKI',
+  'R. SILVA',
+  'J. MERCER',
+  'A. LINDBERG',
+  'C. VEGA',
+  'T. NAKAMURA',
+  'D. BISHOP',
+  'P. CONTI',
+  'N. VOS',
+  'G. ALVAREZ',
+  'F. MULLER',
+  'Y. CHEN',
+  'B. CALLAHAN',
+  'O. PETROV',
+  'I. COSTA',
+  'V. SORENSEN',
+  'W. TAKAHASHI',
+  'Z. HARPER',
+  'K. DUBOIS',
+  'M. KANE',
+  'S. FERRARI',
+  'R. HOFFMAN',
+  'T. PATEL',
+  'A. NOVAK',
 ];
 
 const AI_LIVERIES: Array<[string, string, string]> = [
@@ -88,6 +117,285 @@ const HUMAN_SPLIT_LIVERIES: Array<[string, string, string]> = [
   ['#ff9f1c', '#14142b', '#ff2e93'], // P4 Solar Orange/Magenta
 ];
 
+function wrapAng(ang: number): number {
+  const twoPi = Math.PI * 2;
+  return ((((ang + Math.PI) % twoPi) + twoPi) % twoPi) - Math.PI;
+}
+
+type OnlinePeerConfig = NonNullable<RaceConfig['onlinePeers']>[number];
+
+interface GridCarIdentity {
+  id: string;
+  name: string;
+  remotePeerId: string | undefined;
+  liveryPrimary: string;
+  liverySecondary: string;
+  liveryAccent: string;
+  raceNumber: number;
+}
+
+function resolveGridCarIdentity(params: {
+  gridSlot: number;
+  humanSlot: number;
+  humanCount: number;
+  isPlayer: boolean;
+  isRemoteHuman: boolean;
+  localSlotIdx: number;
+  onlinePeer: OnlinePeerConfig | null;
+  hasOnlinePeers: boolean;
+  spec: CarSpec;
+  config: RaceConfig;
+  shuffledNames: string[];
+  shuffledLiveries: Array<[string, string, string]>;
+}): GridCarIdentity {
+  const {
+    gridSlot,
+    humanSlot,
+    humanCount,
+    isPlayer,
+    isRemoteHuman,
+    localSlotIdx,
+    onlinePeer,
+    hasOnlinePeers,
+    spec,
+    config,
+    shuffledNames,
+    shuffledLiveries,
+  } = params;
+  const isHuman = isPlayer || isRemoteHuman;
+  const useSplitLivery = !hasOnlinePeers && humanCount > 1;
+  const livery =
+    !hasOnlinePeers && isPlayer && humanCount > 1
+      ? HUMAN_SPLIT_LIVERIES[humanSlot % HUMAN_SPLIT_LIVERIES.length]
+      : shuffledLiveries[gridSlot % shuffledLiveries.length];
+
+  let id: string;
+  if (isPlayer) {
+    id = localSlotIdx === 0 ? 'player' : `player-${localSlotIdx + 1}`;
+  } else if (isRemoteHuman && onlinePeer) {
+    id = `remote-${onlinePeer.slot}`;
+  } else {
+    id = `ai-${gridSlot}`;
+  }
+
+  let humanName: string;
+  if (onlinePeer) {
+    humanName = onlinePeer.handle;
+  } else if (config.humanNames?.[humanSlot] !== undefined) {
+    humanName = config.humanNames[humanSlot];
+  } else {
+    humanName = humanCount === 1 ? (config.playerName ?? 'YOU') : `P${humanSlot + 1}`;
+  }
+
+  const useSpecColors = isHuman && !useSplitLivery;
+  const raceNumber = isHuman
+    ? useSplitLivery
+      ? humanSlot + 1
+      : spec.number
+    : ((gridSlot * 7 + 3) % 98) + 1;
+
+  return {
+    id,
+    name: isHuman ? humanName : shuffledNames[gridSlot % shuffledNames.length],
+    remotePeerId: isRemoteHuman && onlinePeer ? `slot-${onlinePeer.slot}` : undefined,
+    liveryPrimary: useSpecColors ? spec.primaryColor : livery[0],
+    liverySecondary: useSpecColors ? spec.secondaryColor : livery[1],
+    liveryAccent: useSpecColors ? spec.accentColor : livery[2],
+    raceNumber,
+  };
+}
+
+function buildGridCarState(params: {
+  gridSlot: number;
+  totalCars: number;
+  firstHumanSlot: number;
+  humanCount: number;
+  humanSpecs: CarSpec[];
+  onlinePeers: OnlinePeerConfig[] | null;
+  config: RaceConfig;
+  raceCc: RaceCc;
+  spline: TrackSpline;
+  rng: () => number;
+  shuffledNames: string[];
+  shuffledLiveries: Array<[string, string, string]>;
+}): CarState {
+  const {
+    gridSlot,
+    totalCars,
+    firstHumanSlot,
+    humanCount,
+    humanSpecs,
+    onlinePeers,
+    config,
+    raceCc,
+    spline,
+    rng,
+    shuffledNames,
+    shuffledLiveries,
+  } = params;
+
+  const humanSlot =
+    gridSlot >= firstHumanSlot && gridSlot < firstHumanSlot + humanCount
+      ? gridSlot - firstHumanSlot
+      : -1;
+  const onlinePeer = onlinePeers && humanSlot >= 0 ? onlinePeers[humanSlot] : null;
+  const isPlayer = onlinePeer ? onlinePeer.isLocal : humanSlot >= 0;
+  const isRemoteHuman = onlinePeer !== null && !onlinePeer.isLocal;
+  const localSlotIdx = onlinePeer ? (onlinePeer.isLocal ? 0 : -1) : humanSlot;
+
+  const baseAiSpec = applyRaceCcToSpec(
+    config.allSpecs[Math.floor(rng() * config.allSpecs.length)],
+    raceCc,
+  );
+  // Every car in the 12-chassis garage is balanced to compete at the active Race CC!
+  // Preserve each AI chassis' authentic aero/drift/offroad profile with small race-day tune variance.
+  const spec: CarSpec =
+    isPlayer || isRemoteHuman
+      ? humanSpecs[humanSlot]
+      : {
+          ...baseAiSpec,
+          topSpeed: baseAiSpec.topSpeed * (0.985 + rng() * 0.032),
+          accel: baseAiSpec.accel * (0.985 + rng() * 0.035),
+        };
+
+  const row = Math.floor(gridSlot / 2);
+  const col = gridSlot % 2; // 0 = left, 1 = right
+  const startS = config.timeAttack
+    ? spline.wrapS(-6.0)
+    : spline.wrapS(-10.0 - row * 7.4 - col * 2.0);
+  const startD = config.timeAttack ? 0 : col === 0 ? -3.4 : 3.4;
+
+  const pose = spline.toWorldPose(startS, startD, 0, 0);
+
+  // Competitive spread: front-runners are genuinely fast, midfield battles wheel-to-wheel
+  const frontRank = 1.0 - gridSlot / Math.max(1, totalCars);
+  const aiSkill = 0.93 + frontRank * 0.1 + (rng() - 0.5) * 0.04;
+  const aiPersonality = AI_PERSONALITY_LIST[Math.floor(rng() * AI_PERSONALITY_LIST.length)];
+
+  const identity = resolveGridCarIdentity({
+    gridSlot,
+    humanSlot,
+    humanCount,
+    isPlayer,
+    isRemoteHuman,
+    localSlotIdx,
+    onlinePeer,
+    hasOnlinePeers: onlinePeers !== null,
+    spec,
+    config,
+    shuffledNames,
+    shuffledLiveries,
+  });
+
+  return {
+    id: identity.id,
+    index: gridSlot,
+    name: identity.name,
+    avatarUrl: onlinePeer?.avatarUrl,
+    isPlayer,
+    isRemoteHuman,
+    remotePeerId: identity.remotePeerId,
+    playerSlot: localSlotIdx,
+    spec,
+    liveryPrimary: identity.liveryPrimary,
+    liverySecondary: identity.liverySecondary,
+    liveryAccent: identity.liveryAccent,
+    raceNumber: identity.raceNumber,
+
+    s: startS,
+    d: startD,
+    yOffset: 0,
+    vy: 0,
+    prevS: startS,
+    prevD: startD,
+    prevYOffset: 0,
+    prevPsi: 0,
+    prevSlipAngle: 0,
+    prevDriftAngle: 0,
+    prevBodyRoll: 0,
+    prevBodyPitch: 0,
+    prevWheelSpin: 0,
+    worldPos: pose.pos,
+    worldForward: pose.forward,
+    travelForward: pose.forward,
+    worldRight: pose.right,
+    worldUp: pose.up,
+
+    speed: 0,
+    vLong: 0,
+    vLat: 0,
+    slipAngle: 0,
+    tireSlip: 0,
+    latG: 0,
+    longG: 0,
+    normalLoad: 1.0,
+    frontLoadBias: spec.frontBias,
+    psi: 0,
+    yawVel: 0,
+    throttleVisual: 0,
+    driftAngle: 0,
+    isDrifting: false,
+    driftTime: 0,
+    driftDir: 0,
+    boostTimer: 0,
+    draftAmount: 0,
+    steerVisual: 0,
+    bodyRoll: 0,
+    bodyRollVel: 0,
+    bodyPitch: 0,
+    bodyPitchVel: 0,
+    wheelSpin: 0,
+
+    gear: 1,
+    rpm: 1800,
+    braking: false,
+    onCurb: false,
+    offTrack: false,
+    activeSurface: getActiveSurfaceAtS(config.track, startS, spline.totalLength),
+    wallScraping: 0,
+    collisionImpulse: 0,
+    spinFactor: 0,
+
+    padBoostTimer: 0,
+    airTime: 0,
+    inTunnel: 0,
+    onLoop: false,
+    inPuddle: false,
+    crosswindForce: 0,
+    smashedGateMask: 0,
+    smashImpulse: 0,
+    padImpulse: 0,
+    rampImpulse: 0,
+    puddleImpulse: 0,
+    recoveryTimer: 0,
+    stuntCallout: '',
+    stuntCalloutTimer: 0,
+
+    lap: 0,
+    checkpointMask: 0,
+    totalProgress: -10.0 - row * 7.4 - col * 2.0,
+    lapStartTime: 0,
+    currentLapMs: 0,
+    bestLapMs: null,
+    lastLapMs: null,
+    sectorTimesMs: [],
+    finished: false,
+    finishTimeMs: null,
+    wrongWay: false,
+    position: gridSlot + 1,
+
+    aiPersonality,
+    aiSkill,
+    aiPreferredLane: (rng() - 0.5) * 6.5,
+    aiTargetLane: startD,
+    aiSmoothLane: startD,
+    aiLaneTimer: 0.25 + rng() * 0.7,
+    aiAggression: 0.4 + rng() * 0.6,
+    aiBrakingMargin: 0.94 + rng() * 0.11,
+    aiLastSteer: 0,
+  };
+}
+
 export class RaceSimulation {
   readonly spline: TrackSpline;
   readonly config: RaceConfig;
@@ -129,7 +437,10 @@ export class RaceSimulation {
     const firstHumanSlot =
       aiCount === 0 || onlinePeers !== null
         ? 0
-        : Math.max(0, Math.min(totalCars - humanCount, Math.floor(totalCars * 0.72) - (humanCount - 1)));
+        : Math.max(
+            0,
+            Math.min(totalCars - humanCount, Math.floor(totalCars * 0.72) - (humanCount - 1)),
+          );
 
     // Shuffle driver names, liveries, and AI personalities freshly every race (or deterministically when seeded)
     const rng = makeRng(config.rngSeed ?? Math.floor(Math.random() * 0xffffffff));
@@ -138,189 +449,23 @@ export class RaceSimulation {
 
     // Build staggered 2-wide starting grid behind the start line
     for (let gridSlot = 0; gridSlot < totalCars; gridSlot++) {
-      const humanSlot =
-        gridSlot >= firstHumanSlot && gridSlot < firstHumanSlot + humanCount
-          ? gridSlot - firstHumanSlot
-          : -1;
-      const onlinePeer = onlinePeers && humanSlot >= 0 ? onlinePeers[humanSlot] : null;
-      const isPlayer = onlinePeer ? onlinePeer.isLocal : humanSlot >= 0;
-      const isRemoteHuman = Boolean(onlinePeer && !onlinePeer.isLocal);
-      const localSlotIdx = onlinePeer ? (onlinePeer.isLocal ? 0 : -1) : humanSlot;
-
-      const baseAiSpec = applyRaceCcToSpec(
-        config.allSpecs[Math.floor(rng() * config.allSpecs.length)],
-        this.raceCc,
-      );
-      // Every car in the 12-chassis garage is balanced to compete at the active Race CC!
-      // Preserve each AI chassis' authentic aero/drift/offroad profile with small race-day tune variance.
-      const spec: CarSpec =
-        isPlayer || isRemoteHuman
-          ? humanSpecs[humanSlot]
-          : {
-              ...baseAiSpec,
-              topSpeed: baseAiSpec.topSpeed * (0.985 + rng() * 0.032),
-              accel: baseAiSpec.accel * (0.985 + rng() * 0.035),
-            };
-
-      const row = Math.floor(gridSlot / 2);
-      const col = gridSlot % 2; // 0 = left, 1 = right
-      const startS = config.timeAttack
-        ? this.spline.wrapS(-6.0)
-        : this.spline.wrapS(-10.0 - row * 7.4 - col * 2.0);
-      const startD = config.timeAttack ? 0 : col === 0 ? -3.4 : 3.4;
-
-      const livery =
-        !onlinePeers && isPlayer && humanCount > 1
-          ? HUMAN_SPLIT_LIVERIES[humanSlot % HUMAN_SPLIT_LIVERIES.length]
-          : shuffledLiveries[gridSlot % shuffledLiveries.length];
-      const pose = this.spline.toWorldPose(startS, startD, 0, 0);
-
-      // Competitive spread: front-runners are genuinely fast, midfield battles wheel-to-wheel
-      const frontRank = 1.0 - gridSlot / Math.max(1, totalCars);
-      const aiSkill = 0.93 + frontRank * 0.10 + (rng() - 0.5) * 0.04;
-      const aiPersonality = AI_PERSONALITY_LIST[Math.floor(rng() * AI_PERSONALITY_LIST.length)];
-
-      const humanName = onlinePeer
-        ? onlinePeer.handle
-        : (config.humanNames?.[humanSlot] ??
-          (humanCount === 1 ? (config.playerName ?? 'YOU') : `P${humanSlot + 1}`));
-
-      const car: CarState = {
-        id: isPlayer
-          ? localSlotIdx === 0
-            ? 'player'
-            : `player-${localSlotIdx + 1}`
-          : isRemoteHuman && onlinePeer
-            ? `remote-${onlinePeer.slot}`
-            : `ai-${gridSlot}`,
-        index: gridSlot,
-        name: isPlayer || isRemoteHuman ? humanName : shuffledNames[gridSlot % shuffledNames.length],
-        avatarUrl: onlinePeer?.avatarUrl,
-        isPlayer,
-        isRemoteHuman,
-        remotePeerId: isRemoteHuman && onlinePeer ? `slot-${onlinePeer.slot}` : undefined,
-        playerSlot: localSlotIdx,
-        spec,
-        liveryPrimary:
-          isPlayer || isRemoteHuman
-            ? !onlinePeers && humanCount > 1
-              ? livery[0]
-              : spec.primaryColor
-            : livery[0],
-        liverySecondary:
-          isPlayer || isRemoteHuman
-            ? !onlinePeers && humanCount > 1
-              ? livery[1]
-              : spec.secondaryColor
-            : livery[1],
-        liveryAccent:
-          isPlayer || isRemoteHuman
-            ? !onlinePeers && humanCount > 1
-              ? livery[2]
-              : spec.accentColor
-            : livery[2],
-        raceNumber:
-          isPlayer || isRemoteHuman
-            ? !onlinePeers && humanCount > 1
-              ? humanSlot + 1
-              : spec.number
-            : ((gridSlot * 7 + 3) % 98) + 1,
-
-        s: startS,
-        d: startD,
-        yOffset: 0,
-        vy: 0,
-        prevS: startS,
-        prevD: startD,
-        prevYOffset: 0,
-        prevPsi: 0,
-        prevSlipAngle: 0,
-        prevDriftAngle: 0,
-        prevBodyRoll: 0,
-        prevBodyPitch: 0,
-        prevWheelSpin: 0,
-        worldPos: pose.pos,
-        worldForward: pose.forward,
-        travelForward: pose.forward,
-        worldRight: pose.right,
-        worldUp: pose.up,
-
-        speed: 0,
-        vLong: 0,
-        vLat: 0,
-        slipAngle: 0,
-        tireSlip: 0,
-        latG: 0,
-        longG: 0,
-        normalLoad: 1.0,
-        frontLoadBias: spec.frontBias,
-        psi: 0,
-        yawVel: 0,
-        throttleVisual: 0,
-        driftAngle: 0,
-        isDrifting: false,
-        driftTime: 0,
-        driftDir: 0,
-        boostTimer: 0,
-        draftAmount: 0,
-        steerVisual: 0,
-        bodyRoll: 0,
-        bodyRollVel: 0,
-        bodyPitch: 0,
-        bodyPitchVel: 0,
-        wheelSpin: 0,
-
-        gear: 1,
-        rpm: 1800,
-        braking: false,
-        onCurb: false,
-        offTrack: false,
-        activeSurface: getActiveSurfaceAtS(config.track, startS, this.spline.totalLength),
-        wallScraping: 0,
-        collisionImpulse: 0,
-        spinFactor: 0,
-
-        padBoostTimer: 0,
-        airTime: 0,
-        inTunnel: 0,
-        onLoop: false,
-        inPuddle: false,
-        crosswindForce: 0,
-        smashedGateMask: 0,
-        smashImpulse: 0,
-        padImpulse: 0,
-        rampImpulse: 0,
-        puddleImpulse: 0,
-        recoveryTimer: 0,
-        stuntCallout: '',
-        stuntCalloutTimer: 0,
-
-        lap: 0,
-        checkpointMask: 0,
-        totalProgress: -10.0 - row * 7.4 - col * 2.0,
-        lapStartTime: 0,
-        currentLapMs: 0,
-        bestLapMs: null,
-        lastLapMs: null,
-        sectorTimesMs: [],
-        finished: false,
-        finishTimeMs: null,
-        wrongWay: false,
-        position: gridSlot + 1,
-
-        aiPersonality,
-        aiSkill,
-        aiPreferredLane: (rng() - 0.5) * 6.5,
-        aiTargetLane: startD,
-        aiSmoothLane: startD,
-        aiLaneTimer: 0.25 + rng() * 0.7,
-        aiAggression: 0.4 + rng() * 0.6,
-        aiBrakingMargin: 0.94 + rng() * 0.11,
-        aiLastSteer: 0,
-      };
+      const car = buildGridCarState({
+        gridSlot,
+        totalCars,
+        firstHumanSlot,
+        humanCount,
+        humanSpecs,
+        onlinePeers,
+        config,
+        raceCc: this.raceCc,
+        spline: this.spline,
+        rng,
+        shuffledNames,
+        shuffledLiveries,
+      });
 
       this.cars.push(car);
-      if (isPlayer) {
+      if (car.isPlayer) {
         this.humanCars.push(car);
       }
     }
@@ -356,7 +501,10 @@ export class RaceSimulation {
   } {
     const rawArr = Array.isArray(playerInputs) ? playerInputs : [playerInputs];
     // Clone so one-shot shift pulses are consumed on the first 120 Hz substep only
-    const inputsArr = rawArr.map((inp) => ({ ...inp }));
+    const inputsArr: DriverInput[] = [];
+    for (let i = 0; i < rawArr.length; i++) {
+      inputsArr.push({ ...rawArr[i] });
+    }
     const clampedDt = Math.min(frameDt, 0.05);
     this.accumulator += clampedDt;
 
@@ -410,7 +558,13 @@ export class RaceSimulation {
    * Apply a proximity-validated physical bump impulse sent by a remote P2P human peer
    * over WebRTC DataChannel so BOTH drivers feel solid contact, sparks, and PIT wiggles!
    */
-  applyRemoteBump(fromSlot: number, dVa: number, dVr: number, dYaw: number, hitMag: number): boolean {
+  applyRemoteBump(
+    fromSlot: number,
+    dVa: number,
+    dVr: number,
+    dYaw: number,
+    hitMag: number,
+  ): boolean {
     if (this.config.noRemoteContact || this.phase !== 'racing') return false;
     const sender = this.cars.find((c) => c.remotePeerId === `slot-${fromSlot}`);
     const p = this.playerCar;
@@ -483,15 +637,12 @@ export class RaceSimulation {
     bodyPitch: number;
     wheelSpin: number;
   } {
-    const a = this.phase === 'countdown' ? 1 : Math.max(0, Math.min(1, this.accumulator / FIXED_DT));
+    const a =
+      this.phase === 'countdown' ? 1 : Math.max(0, Math.min(1, this.accumulator / FIXED_DT));
     const s = this.spline.wrapS(car.prevS + this.spline.deltaS(car.prevS, car.s) * a);
     const d = car.prevD + (car.d - car.prevD) * a;
     const yOff = car.prevYOffset + (car.yOffset - car.prevYOffset) * a;
     // Shortest-path angular interpolation across +/-PI so full 360° real-physics spins never snap!
-    const wrapAng = (ang: number): number => {
-      const twoPi = Math.PI * 2;
-      return ((((ang + Math.PI) % twoPi) + twoPi) % twoPi) - Math.PI;
-    };
     const psi = wrapAng(car.prevPsi + wrapAng(car.psi - car.prevPsi) * a);
     const slipAngle = wrapAng(car.prevSlipAngle + wrapAng(car.slipAngle - car.prevSlipAngle) * a);
 
@@ -606,7 +757,11 @@ export class RaceSimulation {
     this.updateStandings();
 
     // Finish race once ALL human players cross the checkered flag (never in unlimited Time Attack)
-    if (!this.config.timeAttack && this.phase === 'racing' && this.humanCars.every((c) => c.finished)) {
+    if (
+      !this.config.timeAttack &&
+      this.phase === 'racing' &&
+      this.humanCars.every((c) => c.finished)
+    ) {
       this.phase = 'finished';
     }
 

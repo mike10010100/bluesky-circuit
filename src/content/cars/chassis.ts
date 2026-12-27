@@ -124,7 +124,7 @@ export const PROGRESS_CARS: CarSpec[] = [
     accel: 35.6,
     brakePower: 51.0,
     grip: 1.07,
-    driftFactor: 1.40,
+    driftFactor: 1.4,
     driftBoostPower: 25.0, // Biggest drift-exit rocket in the garage!
     offroadGrip: 0.72,
     gears: 5,
@@ -182,7 +182,7 @@ export const PROGRESS_CARS: CarSpec[] = [
     accel: 34.4,
     brakePower: 49.5,
     grip: 1.11,
-    driftFactor: 1.20,
+    driftFactor: 1.2,
     driftBoostPower: 20.5,
     offroadGrip: 0.64,
     gears: 5,
@@ -207,7 +207,7 @@ export const PROGRESS_CARS: CarSpec[] = [
     number: 4,
     massKg: 1140,
     downforce: 0.48,
-    frontBias: 0.50,
+    frontBias: 0.5,
     suspensionStiffness: 0.76,
     topSpeed: 80.2, // Competitive on tarmac, UNTOUCHABLE on Gravel, Ice & Mixed!
     accel: 39.2,
@@ -273,7 +273,7 @@ export const PROGRESS_CARS: CarSpec[] = [
     grip: 1.17,
     driftFactor: 1.14,
     driftBoostPower: 19.5,
-    offroadGrip: 0.80, // Strong AWD versatility across Mixed Rally stages!
+    offroadGrip: 0.8, // Strong AWD versatility across Mixed Rally stages!
     gears: 6,
     maxRpm: 16000,
     ratings: { speed: 89, accel: 100, handling: 95, drift: 86 },
@@ -333,7 +333,7 @@ export const PROGRESS_CARS: CarSpec[] = [
     grip: 1.19,
     driftFactor: 1.24,
     driftBoostPower: 22.0,
-    offroadGrip: 0.80,
+    offroadGrip: 0.8,
     gears: 5,
     maxRpm: 9600,
     ratings: { speed: 82, accel: 93, handling: 98, drift: 92 },
@@ -355,7 +355,7 @@ export const PROGRESS_CARS: CarSpec[] = [
     massKg: 590,
     downforce: 0.34,
     frontBias: 0.45,
-    suspensionStiffness: 0.90,
+    suspensionStiffness: 0.9,
     topSpeed: 81.6,
     accel: 36.6,
     brakePower: 51.0,
