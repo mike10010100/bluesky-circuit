@@ -382,7 +382,7 @@ export class P2PRaceSession {
     this.inviteUrl = buildAtUriRaceInviteUrl(created.uri);
     this.signalingState =
       'Live on ATProto Jetstream! Share invite link — guests connect automatically.';
-    this.openSignalingJetstream();
+    await this.openSignalingJetstream();
     this.startPingLoop();
     this.emitState();
     return this.getSnapshot();
@@ -584,8 +584,8 @@ export class P2PRaceSession {
     this.wireDataChannels(hostLink, controlDc, telemetryDc);
     this.links.set(hostPeerId, hostLink);
 
-    // Open Jetstream listener BEFORE publishing offer so we never miss a fast Host answer!
-    this.openSignalingJetstream();
+    // Open and await Jetstream listener BEFORE publishing offer so we never miss a fast Host answer!
+    await this.openSignalingJetstream();
 
     this.signalingState = `Gathering ICE candidates to connect to @${hostHandle}...`;
     this.emitState();
@@ -1364,8 +1364,8 @@ export class P2PRaceSession {
 
   // ==================== ZERO-SERVER ATPROTO JETSTREAM SIGNALING ====================
 
-  private openSignalingJetstream(): void {
-    if (typeof WebSocket === 'undefined') return;
+  private openSignalingJetstream(): Promise<void> {
+    if (typeof WebSocket === 'undefined') return Promise.resolve();
     if (this.signalWs) {
       try {
         this.signalWs.close();
@@ -1375,7 +1375,7 @@ export class P2PRaceSession {
       this.signalWs = null;
     }
     const base = this.endpoints.jetstreamUrl || DEFAULT_JETSTREAM_URL;
-    if (!base) return;
+    if (!base) return Promise.resolve();
     const sep = base.includes('?') ? '&' : '?';
     const wsUrl = `${base}${sep}wantedCollections=${encodeURIComponent(ATPROTO_SIGNAL_NSID)}`;
 
@@ -1383,6 +1383,19 @@ export class P2PRaceSession {
     this.signalWs = ws;
     ws.addEventListener('message', (ev) => {
       void this.handleSignalingJetstreamFrame(String(ev.data));
+    });
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(done, 2500);
+      ws.addEventListener('open', done, { once: true });
+      ws.addEventListener('error', done, { once: true });
+      ws.addEventListener('close', done, { once: true });
     });
   }
 
