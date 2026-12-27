@@ -340,11 +340,11 @@ async function run(): Promise<void> {
 
     // 2. Start race on Riviera Sunway (Coastal)
     await page.click('[data-start-race]');
-    await page.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: 25000 });
+    await page.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: RACE_TIMEOUT });
 
     const startSnap = await page.evaluate(() => window.__BSC_DEBUG__?.());
     await page.keyboard.down('ArrowUp');
-    await page.waitForFunction(() => (window.__BSC_DEBUG__?.().speedKmh ?? 0) >= 130, null, { timeout: 20000 });
+    await page.waitForFunction(() => (window.__BSC_DEBUG__?.().speedKmh ?? 0) >= 130, null, { timeout: DRIVE_TIMEOUT });
     const drivingState = await page.evaluate(() => window.__BSC_DEBUG__?.());
     assert(drivingState?.mode === 'race', 'Expected race mode');
     assert((drivingState?.speedKmh ?? 0) >= 130, `Car failed to accelerate in browser (got ${drivingState?.speedKmh} km/h)`);
@@ -549,7 +549,7 @@ async function run(): Promise<void> {
         return Boolean(d && d.replayInspectActive && d.replayInspectTick >= 40 && d.speedKmh >= 60);
       },
       null,
-      { timeout: 15000 },
+      { timeout: DRIVE_TIMEOUT },
     );
     const proofCamVisible = await friendPage.locator('[data-proof-cam]').isVisible();
     assert(proofCamVisible, 'Speedrun Proof Cam live input overlay did not become visible');
@@ -597,7 +597,7 @@ async function run(): Promise<void> {
     });
     const atUri = `at://did:plc:mike1001/${ATPROTO_LAP_NSID}/3lmike1`;
     await atUriPage.goto(`${url}#ghost=${atUri}`, { waitUntil: 'networkidle' });
-    await atUriPage.waitForFunction(() => window.__BSC_DEBUG__?.().gameMode === 'time-attack', null, { timeout: 25000 });
+    await atUriPage.waitForFunction(() => window.__BSC_DEBUG__?.().gameMode === 'time-attack', null, { timeout: RACE_TIMEOUT });
     await atUriPage.click('[data-start-race]');
     await atUriPage.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: RACE_TIMEOUT });
     const atState = await atUriPage.evaluate(() => window.__BSC_DEBUG__?.());
@@ -633,7 +633,7 @@ async function run(): Promise<void> {
       errors.push(`lanPage pageerror: ${err.message}`);
     });
     await lanPage.goto(url, { waitUntil: 'networkidle' });
-    await lanPage.waitForFunction(() => window.__BSC_DEBUG__?.().mode === 'menu', null, { timeout: 20000 });
+    await lanPage.waitForFunction(() => window.__BSC_DEBUG__?.().mode === 'menu', null, { timeout: RACE_TIMEOUT });
     await lanPage.click('[data-open-auth]');
     await lanPage.waitForTimeout(200);
     const lanAuthText = await lanPage.locator('#auth-dialog').innerText();

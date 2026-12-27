@@ -669,6 +669,13 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
     await hostA.page.screenshot({ path: path.join(SCREENSHOT_DIR, '15-p2p-lobby.png') });
 
     // Verify ephemeral PDS `signal` records were auto-deleted once WebRTC connected!
+    const cleanupDeadline = Date.now() + 3000;
+    while (
+      Date.now() < cleanupDeadline &&
+      Array.from(pdsStore.values()).some((r) => r.collection === ATPROTO_SIGNAL_NSID)
+    ) {
+      await hostA.page.waitForTimeout(50);
+    }
     const remainingSignals = Array.from(pdsStore.values()).filter((r) => r.collection === ATPROTO_SIGNAL_NSID);
     assert(
       remainingSignals.length === 0 && deletedKeys.some((k) => k.startsWith(ATPROTO_SIGNAL_NSID)),

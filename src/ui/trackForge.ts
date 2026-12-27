@@ -136,6 +136,11 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+function safeNum(v: unknown, fallback = 0): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 /**
  * Interactive 2D/Blueprint Track Forge Studio:
  * - Drag control points, adjust elevation/width/banking, 1-click C2 360° vertical loop splicer
@@ -1123,10 +1128,10 @@ export class TrackForgeStudio {
     const hasLoop = (cp.loopRadius ?? 0) > 0;
     const canDelete = this.draft.controlPoints.length > 6 && !hasLoop;
 
-    const yVal = Math.round(Number(cp.y) || 0);
-    const wVal = Math.round(Number(cp.width ?? 22) || 22);
-    const bankVal = Math.round(Number(cp.bank ?? 0) || 0);
-    const loopR = Math.round(Number(cp.loopRadius ?? 27) || 27);
+    const yVal = Math.round(safeNum(cp.y, 0));
+    const wVal = Math.round(safeNum(cp.width, 22));
+    const bankVal = Math.round(safeNum(cp.bank, 0));
+    const loopR = Math.round(safeNum(cp.loopRadius, 27));
 
     return `
       <div class="forge-card-title">NODE #${idx + 1} OF ${this.draft.controlPoints.length}</div>
@@ -1167,9 +1172,9 @@ export class TrackForgeStudio {
     p: BoostPadFeature,
     idx: number,
   ): { title: string; controls: string } {
-    const pos = Math.round(Number(p.startFrac) * 100) || 0;
-    const dVal = Number(p.dCenter) || 0;
-    const hwVal = Number(p.halfWidth) || 5;
+    const pos = Math.round(safeNum(p.startFrac, 0) * 100);
+    const dVal = safeNum(p.dCenter, 0);
+    const hwVal = safeNum(p.halfWidth, 5);
     return {
       title: `⚡ BOOST PAD #${idx + 1}`,
       controls: `
@@ -1187,9 +1192,9 @@ export class TrackForgeStudio {
     r: KickerRampFeature,
     idx: number,
   ): { title: string; controls: string } {
-    const pos = Math.round(Number(r.startFrac) * 100) || 0;
-    const dVal = Number(r.dCenter) || 0;
-    const vyVal = Number(r.launchVy) || 14;
+    const pos = Math.round(safeNum(r.startFrac, 0) * 100);
+    const dVal = safeNum(r.dCenter, 0);
+    const vyVal = safeNum(r.launchVy, 14);
     return {
       title: `🟠 KICKER RAMP #${idx + 1}`,
       controls: `
@@ -1224,8 +1229,8 @@ export class TrackForgeStudio {
     db: DrawbridgeFeature,
     idx: number,
   ): { title: string; controls: string } {
-    const pos = Math.round(Number(db.startFrac) * 100) || 0;
-    const cyc = Number(db.cycleSec) || 12;
+    const pos = Math.round(safeNum(db.startFrac, 0) * 100);
+    const cyc = safeNum(db.cycleSec, 12);
     return {
       title: `🌉 DRAWBRIDGE #${idx + 1}`,
       controls: `
@@ -1287,8 +1292,8 @@ export class TrackForgeStudio {
     g: SmashGateFeature,
     idx: number,
   ): { title: string; controls: string } {
-    const pos = Math.round(Number(g.sFrac) * 100) || 0;
-    const dVal = Number(g.dCenter) || 0;
+    const pos = Math.round(safeNum(g.sFrac, 0) * 100);
+    const dVal = safeNum(g.dCenter, 0);
     return {
       title: `💥 SMASH GATE #${idx + 1}`,
       controls: `

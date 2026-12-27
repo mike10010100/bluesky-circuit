@@ -102,6 +102,11 @@ export interface MenuCallbacks {
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
 }
 
+function clampPct(v: unknown): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : 0;
+}
+
 const CUP_SHORT_NAMES: Record<string, string> = {
   'coastal-cup': 'COASTAL',
   'alpine-cup': 'ALPINE',
@@ -1220,11 +1225,11 @@ export function renderCarPickerDialog(
             ${c.traitBadge ? `<span class="trait-pill">${escapeHtml(c.traitBadge)}</span> ` : ''}~${topSpd} ${unitTag} @ ${escapeHtml(ccMeta.shortLabel)}
           </div>
           <div class="stat-bars">
-            <div><span>SPD</span><i style="width:${Number(c.ratings.speed) || 0}%"></i></div>
-            <div><span>ACC</span><i style="width:${Number(c.ratings.accel) || 0}%"></i></div>
-            <div><span>HND</span><i style="width:${Number(c.ratings.handling) || 0}%"></i></div>
-            <div><span>DRF</span><i style="width:${Number(c.ratings.drift) || 0}%"></i></div>
-            <div><span>OFF</span><i class="bar-offroad" style="width:${Number(offroadRating(c)) || 0}%"></i></div>
+            <div><span>SPD</span><i style="width:${clampPct(c.ratings.speed)}%"></i></div>
+            <div><span>ACC</span><i style="width:${clampPct(c.ratings.accel)}%"></i></div>
+            <div><span>HND</span><i style="width:${clampPct(c.ratings.handling)}%"></i></div>
+            <div><span>DRF</span><i style="width:${clampPct(c.ratings.drift)}%"></i></div>
+            <div><span>OFF</span><i class="bar-offroad" style="width:${clampPct(offroadRating(c))}%"></i></div>
           </div>
         </button>
       `;
