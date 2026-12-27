@@ -606,8 +606,7 @@ export class P2PRaceSession {
       sdp,
       createdAt: new Date().toISOString(),
     });
-    this.ownedSignalRkeys.push(sig.rkey);
-    hostLink.pendingSignalRkey = sig.rkey;
+    this.trackOrDeleteSignalRkey(hostLink, sig.rkey);
 
     this.signalingState = `Waiting for @${hostHandle} WebRTC answer over Jetstream...`;
     this.emitState();
@@ -991,6 +990,7 @@ export class P2PRaceSession {
       if (link.pendingSignalRkey) {
         const rk = link.pendingSignalRkey;
         link.pendingSignalRkey = undefined;
+        this.ownedSignalRkeys = this.ownedSignalRkeys.filter((k) => k !== rk);
         void this.auth.deleteCustomRecord(ATPROTO_SIGNAL_NSID, rk);
       }
 
@@ -1349,6 +1349,16 @@ export class P2PRaceSession {
     }
   }
 
+  private trackOrDeleteSignalRkey(link: PeerLink, rkey: string): void {
+    if (link.connected) {
+      // Fast low-latency WebRTC DataChannel already opened before createCustomRecord returned
+      void this.auth.deleteCustomRecord(ATPROTO_SIGNAL_NSID, rkey);
+      return;
+    }
+    this.ownedSignalRkeys.push(rkey);
+    link.pendingSignalRkey = rkey;
+  }
+
   private startPingLoop(): void {
     if (this.pingTimer !== null) clearInterval(this.pingTimer);
     this.pingTimer = setInterval(() => {
@@ -1506,8 +1516,7 @@ export class P2PRaceSession {
           sdp: ansSdp,
           createdAt: new Date().toISOString(),
         });
-        this.ownedSignalRkeys.push(ansRec.rkey);
-        link.pendingSignalRkey = ansRec.rkey;
+        this.trackOrDeleteSignalRkey(link, ansRec.rkey);
       } catch (err) {
         console.warn('[BlueSkyCircuit P2P] Failed answering guest offer:', err);
         if (link.pendingTimeout !== undefined) clearTimeout(link.pendingTimeout);
