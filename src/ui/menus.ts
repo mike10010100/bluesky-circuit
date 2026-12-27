@@ -490,13 +490,14 @@ function renderTrackHeroCard(params: {
     tracksCount,
   } = params;
   const surfMeta = SURFACE_META[activeTrack.surface];
-  const activeTrackThumb = renderTrackThumbnail(activeTrack);
+  const activeTrackThumb = sanitizeDataImageUrl(renderTrackThumbnail(activeTrack));
+  const safeSurfSlug = safeSurfaceSlug(activeTrack.surface);
   const activeTrackStats = getTrackPreviewStats(activeTrack);
   const elevSuffix =
     activeTrackStats.elevationGainMeters >= 4 ? ` · ▲${activeTrackStats.elevationGainMeters}M` : '';
   const thumbHtml = activeTrackThumb
     ? `<div class="track-thumb-frame lobby-track-thumb-frame">
-         <img class="track-thumb is-ready" src="${activeTrackThumb}" width="280" height="158" alt="${escapeAttr(activeTrack.name)} circuit map" />
+         <img class="track-thumb is-ready" src="${escapeAttr(activeTrackThumb)}" width="280" height="158" alt="${escapeAttr(activeTrack.name)} circuit map" />
          <span class="track-thumb-stats">${(activeTrackStats.lengthMeters / 1000).toFixed(2)} KM${elevSuffix}</span>
        </div>`
     : '';
@@ -508,7 +509,7 @@ function renderTrackHeroCard(params: {
     <section class="lobby-card lobby-hero-card">
       <div class="hero-card-head">
         <span class="hero-kicker">${escapeHtml(activeCup.name)}</span>
-        <span class="surface-pill surface-${activeTrack.surface}">${surfMeta.label}</span>
+        <span class="surface-pill surface-${safeSurfSlug}">${escapeHtml(surfMeta.label)}</span>
       </div>
       ${thumbHtml}
       <div class="hero-title">${escapeHtml(activeTrack.name)}</div>
@@ -913,7 +914,10 @@ function renderTrackPickerCard(
       ? `<span class="medal-badge medal-${medal}">${medal.toUpperCase()}</span>`
       : '';
   const lockTag = !unlocked ? '<span class="lock-tag">LOCKED IN CUP</span>' : '';
-  const cachedThumb = ctx.getTrackThumbnail?.(t.id) ?? getCachedTrackThumbnail(t.id);
+  const cachedThumb = sanitizeDataImageUrl(
+    ctx.getTrackThumbnail?.(t.id) ?? getCachedTrackThumbnail(t.id),
+  );
+  const safeSurfSlug = safeSurfaceSlug(t.surface);
   const stats = getTrackPreviewStats(t);
   const elevText = stats.elevationGainMeters >= 4 ? ` · ▲${stats.elevationGainMeters}M` : '';
   const statsLabel = `${(stats.lengthMeters / 1000).toFixed(2)} KM${elevText}`;
@@ -938,8 +942,8 @@ function renderTrackPickerCard(
     <div class="track-card-wrap">
       <button type="button" class="${cardClasses}" data-track-id="${escapeAttr(t.id)}" ${!unlocked ? 'disabled' : ''}>
         <div class="track-thumb-frame">
-          <img class="track-thumb${cachedThumb ? ' is-ready' : ''}" data-track-thumb="${escapeAttr(t.id)}" width="280" height="158" alt="" decoding="async"${cachedThumb ? ` src="${cachedThumb}"` : ''} />
-          <span class="surface-pill track-thumb-surface surface-${t.surface}">${surf.label}</span>
+          <img class="track-thumb${cachedThumb ? ' is-ready' : ''}" data-track-thumb="${escapeAttr(t.id)}" width="280" height="158" alt="" decoding="async"${cachedThumb ? ` src="${escapeAttr(cachedThumb)}"` : ''} />
+          <span class="surface-pill track-thumb-surface surface-${safeSurfSlug}">${escapeHtml(surf.label)}</span>
           ${stuntPill}
           <span class="track-thumb-meta">${medalTag} ${lockTag || `${t.laps} LAPS`}</span>
           <span class="track-thumb-stats">${statsLabel}</span>
@@ -1203,34 +1207,35 @@ export function renderCarPickerDialog(
       const tier = CLASS_TIER_META[c.carClass];
       const scaled = applyRaceCcToSpec(c, activeRaceCc);
       const topSpd = Math.round(scaled.topSpeed * (speedUnit === 'mph' ? 2.23694 : 3.6));
-      const cachedThumb = getCarThumbnail?.(c.id);
+      const cachedThumb = sanitizeDataImageUrl(getCarThumbnail?.(c.id));
       return `
-        <button type="button" class="pick-card car-card ${selected} ${!unlocked ? 'is-locked' : ''}" data-car-id="${c.id}" ${!unlocked ? 'disabled' : ''}>
+        <button type="button" class="pick-card car-card ${selected} ${!unlocked ? 'is-locked' : ''}" data-car-id="${escapeAttr(c.id)}" ${!unlocked ? 'disabled' : ''}>
           <div class="car-thumb-frame">
-            <img class="car-thumb${cachedThumb ? ' is-ready' : ''}" data-car-thumb="${c.id}" width="280" height="158" alt="" decoding="async"${cachedThumb ? ` src="${cachedThumb}"` : ''} />
-            <span class="car-swatch car-thumb-swatch" style="background:${c.primaryColor};border-color:${c.accentColor}"></span>
-            <span class="tier-pill car-thumb-tier tier-${c.carClass.toLowerCase()}">${!unlocked ? 'TOP-3 UNLOCK' : tier.label}</span>
+            <img class="car-thumb${cachedThumb ? ' is-ready' : ''}" data-car-thumb="${escapeAttr(c.id)}" width="280" height="158" alt="" decoding="async"${cachedThumb ? ` src="${escapeAttr(cachedThumb)}"` : ''} />
+            <span class="car-swatch car-thumb-swatch" style="background:${escapeAttr(c.primaryColor)};border-color:${escapeAttr(c.accentColor)}"></span>
+            <span class="tier-pill car-thumb-tier tier-${escapeAttr(c.carClass.toLowerCase())}">${!unlocked ? 'TOP-3 UNLOCK' : escapeHtml(tier.label)}</span>
           </div>
           <div class="pick-title">${escapeHtml(c.name)}</div>
           <div class="pick-sub">
-            ${c.traitBadge ? `<span class="trait-pill">${escapeHtml(c.traitBadge)}</span> ` : ''}~${topSpd} ${unitTag} @ ${ccMeta.shortLabel}
+            ${c.traitBadge ? `<span class="trait-pill">${escapeHtml(c.traitBadge)}</span> ` : ''}~${topSpd} ${unitTag} @ ${escapeHtml(ccMeta.shortLabel)}
           </div>
           <div class="stat-bars">
-            <div><span>SPD</span><i style="width:${c.ratings.speed}%"></i></div>
-            <div><span>ACC</span><i style="width:${c.ratings.accel}%"></i></div>
-            <div><span>HND</span><i style="width:${c.ratings.handling}%"></i></div>
-            <div><span>DRF</span><i style="width:${c.ratings.drift}%"></i></div>
-            <div><span>OFF</span><i class="bar-offroad" style="width:${offroadRating(c)}%"></i></div>
+            <div><span>SPD</span><i style="width:${Number(c.ratings.speed) || 0}%"></i></div>
+            <div><span>ACC</span><i style="width:${Number(c.ratings.accel) || 0}%"></i></div>
+            <div><span>HND</span><i style="width:${Number(c.ratings.handling) || 0}%"></i></div>
+            <div><span>DRF</span><i style="width:${Number(c.ratings.drift) || 0}%"></i></div>
+            <div><span>OFF</span><i class="bar-offroad" style="width:${Number(offroadRating(c)) || 0}%"></i></div>
           </div>
         </button>
       `;
     })
     .join('');
 
+  const activeSurfaceSlug = safeSurfaceSlug(activeTrack.surface);
   body.innerHTML = `
     <div class="picker-surface-note">
-      <span class="surface-pill surface-${activeTrack.surface}">${surf.label}</span>
-      <span>${escapeHtml(activeTrack.name)} — ${escapeHtml(surf.tip)}</span>
+      <span class="surface-pill surface-${activeSurfaceSlug}">${escapeHtml(surf.label)}</span>
+      <span data-picker-track-note></span>
     </div>
     <div class="picker-toolbar">
       <div class="class-pills">
@@ -1249,6 +1254,10 @@ export function renderCarPickerDialog(
     </div>
     <div class="picker-grid car-picker-grid">${carCards}</div>
   `;
+  const noteEl = body.querySelector<HTMLElement>('[data-picker-track-note]');
+  if (noteEl) {
+    noteEl.textContent = `${activeTrack.name} — ${surf.tip}`;
+  }
 
   body.querySelectorAll<HTMLButtonElement>('[data-class-filter]').forEach((btn) => {
     btn.addEventListener('click', () =>
@@ -2440,6 +2449,24 @@ export function installCopyCommandHandlers(): void {
       if (target) void performCopy(button, target);
     });
   }
+}
+
+function safeSurfaceSlug(surface: TrackSurfaceKind): 'asphalt' | 'gravel' | 'ice' | 'mixed' {
+  switch (surface) {
+    case 'gravel':
+      return 'gravel';
+    case 'ice':
+      return 'ice';
+    case 'mixed':
+      return 'mixed';
+    default:
+      return 'asphalt';
+  }
+}
+
+function sanitizeDataImageUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  return /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(raw) ? raw : null;
 }
 
 function setPostedLinkStatus(el: HTMLElement, rawUrl: string): void {

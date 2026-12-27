@@ -467,6 +467,8 @@ async function run(): Promise<void> {
     await page.keyboard.up('KeyW');
     await page.keyboard.up('ArrowUp');
     console.log(`[PASS] 2P Split-Screen verified: P1=${bothSplit?.humanSpeedsKmh[0]} km/h, P2=${bothSplit?.humanSpeedsKmh[1]} km/h`);
+    // Free first WebGL context before opening friend/AT-URI pages so CI SwiftShader runners stay fast
+    await page.close();
 
     // 7. 100% Pure Client-Side ATProto Global Leaderboard + Live Jetstream Push + Auth Dialog + `#ghost=at://...`!
     const friendGhost = synthesizeParGhost(synthSpline, 'silver', MILESTONE_1_CARS[1].id);
@@ -592,7 +594,7 @@ async function run(): Promise<void> {
     });
     const atUri = `at://did:plc:mike1001/${ATPROTO_LAP_NSID}/3lmike1`;
     await atUriPage.goto(`${url}#ghost=${atUri}`, { waitUntil: 'networkidle' });
-    await atUriPage.waitForFunction(() => window.__BSC_DEBUG__?.().gameMode === 'time-attack', null, { timeout: 10000 });
+    await atUriPage.waitForFunction(() => window.__BSC_DEBUG__?.().gameMode === 'time-attack', null, { timeout: 25000 });
     await atUriPage.click('[data-start-race]');
     await atUriPage.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: 25000 });
     const atState = await atUriPage.evaluate(() => window.__BSC_DEBUG__?.());
@@ -628,7 +630,7 @@ async function run(): Promise<void> {
       errors.push(`lanPage pageerror: ${err.message}`);
     });
     await lanPage.goto(url, { waitUntil: 'networkidle' });
-    await lanPage.waitForFunction(() => window.__BSC_DEBUG__?.().mode === 'menu', null, { timeout: 10000 });
+    await lanPage.waitForFunction(() => window.__BSC_DEBUG__?.().mode === 'menu', null, { timeout: 20000 });
     await lanPage.click('[data-open-auth]');
     await lanPage.waitForTimeout(200);
     const lanAuthText = await lanPage.locator('#auth-dialog').innerText();

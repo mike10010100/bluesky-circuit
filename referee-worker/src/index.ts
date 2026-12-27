@@ -573,6 +573,12 @@ async function handleTelemetryError(request: Request): Promise<Response> {
   return new Response(null, { status: 204, headers: CORS_HEADERS });
 }
 
+function stripTrailingSlashes(s: string): string {
+  let end = s.length;
+  while (end > 0 && s.charCodeAt(end - 1) === 47) end--;
+  return end === s.length ? s : s.slice(0, end);
+}
+
 export async function handleRefereeRequest(
   request: Request,
   env: RefereeWorkerEnv = {},
@@ -583,7 +589,7 @@ export async function handleRefereeRequest(
   }
 
   const url = new URL(request.url);
-  const issuer = (env.REFEREE_ISSUER || url.origin).replace(/\/+$/, '');
+  const issuer = stripTrailingSlashes(env.REFEREE_ISSUER || url.origin);
   const kid = env.REFEREE_KEY_ID || 'ref-v1';
 
   if (request.method === 'GET' && url.pathname === '/.well-known/referee-pubkey.json') {

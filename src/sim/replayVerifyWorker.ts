@@ -57,5 +57,7 @@ async function handleReplayWorkerMessage(event: MessageEvent<ReplayWorkerRequest
 }
 
 self.addEventListener('message', (event: MessageEvent<ReplayWorkerRequest>) => {
+  if (event.origin && event.origin !== self.location?.origin) return;
+  if (!event.data || typeof event.data !== 'object') return;
   void handleReplayWorkerMessage(event);
 });

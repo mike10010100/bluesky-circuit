@@ -128,7 +128,8 @@ function escapeHtml(s: string): string {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -1048,7 +1049,7 @@ export class TrackForgeStudio {
         <div class="forge-card-title">TRACK IDENTITY</div>
         <label class="forge-field">
           <span>NAME</span>
-          <input type="text" class="arcade-input" maxlength="36" value="${escapeHtml(this.draft.name)}" data-forge-name />
+          <input type="text" class="arcade-input" maxlength="36" data-forge-name />
         </label>
         <div class="forge-row-2">
           <label class="forge-field">
@@ -1065,7 +1066,7 @@ export class TrackForgeStudio {
         <div class="forge-row-2">
           <label class="forge-field">
             <span>LOCATION</span>
-            <input type="text" class="arcade-input" maxlength="32" value="${escapeHtml(this.draft.location)}" data-forge-location />
+            <input type="text" class="arcade-input" maxlength="32" data-forge-location />
           </label>
           <label class="forge-field">
             <span>LAPS</span>
@@ -1081,15 +1082,23 @@ export class TrackForgeStudio {
       </section>
     `;
 
-    // Bind identity fields
-    sb.querySelector<HTMLInputElement>('[data-forge-name]')?.addEventListener('input', (e) => {
-      this.draft.name = (e.target as HTMLInputElement).value;
-      this.recomputeSpline();
-      this.updateValidityPill();
-    });
-    sb.querySelector<HTMLInputElement>('[data-forge-location]')?.addEventListener('input', (e) => {
-      this.draft.location = (e.target as HTMLInputElement).value;
-    });
+    // Assign user-editable text fields via DOM properties (never via innerHTML interpolation)
+    const nameInput = sb.querySelector<HTMLInputElement>('[data-forge-name]');
+    if (nameInput) {
+      nameInput.value = this.draft.name;
+      nameInput.addEventListener('input', (e) => {
+        this.draft.name = (e.target as HTMLInputElement).value;
+        this.recomputeSpline();
+        this.updateValidityPill();
+      });
+    }
+    const locInput = sb.querySelector<HTMLInputElement>('[data-forge-location]');
+    if (locInput) {
+      locInput.value = this.draft.location;
+      locInput.addEventListener('input', (e) => {
+        this.draft.location = (e.target as HTMLInputElement).value;
+      });
+    }
     sb.querySelector<HTMLSelectElement>('[data-forge-theme]')?.addEventListener('change', (e) => {
       this.draft.theme = (e.target as HTMLSelectElement).value as TrackThemeId;
       this.recomputeSpline();
@@ -1114,19 +1123,24 @@ export class TrackForgeStudio {
     const hasLoop = (cp.loopRadius ?? 0) > 0;
     const canDelete = this.draft.controlPoints.length > 6 && !hasLoop;
 
+    const yVal = Math.round(Number(cp.y) || 0);
+    const wVal = Math.round(Number(cp.width ?? 22) || 22);
+    const bankVal = Math.round(Number(cp.bank ?? 0) || 0);
+    const loopR = Math.round(Number(cp.loopRadius ?? 27) || 27);
+
     return `
       <div class="forge-card-title">NODE #${idx + 1} OF ${this.draft.controlPoints.length}</div>
       <label class="forge-slider-row">
-        <span>ELEVATION Y <strong data-val-y>${cp.y}m</strong></span>
-        <input type="range" min="-6" max="90" step="1" value="${cp.y}" data-node-y aria-valuetext="${cp.y} meters" />
+        <span>ELEVATION Y <strong data-val-y>${yVal}m</strong></span>
+        <input type="range" min="-6" max="90" step="1" value="${yVal}" data-node-y aria-valuetext="${yVal} meters" />
       </label>
       <label class="forge-slider-row">
-        <span>ROAD WIDTH <strong data-val-w>${cp.width ?? 22}m</strong></span>
-        <input type="range" min="17" max="36" step="1" value="${cp.width ?? 22}" data-node-w aria-valuetext="${cp.width ?? 22} meters" />
+        <span>ROAD WIDTH <strong data-val-w>${wVal}m</strong></span>
+        <input type="range" min="17" max="36" step="1" value="${wVal}" data-node-w aria-valuetext="${wVal} meters" />
       </label>
       <label class="forge-slider-row">
-        <span>BANKING <strong data-val-bank>${cp.bank ?? 0}°</strong></span>
-        <input type="range" min="-76" max="76" step="2" value="${cp.bank ?? 0}" data-node-bank aria-valuetext="${cp.bank ?? 0} degrees" />
+        <span>BANKING <strong data-val-bank>${bankVal}°</strong></span>
+        <input type="range" min="-76" max="76" step="2" value="${bankVal}" data-node-bank aria-valuetext="${bankVal} degrees" />
       </label>
       <div class="forge-loop-box">
         <label class="forge-check-row">
@@ -1136,8 +1150,8 @@ export class TrackForgeStudio {
         ${
           hasLoop
             ? `<label class="forge-slider-row">
-                <span>LOOP RADIUS <strong data-val-lr>${cp.loopRadius}m</strong></span>
-                <input type="range" min="22" max="34" step="1" value="${cp.loopRadius}" data-node-loop-r />
+                <span>LOOP RADIUS <strong data-val-lr>${loopR}m</strong></span>
+                <input type="range" min="22" max="34" step="1" value="${loopR}" data-node-loop-r />
               </label>`
             : ''
         }
@@ -1153,15 +1167,18 @@ export class TrackForgeStudio {
     p: BoostPadFeature,
     idx: number,
   ): { title: string; controls: string } {
+    const pos = Math.round(Number(p.startFrac) * 100) || 0;
+    const dVal = Number(p.dCenter) || 0;
+    const hwVal = Number(p.halfWidth) || 5;
     return {
       title: `⚡ BOOST PAD #${idx + 1}`,
       controls: `
-        <label class="forge-slider-row"><span>POSITION <strong>${Math.round(p.startFrac * 100)}%</strong></span>
-          <input type="range" min="3" max="94" step="1" value="${Math.round(p.startFrac * 100)}" data-toy-pos /></label>
-        <label class="forge-slider-row"><span>LANE OFFSET <strong>${p.dCenter}m</strong></span>
-          <input type="range" min="-11" max="11" step="0.5" value="${p.dCenter}" data-toy-d /></label>
-        <label class="forge-slider-row"><span>WIDTH <strong>${p.halfWidth * 2}m</strong></span>
-          <input type="range" min="3" max="10" step="0.5" value="${p.halfWidth}" data-toy-hw /></label>
+        <label class="forge-slider-row"><span>POSITION <strong>${pos}%</strong></span>
+          <input type="range" min="3" max="94" step="1" value="${pos}" data-toy-pos /></label>
+        <label class="forge-slider-row"><span>LANE OFFSET <strong>${dVal}m</strong></span>
+          <input type="range" min="-11" max="11" step="0.5" value="${dVal}" data-toy-d /></label>
+        <label class="forge-slider-row"><span>WIDTH <strong>${hwVal * 2}m</strong></span>
+          <input type="range" min="3" max="10" step="0.5" value="${hwVal}" data-toy-hw /></label>
       `,
     };
   }
@@ -1170,15 +1187,18 @@ export class TrackForgeStudio {
     r: KickerRampFeature,
     idx: number,
   ): { title: string; controls: string } {
+    const pos = Math.round(Number(r.startFrac) * 100) || 0;
+    const dVal = Number(r.dCenter) || 0;
+    const vyVal = Number(r.launchVy) || 14;
     return {
       title: `🟠 KICKER RAMP #${idx + 1}`,
       controls: `
-        <label class="forge-slider-row"><span>POSITION <strong>${Math.round(r.startFrac * 100)}%</strong></span>
-          <input type="range" min="3" max="94" step="1" value="${Math.round(r.startFrac * 100)}" data-toy-pos /></label>
-        <label class="forge-slider-row"><span>LANE OFFSET <strong>${r.dCenter}m</strong></span>
-          <input type="range" min="-10" max="10" step="0.5" value="${r.dCenter}" data-toy-d /></label>
-        <label class="forge-slider-row"><span>LAUNCH POWER <strong>${r.launchVy}</strong></span>
-          <input type="range" min="9" max="17" step="0.5" value="${r.launchVy}" data-toy-vy /></label>
+        <label class="forge-slider-row"><span>POSITION <strong>${pos}%</strong></span>
+          <input type="range" min="3" max="94" step="1" value="${pos}" data-toy-pos /></label>
+        <label class="forge-slider-row"><span>LANE OFFSET <strong>${dVal}m</strong></span>
+          <input type="range" min="-10" max="10" step="0.5" value="${dVal}" data-toy-d /></label>
+        <label class="forge-slider-row"><span>LAUNCH POWER <strong>${vyVal}</strong></span>
+          <input type="range" min="9" max="17" step="0.5" value="${vyVal}" data-toy-vy /></label>
       `,
     };
   }
@@ -1204,13 +1224,15 @@ export class TrackForgeStudio {
     db: DrawbridgeFeature,
     idx: number,
   ): { title: string; controls: string } {
+    const pos = Math.round(Number(db.startFrac) * 100) || 0;
+    const cyc = Number(db.cycleSec) || 12;
     return {
       title: `🌉 DRAWBRIDGE #${idx + 1}`,
       controls: `
-        <label class="forge-slider-row"><span>POSITION <strong>${Math.round(db.startFrac * 100)}%</strong></span>
-          <input type="range" min="4" max="92" step="1" value="${Math.round(db.startFrac * 100)}" data-toy-pos /></label>
-        <label class="forge-slider-row"><span>CYCLE PERIOD <strong>${db.cycleSec}s</strong></span>
-          <input type="range" min="7" max="18" step="0.5" value="${db.cycleSec}" data-toy-cycle /></label>
+        <label class="forge-slider-row"><span>POSITION <strong>${pos}%</strong></span>
+          <input type="range" min="4" max="92" step="1" value="${pos}" data-toy-pos /></label>
+        <label class="forge-slider-row"><span>CYCLE PERIOD <strong>${cyc}s</strong></span>
+          <input type="range" min="7" max="18" step="0.5" value="${cyc}" data-toy-cycle /></label>
         <label class="forge-field"><span>SIDE BYPASS</span>
           <select class="arcade-select" data-toy-bypass>
             <option value="right" ${db.bypassSide === 'right' ? 'selected' : ''}>RIGHT BYPASS</option>
@@ -1265,13 +1287,15 @@ export class TrackForgeStudio {
     g: SmashGateFeature,
     idx: number,
   ): { title: string; controls: string } {
+    const pos = Math.round(Number(g.sFrac) * 100) || 0;
+    const dVal = Number(g.dCenter) || 0;
     return {
       title: `💥 SMASH GATE #${idx + 1}`,
       controls: `
-        <label class="forge-slider-row"><span>POSITION <strong>${Math.round(g.sFrac * 100)}%</strong></span>
-          <input type="range" min="3" max="96" step="1" value="${Math.round(g.sFrac * 100)}" data-toy-pos /></label>
-        <label class="forge-slider-row"><span>LANE OFFSET <strong>${g.dCenter}m</strong></span>
-          <input type="range" min="-11" max="11" step="0.5" value="${g.dCenter}" data-toy-d /></label>
+        <label class="forge-slider-row"><span>POSITION <strong>${pos}%</strong></span>
+          <input type="range" min="3" max="96" step="1" value="${pos}" data-toy-pos /></label>
+        <label class="forge-slider-row"><span>LANE OFFSET <strong>${dVal}m</strong></span>
+          <input type="range" min="-11" max="11" step="0.5" value="${dVal}" data-toy-d /></label>
         <label class="forge-field"><span>STYLE</span>
           <select class="arcade-select" data-toy-style>
             <option value="foam-chevron" ${g.style === 'foam-chevron' ? 'selected' : ''}>FOAM CHEVRON</option>

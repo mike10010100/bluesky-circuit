@@ -627,12 +627,13 @@ function validateReplayTimings(
   return null;
 }
 
-async function verifyClaimedGhostParity(
-  ghostCode: string,
+async function compareOptionalClaimedGhost(
+  ghostCode: string | undefined,
   proof: InputProofData,
   capturedGhost: GhostReplayData,
   spline: TrackSpline,
 ): Promise<string | null> {
+  if (ghostCode === undefined) return null;
   let claimedGhost: GhostReplayData;
   try {
     claimedGhost = await decodeGhostCode(ghostCode);
@@ -740,15 +741,13 @@ export async function verifyInputProofDeterministic(
   if (timingErr) return { ok: false, reason: timingErr };
 
   // 5. Cross-verify claimed `BSC1:` ghostCode against the deterministically simulated ghost (blocks visual ghost spoofing!)
-  if (expected?.ghostCode) {
-    const ghostErr = await verifyClaimedGhostParity(
-      expected.ghostCode,
-      proof,
-      capturedGhost,
-      spline,
-    );
-    if (ghostErr) return { ok: false, reason: ghostErr };
-  }
+  const ghostErr = await compareOptionalClaimedGhost(
+    expected?.ghostCode,
+    proof,
+    capturedGhost,
+    spline,
+  );
+  if (ghostErr) return { ok: false, reason: ghostErr };
 
   const forensics = analyzeInputForensics(proof.steerQ, proof.throttleQ, proof.brakeQ);
   const fingerprint = computeTrajectoryFingerprint(capturedGhost, spline);
