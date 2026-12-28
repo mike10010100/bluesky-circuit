@@ -33,7 +33,9 @@
   },
   "dependencies": {
     "@atproto/oauth-client-browser": "^0.6.2",
-    "@mike10010100/skymatch": "file:../skymatch",
+    "@mike10010100/skygame-atproto": "file:../skygame/packages/atproto",
+    "@mike10010100/skygame-input": "file:../skygame/packages/input",
+    "@mike10010100/skymatch": "file:../skygame/packages/match",
     "three": "^0.172.0"
   },
   "devDependencies": {

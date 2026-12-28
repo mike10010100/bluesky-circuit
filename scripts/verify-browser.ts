@@ -409,12 +409,16 @@ async function run(): Promise<void> {
         `D-Pad Right on #menu-race-cc should move to #menu-difficulty without mutating value (focus=${focusAfterRight}, cc=${ccBefore}->${ccAfter})`,
       );
 
-      // Confirm (✕ = btn 0) enters cyan Edit Mode (.gp-editing); RIGHT changes value & stays in Edit Mode across refreshMenu(); ○ (btn 1) reverts!
+      // Confirm (✕ = btn 0) enters cyan Edit Mode (.gp-editing) & opens expanded #gamepad-select-popup; RIGHT changes value & stays in Edit Mode across refreshMenu(); ○ (btn 1) reverts & closes popup!
       const diffOrig = await page.inputValue('#menu-difficulty');
       await tapPadBtn(0);
       assert(
         (await page.locator('#menu-difficulty.gp-editing').count()) === 1,
         'Expected Confirm (✕) on #menu-difficulty to enter cyan Edit Mode (.gp-editing)',
+      );
+      assert(
+        (await page.locator('#gamepad-select-popup:not(.hidden) .gsp-option').count()) >= 2,
+        'Expected Confirm (✕) on #menu-difficulty to open expanded top-layer #gamepad-select-popup',
       );
       await tapPadBtn(15); // RIGHT changes difficulty inside Edit Mode
       const diffChanged = await page.inputValue('#menu-difficulty');
@@ -423,9 +427,13 @@ async function run(): Promise<void> {
         (await page.locator('#menu-difficulty.gp-editing').count()) === 1,
         'Expected .gp-editing to stay attached across refreshMenu() DOM update',
       );
-      await tapPadBtn(1); // ○ cancels Edit Mode & reverts without leaving menu!
+      await tapPadBtn(1); // ○ cancels Edit Mode, closes popup & reverts without leaving menu!
       const diffReverted = await page.inputValue('#menu-difficulty');
       const focusAfterCancel = await page.evaluate(() => document.activeElement?.id ?? '');
+      assert(
+        (await page.locator('#gamepad-select-popup.hidden').count()) === 1,
+        'Expected ○ cancel to close #gamepad-select-popup',
+      );
       assert(
         diffReverted === diffOrig && focusAfterCancel === 'menu-difficulty',
         `Expected ○ cancel to revert #menu-difficulty (${diffReverted} vs ${diffOrig}) and keep focus (${focusAfterCancel})`,

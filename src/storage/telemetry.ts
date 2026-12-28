@@ -9,9 +9,12 @@
  * and rate-limited + deduplicated to max 6 unique beacons per browser session.
  */
 
+import { isBenignBackgroundIdbError } from '@mike10010100/skygame-atproto/primitives';
 import { stripTrailingSlashes } from '../sim/codecUtils';
 import { SIM_VERSION } from '../sim/types';
 import { isValidRefereeUrl } from './refereeClient';
+
+export { isBenignBackgroundIdbError };
 
 export const APP_VERSION = '1.0.0';
 
@@ -71,36 +74,6 @@ function scrubSensitiveText(input: string, maxLen: number): string {
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, maxLen)
-  );
-}
-
-/**
- * Detect benign iOS/WebKit background-tab IndexedDB closure rejections
- * (e.g. `@atproto/oauth-client-browser` periodic cleanup firing while Safari suspends a tab).
- */
-export function isBenignBackgroundIdbError(reason: unknown): boolean {
-  let msg = '';
-  if (reason instanceof Error) {
-    msg = reason.message;
-  } else if (typeof reason === 'string') {
-    msg = reason;
-  } else if (reason && typeof reason === 'object' && 'message' in reason) {
-    const rawMsg = (reason as { message?: unknown }).message;
-    if (typeof rawMsg === 'string') msg = rawMsg;
-  }
-  if (!/database (?:closed|connection is closing)/i.test(msg)) {
-    return false;
-  }
-  let name = '';
-  if (reason && typeof reason === 'object' && 'name' in reason) {
-    const rawName = (reason as { name?: unknown }).name;
-    if (typeof rawName === 'string') name = rawName;
-  }
-  const stack = reason instanceof Error ? (reason.stack ?? '') : '';
-  return (
-    name === 'InvalidStateError' ||
-    !stack ||
-    /cleanup|transaction|atproto|indexeddb|idb/i.test(stack)
   );
 }
 
