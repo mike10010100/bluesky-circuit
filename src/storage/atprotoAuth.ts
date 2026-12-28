@@ -484,33 +484,29 @@ export async function fetchPublicProfile(
   }
 }
 
-/**
- * Fetch up to `maxFollows` DIDs that `actor` follows on Bluesky for the O(friends) FOLLOWING leaderboard.
- */
-export async function fetchUserFollowDids(
+async function fetchGraphActorDids(
+  xrpcMethod: 'app.bsky.graph.getFollows' | 'app.bsky.graph.getFollowers',
+  listKey: 'follows' | 'followers',
   actor: string,
-  maxFollows = 200,
-  appViewUrl = DEFAULT_PUBLIC_APPVIEW,
+  maxItems: number,
+  appViewUrl: string,
 ): Promise<string[]> {
   if (!appViewUrl) return [];
   const base = stripTrailingSlashes(appViewUrl);
   const dids: string[] = [];
   let cursor: string | undefined;
 
-  while (dids.length < maxFollows) {
-    const pageSize = Math.min(100, maxFollows - dids.length);
+  while (dids.length < maxItems) {
+    const pageSize = Math.min(100, maxItems - dids.length);
     const qs = new URLSearchParams({ actor, limit: String(pageSize) });
     if (cursor) qs.set('cursor', cursor);
     try {
-      const res = await fetch(`${base}/xrpc/app.bsky.graph.getFollows?${qs.toString()}`, {
+      const res = await fetch(`${base}/xrpc/${xrpcMethod}?${qs.toString()}`, {
         signal: AbortSignal.timeout(5000),
       });
       if (!res.ok) break;
-      const body = (await res.json()) as {
-        follows?: Array<{ did?: string }>;
-        cursor?: string;
-      };
-      const items = body.follows ?? [];
+      const body = (await res.json()) as Record<string, unknown> & { cursor?: string };
+      const items = Array.isArray(body[listKey]) ? (body[listKey] as Array<{ did?: string }>) : [];
       for (const f of items) {
         if (f.did) dids.push(f.did);
       }
@@ -521,6 +517,35 @@ export async function fetchUserFollowDids(
     }
   }
   return dids;
+}
+
+/**
+ * Fetch up to `maxFollows` DIDs that `actor` follows on Bluesky for the O(friends) FOLLOWING leaderboard
+ * and SkyMatch follows-first Server Browser sorting.
+ */
+export async function fetchUserFollowDids(
+  actor: string,
+  maxFollows = 200,
+  appViewUrl = DEFAULT_PUBLIC_APPVIEW,
+): Promise<string[]> {
+  return fetchGraphActorDids('app.bsky.graph.getFollows', 'follows', actor, maxFollows, appViewUrl);
+}
+
+/**
+ * Fetch up to `maxFollowers` DIDs who follow `actor` on Bluesky for SkyMatch `followers` / `mutuals` lobby gates.
+ */
+export async function fetchUserFollowerDids(
+  actor: string,
+  maxFollowers = 400,
+  appViewUrl = DEFAULT_PUBLIC_APPVIEW,
+): Promise<string[]> {
+  return fetchGraphActorDids(
+    'app.bsky.graph.getFollowers',
+    'followers',
+    actor,
+    maxFollowers,
+    appViewUrl,
+  );
 }
 
 /**
@@ -1659,6 +1684,76 @@ export class AtprotoAuthManager {
     const out = (await res.json()) as { uri: string; cid: string };
     const { rkey } = parseAtUri(out.uri);
     return { uri: out.uri, cid: out.cid, rkey };
+  }
+
+  /**
+   * Upsert/update an existing record on the signed-in user's sovereign PDS
+   * (used by SkyMatch for 30 s lobby heartbeats and live playerCount/status updates).
+   */
+  async putCustomRecord(
+    collection: string,
+    rkey: string,
+    record: Record<string, unknown>,
+  ): Promise<{ uri: string; cid: string; rkey: string }> {
+    const info = this.sessionInfo;
+    if (!info) throw new Error('Sign in with Bluesky to update ATProto lobby state');
+
+    const res = await this.pdsFetch('/xrpc/com.atproto.repo.putRecord', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        repo: info.did,
+        collection,
+        rkey,
+        record: {
+          $type: collection,
+          ...record,
+        },
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(
+        `PDS putRecord (${collection}) failed (HTTP ${res.status}): ${errText.slice(0, 160)}`,
+      );
+    }
+    const out = (await res.json()) as { uri: string; cid: string };
+    return { uri: out.uri, cid: out.cid, rkey };
+  }
+
+  /**
+   * Fetch DIDs blocked by the signed-in user (best-effort; returns [] when signed out or unsupported)
+   * so SkyMatch filters blocked accounts from both Server Browser discovery and hosted room access.
+   */
+  async fetchBlockedDids(maxBlocks = 400): Promise<string[]> {
+    if (!this.sessionInfo) return [];
+    const dids: string[] = [];
+    let cursor: string | undefined;
+    while (dids.length < maxBlocks) {
+      const limit = Math.min(100, maxBlocks - dids.length);
+      const qs = new URLSearchParams({ limit: String(limit) });
+      if (cursor) qs.set('cursor', cursor);
+      try {
+        const res = await this.pdsFetch(`/xrpc/app.bsky.graph.getBlocks?${qs.toString()}`, {
+          method: 'GET',
+        });
+        if (!res.ok) break;
+        const body = (await res.json()) as {
+          blocks?: Array<{ did?: string }>;
+          cursor?: string;
+        };
+        const items = body.blocks ?? [];
+        for (const b of items) {
+          if (b.did) dids.push(b.did);
+        }
+        if (!body.cursor || items.length === 0) break;
+        cursor = body.cursor;
+      } catch {
+        break;
+      }
+    }
+    return dids;
   }
 
   /**

@@ -1,3 +1,7 @@
+import {
+  SKYMATCH_LOBBY_NSID,
+  SKYMATCH_SIGNAL_NSID,
+} from '@mike10010100/skymatch';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -23,7 +27,6 @@ import {
 import { RemoteCarInterpolator } from '../src/net/remoteInterpolator';
 import { RaceSimulation } from '../src/sim/raceState';
 import { TrackSpline } from '../src/sim/spline';
-import { ATPROTO_LOBBY_NSID, ATPROTO_SIGNAL_NSID } from '../src/storage/atprotoAuth';
 
 const LOCAL_CHROME = '/home/mike10010100/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome';
 const CHROME_PATH = process.env.CHROME_PATH || (fs.existsSync(LOCAL_CHROME) ? LOCAL_CHROME : undefined);
@@ -180,9 +183,11 @@ async function runProtocolAndInterpolatorChecks(): Promise<void> {
   }
   assert(tamperRejected, 'Tampered BSCR1 invite code was NOT rejected by CRC32!');
 
-  const lobbyAtUri = `at://did:plc:mike1001/${ATPROTO_LOBBY_NSID}/3lroom99`;
+  const lobbyAtUri = `at://did:plc:mike1001/${SKYMATCH_LOBBY_NSID}/3lroom99`;
   const atInvite = extractRaceInviteFromHash(new URL(buildAtUriRaceInviteUrl(lobbyAtUri, 'https://x.test/')).hash);
   assert(atInvite?.kind === 'aturi' && atInvite.value === lobbyAtUri, 'AT-URI #race= hash parse failed');
+  const matchInvite = extractRaceInviteFromHash(`#match=${encodeURIComponent(lobbyAtUri)}`);
+  assert(matchInvite?.kind === 'aturi' && matchInvite.value === lobbyAtUri, 'AT-URI #match= hash parse failed');
   const codeInvite = extractRaceInviteFromHash(new URL(buildCodeRaceInviteUrl(offerCode, 'https://x.test/')).hash);
   assert(codeInvite?.kind === 'code' && codeInvite.value === offerCode, 'BSCR1 #race= hash parse failed');
   console.log(`[PASS] BSCR1/BSCA1 compressed SDP codec (${offerCode.length} chars, CRC tamper rejected) & #race= hash routing verified`);
@@ -455,9 +460,57 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
       return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<string, unknown>;
     };
 
-    if (u.pathname === '/xrpc/com.atproto.sync.listReposByCollection') {
+    if (u.pathname === '/xrpc/app.bsky.graph.getBlocks') {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ repos: [] }));
+      res.end(JSON.stringify({ blocks: [] }));
+      return;
+    }
+
+    if (u.pathname === '/xrpc/com.atproto.sync.listReposByCollection') {
+      const col = u.searchParams.get('collection') || '';
+      const didSet = new Set<string>();
+      for (const rec of pdsStore.values()) {
+        if (rec.collection === col) didSet.add(rec.did);
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ repos: Array.from(didSet).map((did) => ({ did })) }));
+      return;
+    }
+
+    if (u.pathname === '/xrpc/com.atproto.repo.listRecords') {
+      const repo = u.searchParams.get('repo') || '';
+      const collection = u.searchParams.get('collection') || '';
+      const records = Array.from(pdsStore.values())
+        .filter((r) => r.did === repo && r.collection === collection)
+        .map((r) => ({ uri: r.uri, cid: r.cid, value: r.value }));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ records }));
+      return;
+    }
+
+    if (u.pathname === '/xrpc/com.atproto.repo.putRecord' && req.method === 'POST') {
+      const body = await readJson();
+      const repo = String(body.repo || '');
+      const collection = String(body.collection || '');
+      const rkey = String(body.rkey || '');
+      const record = (body.record ?? {}) as Record<string, unknown>;
+      const uri = `at://${repo}/${collection}/${rkey}`;
+      const cid = `bafyput${rkeyCounter++}`;
+      pdsStore.set(uri, { uri, cid, did: repo, collection, rkey, value: record });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ uri, cid }));
+      broadcastJetstream({
+        did: repo,
+        time_us: Date.now() * 1000,
+        kind: 'commit',
+        commit: {
+          collection,
+          rkey,
+          operation: 'update',
+          cid,
+          record,
+        },
+      });
       return;
     }
 
@@ -488,9 +541,9 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
         },
       });
 
-      // Adversarial MITM check: whenever a guest posts a guest_offer, immediately inject a forged
-      // `host_answer` from an attacker DID (`did:plc:evilmitm`). Guest MUST ignore it and only accept hostDid!
-      if (collection === ATPROTO_SIGNAL_NSID && record.kind === 'guest_offer') {
+      // Adversarial MITM check: whenever a guest posts a SkyMatch `join_offer`, immediately inject
+      // a forged `host_answer` from an attacker DID (`did:plc:evilmitm`). Guest MUST ignore it!
+      if (collection === SKYMATCH_SIGNAL_NSID && record.kind === 'join_offer') {
         broadcastJetstream({
           did: 'did:plc:evilmitm',
           time_us: Date.now() * 1000 + 5,
@@ -501,11 +554,12 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
             operation: 'create',
             cid: 'bafyevilmitm',
             record: {
-              roomId: record.roomId,
+              gameId: record.gameId,
+              lobbyUri: record.lobbyUri,
               targetDid: repo,
               kind: 'host_answer',
+              senderHandle: 'evil.mitm',
               sdp: 'v=0\r\nFAKE-MITM-ATTACK-SDP\r\n',
-              slot: 1,
               createdAt: new Date().toISOString(),
             },
           },
@@ -638,7 +692,7 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
       return { ctx, page };
     };
 
-    // ==================== SCENARIO A: ZERO-SERVER ATPROTO PDS + JETSTREAM WEBRTC P2P ====================
+    // ==================== SCENARIO A: SKYMATCH PUBLIC SERVER BROWSER + JETSTREAM WEBRTC P2P ====================
     const hostA = await makePeerContext({ did: 'did:plc:mike1001', handle: 'mike10010100.com' });
     const guestA = await makePeerContext({ did: 'did:plc:alice2002', handle: 'alice.bsky.social' });
 
@@ -647,22 +701,34 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
     await hostA.page.selectOption('[data-p2p-ai]', '0'); // 1v1 pure human duel for crystal-clear view!
     await hostA.page.click('[data-host-p2p-atproto]');
 
-    // Wait for Host's #race=at://... invite URL to appear inside #p2p-dialog
+    // Wait for Host's SkyMatch #match=at://... invite URL to appear inside #p2p-dialog
     await hostA.page.waitForSelector('#p2p-atproto-url', { timeout: UI_TIMEOUT });
     const atprotoInviteUrl = await hostA.page.inputValue('#p2p-atproto-url');
+    const decodedInviteUrl = decodeURIComponent(atprotoInviteUrl);
     assert(
-      atprotoInviteUrl.includes(`#race=at://did:plc:mike1001/${ATPROTO_LOBBY_NSID}/`),
-      `Unexpected ATProto invite URL: ${atprotoInviteUrl}`,
+      decodedInviteUrl.includes(`#match=at://did:plc:mike1001/${SKYMATCH_LOBBY_NSID}/`),
+      `Unexpected SkyMatch ATProto invite URL: ${atprotoInviteUrl}`,
     );
 
-    // Guest opens the exact #race=at://... link -> ZERO manual copy/paste -> real WebRTC DataChannel opens!
-    await guestA.page.goto(atprotoInviteUrl, { waitUntil: 'networkidle' });
+    // Guest opens main menu -> ONLINE P2P -> SCAN ROOMS -> discovers Host in SkyMatch Server Browser -> clicks JOIN!
+    await guestA.page.goto(appUrl, { waitUntil: 'networkidle' });
+    await guestA.page.click('[data-mode="online-p2p"]');
+    await guestA.page.click('[data-skymatch-scan]');
+    try {
+      await guestA.page.waitForSelector('[data-p2p-join-room]', { timeout: UI_TIMEOUT });
+    } catch (err) {
+      const panelText = await guestA.page.locator('.p2p-browser-panel').textContent().catch(() => '');
+      throw new Error(
+        `Server Browser did not show [data-p2p-join-room] (panel="${panelText?.trim()}", pdsKeys=${Array.from(pdsStore.keys()).join(',')}, errors=${errors.join(' | ')}): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    await guestA.page.click('[data-p2p-join-room]');
 
     // Wait until BOTH browsers report p2pConnectedPeers === 1 over real WebRTC SCTP DataChannels!
     await hostA.page.waitForFunction(() => (window.__BSC_DEBUG__?.().p2pConnectedPeers ?? 0) === 1, null, { timeout: CONNECT_TIMEOUT });
     await guestA.page.waitForFunction(() => (window.__BSC_DEBUG__?.().p2pConnectedPeers ?? 0) === 1, null, { timeout: CONNECT_TIMEOUT });
 
-    // Host toggles P2P No-Contact Ghost mode -> verify lobby_state syncs to Guest!
+    // Host toggles P2P No-Contact Ghost mode -> verify SkyMatch lobby_state syncs to Guest!
     await hostA.page.click('[data-p2p-toggle-contact]');
     await guestA.page.waitForFunction(
       () => document.querySelector('#p2p-body')?.textContent?.includes('GHOST (NO CONTACT)') ?? false,
@@ -673,25 +739,30 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
     await hostA.page.waitForTimeout(250);
     await hostA.page.screenshot({ path: path.join(SCREENSHOT_DIR, '15-p2p-lobby.png') });
 
-    // Verify ephemeral PDS `signal` records were auto-deleted once WebRTC connected!
+    // Verify ephemeral PDS SkyMatch `signal` records were auto-deleted once WebRTC connected!
     const cleanupDeadline = Date.now() + 3000;
     while (
       Date.now() < cleanupDeadline &&
-      Array.from(pdsStore.values()).some((r) => r.collection === ATPROTO_SIGNAL_NSID)
+      Array.from(pdsStore.values()).some((r) => r.collection === SKYMATCH_SIGNAL_NSID)
     ) {
       await hostA.page.waitForTimeout(50);
     }
-    const remainingSignals = Array.from(pdsStore.values()).filter((r) => r.collection === ATPROTO_SIGNAL_NSID);
+    const remainingSignals = Array.from(pdsStore.values()).filter((r) => r.collection === SKYMATCH_SIGNAL_NSID);
     assert(
-      remainingSignals.length === 0 && deletedKeys.some((k) => k.startsWith(ATPROTO_SIGNAL_NSID)),
-      `Expected ephemeral signal records auto-deleted, remaining=${remainingSignals.length}, deleted=${deletedKeys.join(',')}`,
+      remainingSignals.length === 0 && deletedKeys.some((k) => k.startsWith(SKYMATCH_SIGNAL_NSID)),
+      `Expected ephemeral SkyMatch signal records auto-deleted, remaining=${remainingSignals.length}, deleted=${deletedKeys.join(',')}`,
     );
-    console.log('[PASS] Scenario A (ATProto PDS + Jetstream zero-server signaling): real 2-browser WebRTC connected & ephemeral signals auto-deleted!');
+    console.log('[PASS] Scenario A (SkyMatch Server Browser + Jetstream signaling + MITM guard): real 2-browser WebRTC connected & ephemeral signals auto-deleted!');
 
-    // Host clicks START LIVE RACE -> BOTH browsers launch into live synchronized P2P race!
+    // Host clicks START LIVE RACE -> BOTH browsers launch into live synchronized P2P race & lobby transitions to `in_match`!
     await hostA.page.click('[data-p2p-start-race]');
     await hostA.page.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: RACE_TIMEOUT });
     await guestA.page.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: RACE_TIMEOUT });
+    const activeLobbies = Array.from(pdsStore.values()).filter((r) => r.collection === SKYMATCH_LOBBY_NSID);
+    assert(
+      activeLobbies.some((r) => r.value.status === 'in_match'),
+      `Expected SkyMatch lobby status=in_match on race start, got ${JSON.stringify(activeLobbies.map((l) => l.value.status))}`,
+    );
 
     // BOTH drivers floor the gas simultaneously -> real 20 Hz 48-byte binary telemetry packets cross WebRTC!
     await hostA.page.keyboard.down('ArrowUp');
@@ -741,12 +812,12 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
     await hostA.page.waitForTimeout(150);
     await hostA.page.click('[data-p2p-leave]');
     await hostA.page.waitForTimeout(300);
-    const remainingLobbies = Array.from(pdsStore.values()).filter((r) => r.collection === ATPROTO_LOBBY_NSID);
-    assert(remainingLobbies.length === 0, `Expected Host lobby record deleted on leave, found ${remainingLobbies.length}`);
+    const remainingLobbies = Array.from(pdsStore.values()).filter((r) => r.collection === SKYMATCH_LOBBY_NSID);
+    assert(remainingLobbies.length === 0, `Expected Host SkyMatch lobby record deleted on leave, found ${remainingLobbies.length}`);
     await hostA.ctx.close();
-    console.log('[PASS] Peer disconnect AI handoff + Host PDS lobby auto-cleanup verified!');
+    console.log('[PASS] Peer disconnect AI handoff + Host SkyMatch PDS lobby auto-cleanup verified!');
 
-    // ==================== SCENARIO B: ZERO-LOGIN DIRECT INVITE CODE (BSCR1 / BSCA1) ====================
+    // ==================== SCENARIO B: ZERO-LOGIN SKYMATCH DIRECT INVITE CODE (SKM1 / SKMA1) ====================
     const hostB = await makePeerContext(); // NO Bluesky login!
     const guestB = await makePeerContext(); // NO Bluesky login!
 
@@ -754,20 +825,20 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
     await hostB.page.click('[data-mode="online-p2p"]');
     await hostB.page.click('[data-host-p2p-manual]');
     await hostB.page.waitForSelector('#p2p-offer-code', { timeout: UI_TIMEOUT });
-    const bscrOffer = await hostB.page.inputValue('#p2p-offer-code');
-    assert(bscrOffer.startsWith('BSCR1:'), 'Manual offer code did not start with BSCR1:');
+    const skmOffer = await hostB.page.inputValue('#p2p-offer-code');
+    assert(skmOffer.startsWith('SKM1:'), `Manual offer code did not start with SKM1:, got ${skmOffer.slice(0, 12)}`);
 
-    await guestB.page.goto(`${appUrl}#race=${bscrOffer}`, { waitUntil: 'networkidle' });
+    await guestB.page.goto(`${appUrl}#match=${skmOffer}`, { waitUntil: 'networkidle' });
     await guestB.page.waitForSelector('#p2p-guest-answer', { timeout: UI_TIMEOUT });
-    const bscaAnswer = await guestB.page.inputValue('#p2p-guest-answer');
-    assert(bscaAnswer.startsWith('BSCA1:'), 'Manual answer code did not start with BSCA1:');
+    const skmaAnswer = await guestB.page.inputValue('#p2p-guest-answer');
+    assert(skmaAnswer.startsWith('SKMA1:'), `Manual answer code did not start with SKMA1:, got ${skmaAnswer.slice(0, 12)}`);
 
-    await hostB.page.fill('[data-p2p-answer-input]', bscaAnswer);
+    await hostB.page.fill('[data-p2p-answer-input]', skmaAnswer);
     await hostB.page.click('[data-p2p-accept-answer]');
 
     await hostB.page.waitForFunction(() => (window.__BSC_DEBUG__?.().p2pConnectedPeers ?? 0) === 1, null, { timeout: CONNECT_TIMEOUT });
     await guestB.page.waitForFunction(() => (window.__BSC_DEBUG__?.().p2pConnectedPeers ?? 0) === 1, null, { timeout: CONNECT_TIMEOUT });
-    console.log(`[PASS] Scenario B (Zero-Login BSCR1/BSCA1 Direct Code): real 2-browser WebRTC P2P connected (${bscrOffer.length}c offer / ${bscaAnswer.length}c answer)!`);
+    console.log(`[PASS] Scenario B (Zero-Login SKM1/SKMA1 Direct Code): real 2-browser WebRTC P2P connected (${skmOffer.length}c offer / ${skmaAnswer.length}c answer)!`);
 
     await hostB.ctx.close();
     await guestB.ctx.close();

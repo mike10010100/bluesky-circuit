@@ -12,16 +12,20 @@ import {
   isNewerSeq16,
   P2P_ANSWER_PREFIX,
   P2P_OFFER_PREFIX,
+  SKYMATCH_ANSWER_PREFIX,
+  SKYMATCH_OFFER_PREFIX,
   TELEMETRY_BYTES,
   TELEMETRY_MAGIC,
   type ManualSignalEnvelope,
   type TelemetryPacket,
 } from '../src/net/protocol';
 import { RemoteCarInterpolator } from '../src/net/remoteInterpolator';
+import { createSkyMatchRecordAdapter, toSkyMatchEndpoints } from '../src/net/skymatchAdapter';
 import { crc32, deflateRaw, toBase64Url } from '../src/sim/codecUtils';
 import { RaceSimulation } from '../src/sim/raceState';
 import { TrackSpline } from '../src/sim/spline';
 import type { CarState } from '../src/sim/types';
+import { AtprotoAuthManager } from '../src/storage/atprotoAuth';
 
 const SAMPLE_SDP = [
   'v=0',
@@ -880,5 +884,63 @@ describe('src/net/remoteInterpolator — RemoteCarInterpolator', () => {
     interp.reset();
     expect(interp.hasFreshSignal(2, 1500)).toBe(false);
     expect(interp.applyToCar(car2, TEST_SPLINE, 1 / 60, 1500)).toBe(false);
+  });
+
+  it('tracks SkyMatch AdaptiveJitterBuffer telemetry & adapts playout delay cleanly', () => {
+    const interp = new RemoteCarInterpolator('adaptive', 220);
+    expect(interp.getPeerJitterTelemetry(1)).toBeNull();
+    expect(interp.getRecommendedPlayoutDelayMs(1)).toBe(68);
+
+    interp.pushPacket(makeTelemetryPacket({ slot: 1, seq: 1, simTimeMs: 1000 }), 1020);
+    interp.pushPacket(makeTelemetryPacket({ slot: 1, seq: 2, simTimeMs: 1050 }), 1071);
+    interp.pushPacket(makeTelemetryPacket({ slot: 1, seq: 4, simTimeMs: 1150 }), 1210); // drop seq 3 + jitter spike
+
+    const tel = interp.getPeerJitterTelemetry(1);
+    expect(tel).not.toBeNull();
+    expect(tel!.packetLoss).toBeGreaterThan(0);
+    expect(interp.getRecommendedPlayoutDelayMs(1)).toBeGreaterThanOrEqual(38);
+    expect(interp.getRecommendedPlayoutDelayMs(1)).toBeLessThanOrEqual(120);
+    expect(interp.getRecommendedPlayoutDelayMs()).toBeGreaterThanOrEqual(68);
+  });
+});
+
+describe('SkyMatch protocol routing & adapter integration', () => {
+  it('supports #match= and SKM1:/SKMA1: invite hashes alongside legacy #race= and BSCR1:', () => {
+    const smUri = 'at://did:plc:mike1001/com.mike10010100.skymatch.lobby/3lroom77';
+    expect(extractRaceInviteFromHash(`#match=${encodeURIComponent(smUri)}`)).toEqual({
+      kind: 'aturi',
+      value: smUri,
+    });
+    expect(extractRaceInviteFromHash(`#match=${smUri}`)).toEqual({
+      kind: 'aturi',
+      value: smUri,
+    });
+    expect(extractRaceInviteFromHash(`#match=${SKYMATCH_OFFER_PREFIX}abcDEF-123_9`)).toEqual({
+      kind: 'code',
+      value: `${SKYMATCH_OFFER_PREFIX}abcDEF-123_9`,
+    });
+    expect(extractRaceInviteFromHash(`#race=${SKYMATCH_ANSWER_PREFIX}xyz_09`)).toEqual({
+      kind: 'code',
+      value: `${SKYMATCH_ANSWER_PREFIX}xyz_09`,
+    });
+    expect(buildCodeRaceInviteUrl(`${SKYMATCH_OFFER_PREFIX}abc`, 'https://x.test/')).toBe(
+      `https://x.test/#match=${SKYMATCH_OFFER_PREFIX}abc`,
+    );
+  });
+
+  it('maps local pdsOverrideUrl to allowLocalPds and bridges AtprotoAuthManager into AtprotoRecordAdapter', async () => {
+    const localEp = toSkyMatchEndpoints({ pdsOverrideUrl: 'http://127.0.0.1:4444' });
+    expect(localEp.allowLocalPds).toBe(true);
+    expect(localEp.pdsOverrideUrl).toBe('http://127.0.0.1:4444');
+
+    const prodEp = toSkyMatchEndpoints({ relayUrl: 'https://relay1.us-east.bsky.network' });
+    expect(prodEp.allowLocalPds).toBe(false);
+
+    const auth = new AtprotoAuthManager();
+    const adapter = createSkyMatchRecordAdapter(auth, { publicAppViewUrl: '' });
+    expect(adapter.getIdentity()).toBeNull();
+    expect((await adapter.getFollowDids!()).size).toBe(0);
+    expect((await adapter.getFollowerDids!()).size).toBe(0);
+    expect((await adapter.getBlockedDids!()).size).toBe(0);
   });
 });

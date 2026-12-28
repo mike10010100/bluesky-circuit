@@ -1,3 +1,4 @@
+import type { DiscoveredLobby, LobbyVisibility } from '@mike10010100/skymatch';
 import { PROGRESS_CARS } from '../content/cars';
 import { ALL_TRACKS, TRACK_CUPS } from '../content/tracks';
 import type {
@@ -32,6 +33,11 @@ export interface AppRuntimeState {
   p2pAiCount: number;
   p2pLaps: number;
   p2pNoContact: boolean;
+  p2pVisibility: LobbyVisibility;
+  p2pRegion: string;
+  p2pPublicLobbies: DiscoveredLobby[];
+  p2pScanning: boolean;
+  p2pScanStatus: string | null;
   pendingRaceAtUri: string | null;
   ghostTarget: GhostTargetKind;
   importedGhost: GhostReplayData | null;
@@ -61,6 +67,11 @@ export function createInitialAppState(): AppRuntimeState {
     p2pAiCount: 8,
     p2pLaps: 3,
     p2pNoContact: false,
+    p2pVisibility: 'public',
+    p2pRegion: 'global',
+    p2pPublicLobbies: [],
+    p2pScanning: false,
+    p2pScanStatus: null,
     pendingRaceAtUri: null,
     ghostTarget: 'gold',
     importedGhost: null,

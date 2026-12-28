@@ -18,19 +18,34 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout bluesky-circuit
         uses: actions/checkout@v7
+        with:
+          path: bluesky-circuit
+
+      - name: Checkout skymatch
+        uses: actions/checkout@v7
+        with:
+          repository: mike10010100/skymatch
+          path: skymatch
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: bluesky-circuit/package-lock.json
+
+      - name: Build skymatch SDK
+        working-directory: skymatch
+        run: npm ci && npm run build
 
       - name: Install dependencies
+        working-directory: bluesky-circuit
         run: npm ci
 
       - name: Typecheck & build static bundle
+        working-directory: bluesky-circuit
         run: npm run build
 
       - name: Setup Pages
@@ -39,7 +54,7 @@ jobs:
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
         with:
-          path: ./dist
+          path: ./bluesky-circuit/dist
 
   deploy:
     environment:
