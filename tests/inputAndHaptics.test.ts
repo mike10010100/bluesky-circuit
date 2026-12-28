@@ -1342,6 +1342,7 @@ describe('src/input/gamepadNav — findSpatialCandidate & GamepadUiNavigator', (
 
     class FakeEl {
       id = '';
+      isConnected = true;
       popover = '';
       popoverOpen = false;
       visible = true;
@@ -1415,6 +1416,10 @@ describe('src/input/gamepadNav — findSpatialCandidate & GamepadUiNavigator', (
         return el === this || this.children.includes(el as FakeEl);
       }
       querySelector(sel: string): FakeEl | null {
+        if (sel.startsWith('#')) {
+          const targetId = sel.slice(1);
+          return this.children.find((c) => c.id === targetId) ?? null;
+        }
         if (sel.includes('[autofocus]'))
           return this.children.find((c) => c.hasAttribute('autofocus')) ?? null;
         if (sel.includes('.is-selected'))
@@ -1475,22 +1480,37 @@ describe('src/input/gamepadNav — findSpatialCandidate & GamepadUiNavigator', (
     }
 
     class FakeSelect extends FakeEl {
-      options: Array<{ disabled: boolean }>;
+      options: Array<{ disabled: boolean; value: string }>;
       selectedIndex = 0;
-      constructor(id: string, options: Array<{ disabled: boolean }>, left = 0, top = 0) {
+      constructor(
+        id: string,
+        options: Array<{ disabled: boolean; value?: string }>,
+        left = 0,
+        top = 0,
+      ) {
         super(id, left, top);
-        this.options = options;
+        this.options = options.map((o, i) => ({
+          disabled: o.disabled,
+          value: o.value ?? String(i),
+        }));
+      }
+      get value(): string {
+        return this.options[this.selectedIndex]?.value ?? '';
+      }
+      set value(v: string) {
+        const idx = this.options.findIndex((o) => o.value === v);
+        if (idx >= 0) this.selectedIndex = idx;
       }
     }
 
-    const winListeners = new Map<string, Set<() => void>>();
+    const winListeners = new Map<string, Set<(e: { clientX: number; clientY: number }) => void>>();
     const body = new FakeEl('body');
 
     vi.stubGlobal('HTMLElement', FakeEl);
     vi.stubGlobal('HTMLInputElement', FakeInput);
     vi.stubGlobal('HTMLSelectElement', FakeSelect);
     vi.stubGlobal('window', {
-      addEventListener: (type: string, fn: () => void) => {
+      addEventListener: (type: string, fn: (e: { clientX: number; clientY: number }) => void) => {
         let s = winListeners.get(type);
         if (!s) {
           s = new Set();
@@ -1498,7 +1518,10 @@ describe('src/input/gamepadNav — findSpatialCandidate & GamepadUiNavigator', (
         }
         s.add(fn);
       },
-      removeEventListener: (type: string, fn: () => void) => {
+      removeEventListener: (
+        type: string,
+        fn: (e: { clientX: number; clientY: number }) => void,
+      ) => {
         winListeners.get(type)?.delete(fn);
       },
     });
@@ -1556,17 +1579,27 @@ describe('src/input/gamepadNav — findSpatialCandidate & GamepadUiNavigator', (
     nav.poll(100);
     expect(activeElement).toBe(rangeSlider);
 
-    // Holding down past REPEAT_INITIAL_MS (340ms) auto-repeats -> selectEl
-    nav.poll(460);
+    // Holding down past REPEAT_INITIAL_MS (360ms) auto-repeats -> selectEl
+    nav.poll(470);
     expect(activeElement).toBe(selectEl);
 
-    // Right adjusts <select> skipping disabled option (0 -> 2); Cross also cycles select
+    // D-Pad Right on <select> WITHOUT Edit Mode moves focus cleanly WITHOUT mutating value!
     currentPad = makeMockGamepad({ buttons: { 15: { pressed: true } } });
     nav.poll(500);
+    expect(selectEl.selectedIndex).toBe(0);
+    expect(activeElement).toBe(tab1);
+    selectEl.focus();
+    // Enter Edit Mode with Cross, adjust skipping disabled option (0 -> 2), then Cross commits & exits!
+    currentPad = makeMockGamepad({ buttons: { 0: { pressed: true } } });
+    nav.poll(505);
+    expect(nav.isEditingControl()).toBe(true);
+    currentPad = makeMockGamepad({ buttons: { 15: { pressed: true } } });
+    nav.poll(510);
     expect(selectEl.selectedIndex).toBe(2);
     currentPad = makeMockGamepad({ buttons: { 0: { pressed: true } } });
-    nav.poll(510);
-    expect(selectEl.selectedIndex).toBe(0);
+    nav.poll(515);
+    expect(nav.isEditingControl()).toBe(false);
+    expect(selectEl.selectedIndex).toBe(2);
 
     // Stick down moves to checkbox, Cross toggles it
     currentPad = makeMockGamepad({ axes: [0, 0.9, 0, 0] });
@@ -1591,18 +1624,22 @@ describe('src/input/gamepadNav — findSpatialCandidate & GamepadUiNavigator', (
     nav.poll(570);
     expect(scopeA.scrolled).toBe(1);
 
-    // Range slider adjustment via Right & Cross, plus D-pad Up/Left & Stick Left/Right/Up
+    // Range slider Edit Mode: Cross locks Edit Mode, Right adjusts 50 -> 60, Circle reverts to 50 without calling onBack!
     rangeSlider.focus();
     currentPad = makeMockGamepad();
     nav.poll(575);
-    currentPad = makeMockGamepad({ buttons: { 15: { pressed: true } } });
-    nav.poll(580);
-    expect(rangeSlider.value).toBe('60');
-    currentPad = makeMockGamepad();
-    nav.poll(585);
     currentPad = makeMockGamepad({ buttons: { 0: { pressed: true } } });
+    nav.poll(580);
+    expect(nav.isEditingControl()).toBe(true);
+    currentPad = makeMockGamepad({ buttons: { 15: { pressed: true } } });
+    nav.poll(585);
+    expect(rangeSlider.value).toBe('60');
+    currentPad = makeMockGamepad({ buttons: { 1: { pressed: true } } });
     nav.poll(590);
-    expect(rangeSlider.value).toBe('70');
+    expect(nav.isEditingControl()).toBe(false);
+    expect(rangeSlider.value).toBe('50');
+    expect(onBack).toHaveBeenCalledTimes(0);
+
     currentPad = makeMockGamepad({ buttons: { 12: { pressed: true } } });
     nav.poll(600);
     expect(activeElement).toBe(btnPrimary);
@@ -1612,63 +1649,69 @@ describe('src/input/gamepadNav — findSpatialCandidate & GamepadUiNavigator', (
     nav.poll(610);
     expect(btnPrimary.clicked).toBe(1);
 
-    // Stick horizontal (right -> tab1, left -> btnPrimary) & D-pad left
+    // Stick horizontal (right -> tab1, wait past 190ms snap-back guard, left -> btnPrimary) & D-pad left
     currentPad = makeMockGamepad();
     nav.poll(615);
     currentPad = makeMockGamepad({ axes: [0.9, 0, 0, 0] });
     nav.poll(620);
     expect(activeElement).toBe(tab1);
+    currentPad = makeMockGamepad();
+    nav.poll(625);
     currentPad = makeMockGamepad({ axes: [-0.9, 0, 0, 0] });
-    nav.poll(630);
+    nav.poll(840);
     expect(activeElement).toBe(btnPrimary);
     currentPad = makeMockGamepad();
-    nav.poll(635);
+    nav.poll(845);
     currentPad = makeMockGamepad({ buttons: { 14: { pressed: true } } });
-    nav.poll(640);
+    nav.poll(850);
 
     // R1 cycles tabs forward (tab1 -> tab2), L1 cycles tabs backward (tab2 -> tab1)
     currentPad = makeMockGamepad({ buttons: { 5: { pressed: true } } });
-    nav.poll(650);
+    nav.poll(860);
     expect(tab2.clicked).toBe(1);
     tab1.classList.remove('active');
     tab2.classList.add('active');
     currentPad = makeMockGamepad({ buttons: { 4: { pressed: true } } });
-    nav.poll(660);
+    nav.poll(870);
     expect(tab1.clicked).toBe(1);
 
     // Circle -> onBack; Options -> onPauseToggle (with 220ms debounce)
     currentPad = makeMockGamepad({ buttons: { 1: { pressed: true } } });
-    nav.poll(670);
+    nav.poll(880);
     expect(onBack).toHaveBeenCalledTimes(1);
     currentPad = makeMockGamepad({ buttons: { 9: { pressed: true } } });
-    nav.poll(680);
+    nav.poll(890);
     expect(onPauseToggle).toHaveBeenCalledTimes(1);
     currentPad = makeMockGamepad();
-    nav.poll(700);
+    nav.poll(900);
     currentPad = makeMockGamepad({ buttons: { 9: { pressed: true } } });
-    nav.poll(750);
+    nav.poll(950);
     expect(onPauseToggle).toHaveBeenCalledTimes(1);
 
     // Scope switch while active snaps focus & promotes hint bar above new dialog (with Nintendo & Xbox hint labels)
     activeScope = scopeB;
     currentPad = makeMockGamepad({ id: 'Nintendo Switch Pro Controller' });
-    nav.poll(1000);
+    nav.poll(1200);
     expect(activeElement).toBe(btnB);
     currentPad = makeMockGamepad({ id: 'Xbox 360 Controller' });
-    nav.poll(1050);
+    nav.poll(1250);
+
+    // Pointer jitter (<28px) keeps gamepad nav active; real mouse move (>28px) deactivates cleanly
+    for (const fn of winListeners.get('pointermove') ?? []) fn({ clientX: 100, clientY: 100 });
+    for (const fn of winListeners.get('pointermove') ?? []) fn({ clientX: 105, clientY: 104 });
+    expect(body.classList.contains('gamepad-nav-active')).toBe(true);
+    for (const fn of winListeners.get('pointermove') ?? []) fn({ clientX: 150, clientY: 100 });
+    expect(body.classList.contains('gamepad-nav-active')).toBe(false);
 
     // Null scope (racing live) keeps edge state synced and hides hint bar
     activeScope = null;
-    nav.poll(1100);
+    nav.poll(1300);
     currentPad = null;
     nav.syncSnapshot();
-    nav.poll(1150);
+    nav.poll(1350);
 
-    // Pointer move deactivates gamepad nav cleanly; suspend blocks poll
-    for (const fn of winListeners.get('pointermove') ?? []) fn();
-    expect(body.classList.contains('gamepad-nav-active')).toBe(false);
     nav.setSuspended(true);
-    nav.poll(1200);
+    nav.poll(1400);
     nav.setSuspended(false);
 
     nav.destroy();
@@ -2189,5 +2232,208 @@ describe('src/input/haptics — computeCarHaptics pure evaluator & GamepadHaptic
     engine.reset();
     unsub();
     expect(statusChanges.length).toBeGreaterThan(0);
+  });
+});
+
+// ==================== 4. src/input/gamepadNav.ts ====================
+
+function makeTestNavZone(cls: string): HTMLElement {
+  return {
+    classList: { contains: (c: string) => c === cls },
+  } as unknown as HTMLElement;
+}
+
+function makeSnapbackFakeBtn(id: string, left: number, right: number) {
+  return {
+    id,
+    classList: { contains: () => false, add: () => {}, remove: () => {} },
+    hasAttribute: () => false,
+    getAttribute: () => null,
+    closest: () => null,
+    querySelector: () => null,
+    focus: vi.fn<() => void>(),
+    scrollIntoView: vi.fn<() => void>(),
+    getBoundingClientRect: () => ({
+      left,
+      top: 100,
+      right,
+      bottom: 140,
+      width: right - left,
+      height: 40,
+      x: left,
+      y: 100,
+      toJSON: () => ({}),
+    }),
+  };
+}
+
+function StubElementCtor(): void {}
+
+describe('src/input/gamepadNav — Card-aware spatial nav, Edit Mode & stick snap-back guard', () => {
+  it('steps row-by-row inside cards without skipping sliders, hops cards cleanly, and contains horizontal bars', () => {
+    const header = makeTestNavZone('menu-header');
+    const modeTabs = makeTestNavZone('mode-tabs');
+    const cardLeft = makeTestNavZone('lobby-card');
+    const cardRight = makeTestNavZone('lobby-card');
+    const footer = makeTestNavZone('p2p-footer-actions');
+
+    const makeEl = (
+      id: string,
+      zone: HTMLElement,
+      left: number,
+      top: number,
+      right: number,
+      bottom: number,
+      classes: string[] = [],
+    ) =>
+      ({
+        id,
+        classList: { contains: (c: string) => classes.includes(c) },
+        closest: (sel: string) => {
+          if (sel === '.mode-tabs') return zone === modeTabs ? modeTabs : null;
+          return zone;
+        },
+        getBoundingClientRect: () => ({
+          left,
+          top,
+          right,
+          bottom,
+          width: right - left,
+          height: bottom - top,
+          x: left,
+          y: top,
+          toJSON: () => ({}),
+        }),
+      }) as unknown as HTMLElement;
+
+    const settingsBtn = makeEl('btn-settings', header, 1080, 20, 1200, 56);
+    const activeTab = makeEl('tab-quick', modeTabs, 40, 80, 180, 114, ['active']);
+    const champTab = makeEl('tab-champ', modeTabs, 190, 80, 340, 114);
+    const resetBtn = makeEl('gp-reset', cardLeft, 250, 220, 377, 252);
+    const sliderSens = makeEl('slider-sens', cardLeft, 476, 264, 616, 280);
+    const toggleAim = makeEl('toggle-aim', cardLeft, 250, 318, 377, 350);
+    const rightBtn = makeEl('btn-right-card', cardRight, 662, 220, 820, 252);
+    const startBtn = makeEl('btn-start', footer, 235, 420, 400, 460);
+    const leaveBtn = makeEl('btn-leave', footer, 412, 420, 540, 460);
+
+    const all = [
+      settingsBtn,
+      activeTab,
+      champTab,
+      resetBtn,
+      sliderSens,
+      toggleAim,
+      rightBtn,
+      startBtn,
+      leaveBtn,
+    ];
+
+    // Ergonomic DOWN from header lands cleanly on active mode tab
+    expect(findSpatialCandidate(settingsBtn, all, 'down')).toBe(activeTab);
+
+    // DOWN inside card hits narrow right-aligned slider without skipping it to toggleAim
+    expect(findSpatialCandidate(resetBtn, all, 'down')).toBe(sliderSens);
+    expect(findSpatialCandidate(sliderSens, all, 'down')).toBe(toggleAim);
+
+    // RIGHT from card control hops across gutter to adjacent card
+    expect(findSpatialCandidate(resetBtn, all, 'right')).toBe(rightBtn);
+
+    // RIGHT inside horizontal footer/tab bar stays strictly contained (never flies diagonally into cards)
+    expect(findSpatialCandidate(startBtn, all, 'right')).toBe(leaveBtn);
+    expect(findSpatialCandidate(leaveBtn, all, 'right')).toBeNull();
+    expect(findSpatialCandidate(activeTab, all, 'right')).toBe(champTab);
+    expect(findSpatialCandidate(champTab, all, 'right')).toBeNull();
+  });
+
+  it('suppresses Left-Stick mechanical spring snap-back within 190ms while keeping D-Pad immediate', () => {
+    let activePad: Gamepad | null = null;
+    const bodyClasses = new Set<string>();
+    const moveFeedbacks: string[] = [];
+
+    const btnLeft = makeSnapbackFakeBtn('btn-left', 100, 220);
+    const btnRight = makeSnapbackFakeBtn('btn-right', 260, 380);
+    let currentFocus: unknown = btnLeft;
+    btnLeft.focus.mockImplementation(() => {
+      currentFocus = btnLeft;
+    });
+    btnRight.focus.mockImplementation(() => {
+      currentFocus = btnRight;
+    });
+
+    const scope = {
+      id: 'test-scope',
+      contains: (el: unknown) => el === btnLeft || el === btnRight,
+      querySelector: () => btnLeft,
+      querySelectorAll: () => [btnLeft, btnRight],
+      scrollBy: vi.fn<() => void>(),
+    } as unknown as HTMLElement;
+
+    vi.stubGlobal('window', {
+      addEventListener: vi.fn<() => void>(),
+      removeEventListener: vi.fn<() => void>(),
+    });
+    vi.stubGlobal('document', {
+      get activeElement() {
+        return currentFocus;
+      },
+      getElementById: () => null,
+      createElement: () => ({
+        id: '',
+        className: '',
+        innerHTML: '',
+        classList: { add: vi.fn<() => void>(), remove: vi.fn<() => void>() },
+        setAttribute: vi.fn<() => void>(),
+        remove: vi.fn<() => void>(),
+        matches: () => false,
+      }),
+      body: {
+        appendChild: vi.fn<() => void>(),
+        classList: {
+          toggle: (cls: string, force?: boolean) => {
+            if (force) bodyClasses.add(cls);
+            else bodyClasses.delete(cls);
+          },
+          add: (cls: string) => bodyClasses.add(cls),
+          remove: (...clss: string[]) => {
+            for (const c of clss) bodyClasses.delete(c);
+          },
+        },
+      },
+    });
+    vi.stubGlobal('HTMLElement', StubElementCtor);
+    vi.stubGlobal('HTMLSelectElement', StubElementCtor);
+    vi.stubGlobal('HTMLInputElement', StubElementCtor);
+    vi.stubGlobal('navigator', {
+      getGamepads: () => (activePad ? [activePad] : []),
+    });
+
+    const nav = new GamepadUiNavigator({
+      getActiveScope: () => scope,
+      getBindings: () => createDefaultBindings(),
+      onBack: vi.fn<() => void>(),
+      onPauseToggle: vi.fn<() => void>(),
+      onFeedback: (k) => moveFeedbacks.push(k),
+    });
+
+    // Flick stick RIGHT (+0.9) at t=1000 -> moves focus to btnRight
+    activePad = makeMockGamepad({ axes: [0.9, 0, 0, 0] });
+    nav.poll(1000);
+    expect(currentFocus).toBe(btnRight);
+
+    // Release stick to center (0.0) at t=1040 -> unlatches
+    activePad = makeMockGamepad({ axes: [0, 0, 0, 0] });
+    nav.poll(1040);
+
+    // Mechanical spring snap-back overshoots LEFT (-0.75) 50ms later (t=1090 < 1040+190) -> MUST BE IGNORED!
+    activePad = makeMockGamepad({ axes: [-0.75, 0, 0, 0] });
+    nav.poll(1090);
+    expect(currentFocus).toBe(btnRight);
+
+    // Deliberate opposite-direction flick AFTER 190ms lockout (t=1260) -> moves cleanly back to btnLeft!
+    activePad = makeMockGamepad({ axes: [-0.85, 0, 0, 0] });
+    nav.poll(1260);
+    expect(currentFocus).toBe(btnLeft);
+
+    nav.destroy();
   });
 });
