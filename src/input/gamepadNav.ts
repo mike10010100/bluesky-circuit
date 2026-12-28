@@ -256,9 +256,13 @@ export function findSpatialCandidate(
   return findHorizontalCandidate(current, cur, curCy, curZone, candidates, dir, tol);
 }
 
+function escapeCssAttrValue(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
 function buildElementLookupSelector(el: HTMLElement): string | null {
   const focusId = el.getAttribute('data-focus-id');
-  if (focusId) return `[data-focus-id="${focusId.replace(/"/g, '\\"')}"]`;
+  if (focusId) return `[data-focus-id="${escapeCssAttrValue(focusId)}"]`;
   if (el.id) return `#${el.id.replace(/([^\w-])/g, '\\$1')}`;
   for (const attr of [
     'data-ctrl-tab',
@@ -268,7 +272,7 @@ function buildElementLookupSelector(el: HTMLElement): string | null {
     'data-mode',
   ]) {
     const val = el.getAttribute(attr);
-    if (val) return `[${attr}="${val.replace(/"/g, '\\"')}"]`;
+    if (val) return `[${attr}="${escapeCssAttrValue(val)}"]`;
   }
   return null;
 }
