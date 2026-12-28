@@ -343,6 +343,141 @@ async function run(): Promise<void> {
     await page.waitForTimeout(150);
     console.log('[PASS] Race CC selector (100CC–300CC) & 12-machine Garage style filters verified');
 
+    // 1c. Verify Controller-Only Spatial Navigation, Edit Mode (select + in-place slider), Back Revert & Detached Tab Focus
+    {
+      const setVirtualPad = async (axes: [number, number, number, number], pressed: number[]) => {
+        await page.evaluate(
+          `(() => {
+            const a = ${JSON.stringify(axes)};
+            const p = ${JSON.stringify(pressed)};
+            const buttons = Array.from({ length: 18 }, (_, i) => ({
+              pressed: p.includes(i),
+              touched: p.includes(i),
+              value: p.includes(i) ? 1 : 0,
+            }));
+            const pad = {
+              id: 'DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)',
+              index: 0,
+              connected: true,
+              timestamp: performance.now(),
+              mapping: 'standard',
+              axes: a,
+              buttons,
+            };
+            Object.defineProperty(navigator, 'getGamepads', {
+              configurable: true,
+              value: () => [pad, null, null, null],
+            });
+          })()`,
+        );
+      };
+      const clearVirtualPad = async () => {
+        await page.evaluate(
+          `Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => [null, null, null, null] })`,
+        );
+      };
+      const waitFrames = async (n = 2) => {
+        await page.evaluate(
+          `new Promise((resolve) => {
+            let rem = ${n};
+            const tick = () => {
+              if (--rem <= 0) resolve();
+              else requestAnimationFrame(tick);
+            };
+            requestAnimationFrame(tick);
+          })`,
+        );
+      };
+      const tapPadBtn = async (btnIdx: number) => {
+        await setVirtualPad([0, 0, 0, 0], [btnIdx]);
+        await waitFrames(2);
+        await setVirtualPad([0, 0, 0, 0], []);
+        await waitFrames(2);
+      };
+
+      await setVirtualPad([0, 0, 0, 0], []);
+      await waitFrames(2);
+
+      // Dropdowns MUST NOT hijack D-Pad Left/Right before entering Edit Mode!
+      await page.focus('#menu-race-cc');
+      const ccBefore = await page.inputValue('#menu-race-cc');
+      await tapPadBtn(15); // D-Pad RIGHT -> moves cleanly to #menu-difficulty without mutating #menu-race-cc!
+      const ccAfter = await page.inputValue('#menu-race-cc');
+      const focusAfterRight = await page.evaluate(() => document.activeElement?.id ?? '');
+      assert(
+        focusAfterRight === 'menu-difficulty' && ccAfter === ccBefore,
+        `D-Pad Right on #menu-race-cc should move to #menu-difficulty without mutating value (focus=${focusAfterRight}, cc=${ccBefore}->${ccAfter})`,
+      );
+
+      // Confirm (✕ = btn 0) enters cyan Edit Mode (.gp-editing); RIGHT changes value & stays in Edit Mode across refreshMenu(); ○ (btn 1) reverts!
+      const diffOrig = await page.inputValue('#menu-difficulty');
+      await tapPadBtn(0);
+      assert(
+        (await page.locator('#menu-difficulty.gp-editing').count()) === 1,
+        'Expected Confirm (✕) on #menu-difficulty to enter cyan Edit Mode (.gp-editing)',
+      );
+      await tapPadBtn(15); // RIGHT changes difficulty inside Edit Mode
+      const diffChanged = await page.inputValue('#menu-difficulty');
+      assert(diffChanged !== diffOrig, 'Expected RIGHT inside Edit Mode to change #menu-difficulty');
+      assert(
+        (await page.locator('#menu-difficulty.gp-editing').count()) === 1,
+        'Expected .gp-editing to stay attached across refreshMenu() DOM update',
+      );
+      await tapPadBtn(1); // ○ cancels Edit Mode & reverts without leaving menu!
+      const diffReverted = await page.inputValue('#menu-difficulty');
+      const focusAfterCancel = await page.evaluate(() => document.activeElement?.id ?? '');
+      assert(
+        diffReverted === diffOrig && focusAfterCancel === 'menu-difficulty',
+        `Expected ○ cancel to revert #menu-difficulty (${diffReverted} vs ${diffOrig}) and keep focus (${focusAfterCancel})`,
+      );
+
+      // Open Controls dialog -> R1 cycles tabs without detached focus -> in-place slider Edit Mode commit/cancel!
+      await page.click('[data-open-controls]');
+      await page.waitForSelector('#controls-dialog[open]', { timeout: 5000 });
+      await waitFrames(2);
+      await tapPadBtn(5); // R1 -> keyboard tab
+      await tapPadBtn(5); // R1 -> accessibility tab
+      await page.waitForSelector('#acc-deadzone', { timeout: 5000 });
+      const activeCtrlTab = await page.evaluate(
+        () => document.activeElement?.getAttribute('data-ctrl-tab') ?? '',
+      );
+      assert(
+        activeCtrlTab === 'accessibility',
+        `Expected R1 tab cycle to preserve focus on fresh accessibility tab, got "${activeCtrlTab}"`,
+      );
+
+      // Navigate into #acc-deadzone slider, enter Edit Mode, adjust in-place, cancel with ○ -> dialog stays open & value reverts!
+      await page.focus('#acc-prompt-style');
+      await tapPadBtn(13); // DOWN -> #acc-deadzone (never skips slider!)
+      const sliderFocusId = await page.evaluate(() => document.activeElement?.id ?? '');
+      assert(
+        sliderFocusId === 'acc-deadzone',
+        `Expected DOWN from #acc-prompt-style to hit #acc-deadzone slider, got "${sliderFocusId}"`,
+      );
+      const dzOrig = await page.inputValue('#acc-deadzone');
+      await tapPadBtn(0); // ✕ enters Edit Mode on slider
+      await tapPadBtn(15); // RIGHT bumps deadzone in-place
+      const dzStepped = await page.inputValue('#acc-deadzone');
+      assert(dzStepped !== dzOrig, 'Expected RIGHT in Edit Mode to bump #acc-deadzone slider');
+      await tapPadBtn(1); // ○ cancels Edit Mode & reverts WITHOUT closing Controls dialog!
+      const dzReverted = await page.inputValue('#acc-deadzone');
+      const ctrlStillOpen = await page.locator('#controls-dialog[open]').count();
+      assert(
+        dzReverted === dzOrig && ctrlStillOpen === 1,
+        `Slider Edit Mode cancel failed: dz=${dzReverted} (orig ${dzOrig}), open=${ctrlStillOpen}`,
+      );
+      await tapPadBtn(1); // second ○ closes Controls dialog cleanly!
+      await waitFrames(2);
+      assert(
+        (await page.locator('#controls-dialog[open]').count()) === 0,
+        'Expected second ○ press to close Controls dialog',
+      );
+      await clearVirtualPad();
+      await page.mouse.click(10, 10); // exit gamepad-nav-active before keyboard tests
+      await waitFrames(2);
+      console.log('[PASS] Controller-only spatial nav, cyan Edit Mode (select + in-place slider), cancel/revert & R1 tab focus verified');
+    }
+
     // 2. Start race on Riviera Sunway (Coastal)
     await page.click('[data-start-race]');
     await page.waitForFunction(() => window.__BSC_DEBUG__?.().phase === 'racing', null, { timeout: RACE_TIMEOUT });

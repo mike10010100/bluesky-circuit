@@ -4537,6 +4537,17 @@ dialog.controls-dialog {
 }
 
 /* ==================== FULL CONTROLLER-ONLY SPATIAL NAVIGATION FOCUS & HINT BAR ==================== */
+.menu-shell button,
+.menu-shell select,
+.menu-shell input,
+dialog button,
+dialog select,
+dialog input,
+dialog textarea {
+  scroll-margin-top: 24px;
+  scroll-margin-bottom: 58px;
+}
+
 body.gamepad-nav-active :focus {
   outline: 3px solid var(--accent-gold) !important;
   outline-offset: 2px;
@@ -4544,6 +4555,17 @@ body.gamepad-nav-active :focus {
     0 0 0 5px rgba(0, 229, 255, 0.38),
     0 0 20px rgba(255, 212, 59, 0.45) !important;
   border-color: var(--accent-gold) !important;
+}
+
+body.gamepad-nav-active .gp-editing,
+body.gamepad-nav-active .gp-editing:focus {
+  outline: 3px solid var(--accent-cyan) !important;
+  outline-offset: 3px;
+  box-shadow:
+    0 0 0 5px rgba(0, 229, 255, 0.25),
+    0 0 24px rgba(0, 229, 255, 0.85) !important;
+  border-color: var(--accent-cyan) !important;
+  background: rgba(0, 229, 255, 0.16);
 }
 
 .gamepad-hint-bar {
@@ -4568,6 +4590,13 @@ body.gamepad-nav-active :focus {
   color: #e2f1ff;
   pointer-events: none;
   white-space: nowrap;
+}
+
+body.gamepad-editing-control .gamepad-hint-bar {
+  border-color: rgba(0, 229, 255, 0.95);
+  box-shadow:
+    0 6px 24px rgba(0, 0, 0, 0.65),
+    0 0 22px rgba(0, 229, 255, 0.42);
 }
 
 .gamepad-hint-bar[popover]:not(:popover-open),
