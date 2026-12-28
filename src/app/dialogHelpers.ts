@@ -1,4 +1,4 @@
-import type { P2PSessionSnapshot } from '../net/p2pSession';
+import type { P2PSessionSnapshot, P2PVisibility } from '../net/p2pSession';
 import { renderTrackThumbnail } from '../render/trackThumbnails';
 import type { AspectPreset, CarSpec, Difficulty, RaceCc, TrackDefinition } from '../sim/types';
 
@@ -9,6 +9,8 @@ export function buildIdleP2PSnapshot(params: {
   difficulty: Difficulty;
   raceCc: RaceCc;
   noContact: boolean;
+  visibility?: P2PVisibility;
+  region?: string;
 }): P2PSessionSnapshot {
   return {
     role: 'idle',
@@ -23,13 +25,15 @@ export function buildIdleP2PSnapshot(params: {
       maxPlayers: 8,
       noContact: params.noContact,
     },
+    visibility: params.visibility ?? 'public',
+    region: params.region ?? 'global',
     localSlot: 0,
     peers: [],
     lobbyUri: null,
     inviteUrl: null,
     manualOfferCode: null,
     manualAnswerCode: null,
-    signalingState: 'Ready to host or join a live P2P race',
+    signalingState: 'Ready to host, browse, or quick-play a live race',
     iceWarning: null,
     connectedPeerCount: 0,
     averageRttMs: 0,

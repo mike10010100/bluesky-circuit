@@ -1,6 +1,7 @@
+import { AdaptiveJitterBuffer, type JitterTelemetry } from '@mike10010100/skymatch';
 import type { TrackSpline } from '../sim/spline';
 import type { CarState } from '../sim/types';
-import { isNewerSeq16, type TelemetryPacket } from './protocol';
+import type { TelemetryPacket } from './protocol';
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -27,8 +28,7 @@ interface BufferedSnapshot {
 }
 
 interface PeerStreamState {
-  lastSeq: number;
-  hasSeq: boolean;
+  jitter: AdaptiveJitterBuffer;
   buffer: BufferedSnapshot[];
   lastPacketAtMs: number;
   smoothedOffsetMs: number;
@@ -207,11 +207,16 @@ function computeVerifiedTotalProgress(
  */
 export class RemoteCarInterpolator {
   private streams = new Map<number, PeerStreamState>();
-  private readonly playoutDelayMs: number;
+  private readonly fixedPlayoutDelayMs: number | null;
   private readonly maxExtrapMs: number;
 
-  constructor(playoutDelayMs = 68, maxExtrapMs = 220) {
-    this.playoutDelayMs = playoutDelayMs;
+  /**
+   * Pass `'adaptive'` (or omit) to use `@mike10010100/skymatch`'s RFC 3550 `AdaptiveJitterBuffer`
+   * per peer (38 ms crisp on LAN -> up to 120 ms on lossy Wi-Fi), or pass a fixed millisecond delay
+   * for deterministic playback/testing.
+   */
+  constructor(playoutDelayMs: number | 'adaptive' = 'adaptive', maxExtrapMs = 220) {
+    this.fixedPlayoutDelayMs = playoutDelayMs === 'adaptive' ? null : playoutDelayMs;
     this.maxExtrapMs = maxExtrapMs;
   }
 
@@ -223,12 +228,33 @@ export class RemoteCarInterpolator {
     this.streams.delete(slot);
   }
 
+  getPeerJitterTelemetry(slot: number): JitterTelemetry | null {
+    return this.streams.get(slot)?.jitter.getTelemetry() ?? null;
+  }
+
+  getRecommendedPlayoutDelayMs(slot?: number): number {
+    if (this.fixedPlayoutDelayMs !== null) return this.fixedPlayoutDelayMs;
+    if (slot !== undefined) {
+      return this.streams.get(slot)?.jitter.getRecommendedInterpDelayMs() ?? 68;
+    }
+    let worst = 68;
+    for (const st of this.streams.values()) {
+      worst = Math.max(worst, st.jitter.getRecommendedInterpDelayMs());
+    }
+    return worst;
+  }
+
   pushPacket(packet: TelemetryPacket, nowMs = performance.now()): void {
     let st = this.streams.get(packet.slot);
     if (!st) {
+      const jitter = new AdaptiveJitterBuffer({
+        snapshotIntervalMs: 50, // 20 Hz racing telemetry
+        minInterpMs: 38,
+        maxInterpMs: 120,
+      });
+      jitter.recordPacket(packet.seq, packet.simTimeMs, nowMs);
       st = {
-        lastSeq: packet.seq,
-        hasSeq: true,
+        jitter,
         buffer: [],
         lastPacketAtMs: nowMs,
         smoothedOffsetMs: nowMs - packet.simTimeMs,
@@ -239,10 +265,9 @@ export class RemoteCarInterpolator {
       };
       this.streams.set(packet.slot, st);
     } else {
-      if (st.hasSeq && !isNewerSeq16(packet.seq, st.lastSeq)) {
-        return; // Drop out-of-order / duplicate UDP-style packet
+      if (!st.jitter.recordPacket(packet.seq, packet.simTimeMs, nowMs)) {
+        return; // Drop out-of-order / duplicate UDP-style packet via wrap-safe seq16
       }
-      st.lastSeq = packet.seq;
       st.lastPacketAtMs = nowMs;
       const sampleOffset = nowMs - packet.simTimeMs;
       st.smoothedOffsetMs = st.hasOffset
@@ -273,7 +298,8 @@ export class RemoteCarInterpolator {
 
     const buf = st.buffer;
     const latest = buf[buf.length - 1].packet;
-    const targetSimMs = nowMs - st.smoothedOffsetMs - this.playoutDelayMs;
+    const effectiveDelayMs = this.fixedPlayoutDelayMs ?? st.jitter.getRecommendedInterpDelayMs();
+    const targetSimMs = nowMs - st.smoothedOffsetMs - effectiveDelayMs;
 
     const pose =
       buf.length >= 2 && targetSimMs <= latest.simTimeMs

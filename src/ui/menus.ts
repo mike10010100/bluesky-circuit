@@ -1,3 +1,4 @@
+import type { DiscoveredLobby, LobbyVisibility } from '@mike10010100/skymatch';
 import type { DualSenseStatus } from '../input/dualsenseTriggers';
 import type { P2PSessionSnapshot } from '../net/p2pSession';
 import { getTrackPreviewStats, renderTrackThumbnail } from '../render/trackThumbnails';
@@ -68,6 +69,11 @@ export interface MenuState {
   p2pAiCount: number;
   p2pLaps: number;
   p2pNoContact: boolean;
+  p2pVisibility: LobbyVisibility;
+  p2pRegion: string;
+  p2pPublicLobbies: DiscoveredLobby[];
+  p2pScanning: boolean;
+  p2pScanStatus: string | null;
   dailyChallenge: DailyChallengeInfo | null;
   statusBanner: string | null;
 }
@@ -83,6 +89,11 @@ export interface MenuCallbacks {
   onChangeP2PAi: (count: number) => void;
   onChangeP2PLaps: (laps: number) => void;
   onChangeP2PNoContact: (noContact: boolean) => void;
+  onChangeP2PVisibility: (visibility: LobbyVisibility) => void;
+  onChangeP2PRegion: (region: string) => void;
+  onQuickPlayP2P: () => void;
+  onScanP2PLobbies: () => void;
+  onJoinPublicLobby: (uri: string) => void;
   onHostP2PAtproto: () => void;
   onHostP2PManual: () => void;
   onJoinP2PInput: (raw: string) => Promise<{ ok: boolean; message: string }>;
@@ -256,23 +267,91 @@ function renderSplitScreenConfig(settings: GameSettings, splitAiCount: number): 
   `;
 }
 
-function renderP2PModeConfig(
-  settings: GameSettings,
-  p2pSnapshot: P2PSessionSnapshot,
-  p2pLaps: number,
-  p2pAiCount: number,
-  p2pNoContact: boolean,
+function renderSkyMatchLobbyRow(lobby: DiscoveredLobby, tracks: TrackDefinition[]): string {
+  const rec = lobby.record;
+  const meta = rec.meta ?? {};
+  const trackName =
+    tracks.find((t) => t.id === rec.mapId)?.name ??
+    (typeof meta.trackName === 'string' && meta.trackName ? meta.trackName : rec.mapId);
+  const ccLabel = RACE_CC_META[sanitizeRaceCc(meta.raceCc)].shortLabel;
+  const laps = typeof meta.laps === 'number' ? `${Math.round(meta.laps)}L` : '3L';
+  const contactTag = meta.noContact ? 'GHOST' : 'CONTACT';
+  const visTag = rec.visibility.toUpperCase();
+  const isFull = rec.playerCount >= rec.maxPlayers;
+  const followPill = lobby.isFollowedHost ? '<span class="p2p-followed-pill">FOLLOWING</span>' : '';
+  return `
+    <div class="p2p-browser-row">
+      <div class="p2p-browser-info">
+        <div class="p2p-browser-top">
+          <strong>@${escapeHtml(rec.hostHandle)}</strong>
+          ${followPill}
+          <span class="p2p-vis-pill">${escapeHtml(visTag)}</span>
+          <span class="p2p-vis-pill">${escapeHtml((rec.region ?? 'global').toUpperCase())}</span>
+        </div>
+        <div class="p2p-browser-meta">
+          ${escapeHtml(trackName)} · ${ccLabel} · ${laps} · ${contactTag} · ${rec.playerCount}/${rec.maxPlayers}
+        </div>
+      </div>
+      <button type="button" class="btn btn-sm btn-primary" data-p2p-join-room="${escapeAttr(lobby.uri)}" ${isFull ? 'disabled' : ''}>
+        ${isFull ? 'FULL' : 'JOIN'}
+      </button>
+    </div>
+  `;
+}
+
+function renderSkyMatchBrowserSection(
+  lobbies: DiscoveredLobby[],
+  tracks: TrackDefinition[],
+  scanning: boolean,
+  scanStatus: string | null,
 ): string {
+  const rowsHtml =
+    lobbies.length > 0
+      ? lobbies
+          .slice(0, 8)
+          .map((l) => renderSkyMatchLobbyRow(l, tracks))
+          .join('')
+      : `<div class="p2p-browser-empty">${escapeHtml(scanStatus ?? 'Press SCAN ROOMS to browse live SkyMatch ATProto lobbies.')}</div>`;
+  return `
+    <div class="p2p-browser-panel">
+      <div class="p2p-browser-head">
+        <span class="p2p-browser-title">SKYMATCH PUBLIC ROOMS (${lobbies.length})</span>
+        <button type="button" class="btn btn-sm" data-skymatch-scan ${scanning ? 'disabled' : ''}>
+          ${scanning ? 'SCANNING...' : 'SCAN ROOMS'}
+        </button>
+      </div>
+      <div class="p2p-browser-list" role="region" aria-label="Live SkyMatch Public Rooms">
+        ${rowsHtml}
+      </div>
+    </div>
+  `;
+}
+
+function renderP2PModeConfig(state: MenuState): string {
+  const {
+    settings,
+    p2pSnapshot,
+    p2pLaps,
+    p2pAiCount,
+    p2pNoContact,
+    p2pVisibility,
+    p2pRegion,
+    p2pPublicLobbies,
+    p2pScanning,
+    p2pScanStatus,
+    tracks,
+  } = state;
   const p2pActionsHtml =
     p2pSnapshot.role !== 'idle'
       ? `<button type="button" class="btn btn-primary" data-open-p2p-lobby>OPEN LOBBY (${escapeHtml(p2pSnapshot.roomId)})</button>`
       : `
-        <button type="button" class="btn btn-bsky" data-host-p2p-atproto>HOST ATPROTO</button>
+        <button type="button" class="btn btn-primary" data-p2p-quickplay ${p2pScanning ? 'disabled' : ''}>QUICK PLAY</button>
+        <button type="button" class="btn btn-bsky" data-host-p2p-atproto>HOST ROOM</button>
         <button type="button" class="btn" data-host-p2p-manual>DIRECT CODE</button>
       `;
   return `
     <div class="mode-compact-block">
-      <div class="quick-config two-col">
+      <div class="quick-config">
         ${renderRaceCcSelect(settings.raceCc)}
         <label for="menu-p2p-laps">
           <span>LAPS</span>
@@ -298,10 +377,30 @@ function renderP2PModeConfig(
             <option value="ghost" ${p2pNoContact ? 'selected' : ''}>GHOST</option>
           </select>
         </label>
+        <label for="menu-p2p-vis">
+          <span>VISIBILITY</span>
+          <select id="menu-p2p-vis" name="p2pVisibility" data-p2p-visibility>
+            <option value="public" ${p2pVisibility === 'public' ? 'selected' : ''}>PUBLIC</option>
+            <option value="followers" ${p2pVisibility === 'followers' ? 'selected' : ''}>FOLLOWERS</option>
+            <option value="mutuals" ${p2pVisibility === 'mutuals' ? 'selected' : ''}>MUTUALS</option>
+            <option value="unlisted" ${p2pVisibility === 'unlisted' ? 'selected' : ''}>UNLISTED</option>
+          </select>
+        </label>
+        <label for="menu-p2p-region">
+          <span>REGION</span>
+          <select id="menu-p2p-region" name="p2pRegion" data-p2p-region>
+            <option value="global" ${p2pRegion === 'global' ? 'selected' : ''}>ALL REGIONS</option>
+            <option value="na-east" ${p2pRegion === 'na-east' ? 'selected' : ''}>NA EAST</option>
+            <option value="na-west" ${p2pRegion === 'na-west' ? 'selected' : ''}>NA WEST</option>
+            <option value="eu-west" ${p2pRegion === 'eu-west' ? 'selected' : ''}>EU WEST</option>
+            <option value="ap-east" ${p2pRegion === 'ap-east' ? 'selected' : ''}>ASIA-PAC</option>
+          </select>
+        </label>
       </div>
       <div class="p2p-menu-actions">${p2pActionsHtml}</div>
+      ${renderSkyMatchBrowserSection(p2pPublicLobbies, tracks, p2pScanning, p2pScanStatus)}
       <div class="import-row">
-        <input id="menu-p2p-join" name="p2pJoin" type="text" aria-label="Paste live race invite URL or direct offer code" placeholder="Paste #race=at://... or BSCR1:... to join" data-p2p-join-input autocomplete="off" data-bwignore="true" />
+        <input id="menu-p2p-join" name="p2pJoin" type="text" aria-label="Paste live SkyMatch invite URL or direct offer code" placeholder="Paste #match=at://... or SKM1:... to join" data-p2p-join-input autocomplete="off" data-bwignore="true" />
         <button type="button" class="btn btn-primary" data-p2p-join-btn>JOIN</button>
       </div>
       <div class="import-feedback" role="status" data-p2p-join-status></div>
@@ -342,13 +441,7 @@ function renderModeConfigHtml(
     case 'split-screen':
       return renderSplitScreenConfig(state.settings, state.splitAiCount);
     case 'online-p2p':
-      return renderP2PModeConfig(
-        state.settings,
-        state.p2pSnapshot,
-        state.p2pLaps,
-        state.p2pAiCount,
-        state.p2pNoContact,
-      );
+      return renderP2PModeConfig(state);
     default:
       return '';
   }
@@ -595,7 +688,7 @@ function bindP2PJoinControls(container: HTMLElement, callbacks: MenuCallbacks): 
   p2pJoinBtn.addEventListener('click', async () => {
     const val = p2pJoinInput.value.trim();
     if (!val) {
-      p2pJoinStatus.textContent = 'Paste a #race=at://... invite URL or BSCR1:... code first.';
+      p2pJoinStatus.textContent = 'Paste a #match=at://... invite URL or SKM1:... code first.';
       p2pJoinStatus.dataset.state = 'err';
       return;
     }
@@ -710,6 +803,10 @@ function bindDockEvents(
       );
     });
   });
+  bindP2PDockControls(container, callbacks);
+}
+
+function bindP2PDockControls(container: HTMLElement, callbacks: MenuCallbacks): void {
   container.querySelector<HTMLSelectElement>('[data-p2p-ai]')?.addEventListener('change', (e) => {
     callbacks.onChangeP2PAi(Number((e.target as HTMLSelectElement).value));
   });
@@ -721,6 +818,28 @@ function bindDockEvents(
     ?.addEventListener('change', (e) => {
       callbacks.onChangeP2PNoContact((e.target as HTMLSelectElement).value === 'ghost');
     });
+  container
+    .querySelector<HTMLSelectElement>('[data-p2p-visibility]')
+    ?.addEventListener('change', (e) => {
+      callbacks.onChangeP2PVisibility((e.target as HTMLSelectElement).value as LobbyVisibility);
+    });
+  container
+    .querySelector<HTMLSelectElement>('[data-p2p-region]')
+    ?.addEventListener('change', (e) => {
+      callbacks.onChangeP2PRegion((e.target as HTMLSelectElement).value);
+    });
+  container
+    .querySelector('[data-p2p-quickplay]')
+    ?.addEventListener('click', () => callbacks.onQuickPlayP2P());
+  container
+    .querySelector('[data-skymatch-scan]')
+    ?.addEventListener('click', () => callbacks.onScanP2PLobbies());
+  container.querySelectorAll<HTMLButtonElement>('[data-p2p-join-room]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const uri = btn.dataset.p2pJoinRoom;
+      if (uri) callbacks.onJoinPublicLobby(uri);
+    });
+  });
   container
     .querySelector('[data-host-p2p-atproto]')
     ?.addEventListener('click', () => callbacks.onHostP2PAtproto());

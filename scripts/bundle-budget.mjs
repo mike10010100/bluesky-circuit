@@ -44,7 +44,8 @@ const FORBIDDEN_IN_ENTRY_JS = [
   { label: 'ui/trackForge.ts', needle: 'TRACK FORGE STUDIO' },
   { label: 'ui/controlsDialog.ts', needle: 'PS5 HAPTICS LAB' },
   { label: 'input/dualsenseTriggers.ts', needle: 'DualSense Edge' },
-  { label: 'net/p2pSession.ts', needle: 'Publishing live lobby to your Bluesky PDS' },
+  { label: 'net/p2pSession.ts', needle: 'Only the room host can start the live race' },
+  { label: '@mike10010100/skymatch', needle: 'com.mike10010100.skymatch.lobby' },
   { label: 'ui/dialogs.ts', needle: 'LEADERBOARD & GHOSTS' },
   { label: 'render/stuntMesh.ts', needle: 'buildStuntTrackVisuals' },
 ];

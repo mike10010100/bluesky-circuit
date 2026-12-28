@@ -1,6 +1,4 @@
-import { sanitizeRaceCc } from '../sim/surface';
-import type { Difficulty, RaceCc } from '../sim/types';
-import { sanitizeBlueskyAvatarUrl, sanitizeHandleText } from '../storage/atprotoAuth';
+import { isNewerSeq16 as skymatchIsNewerSeq16 } from '@mike10010100/skymatch';
 import {
   crc32,
   deflateRaw,
@@ -8,11 +6,16 @@ import {
   inflateRawBounded,
   toBase64Url,
 } from '../sim/codecUtils';
+import { sanitizeRaceCc } from '../sim/surface';
+import type { Difficulty, RaceCc } from '../sim/types';
+import { sanitizeBlueskyAvatarUrl, sanitizeHandleText } from '../storage/atprotoAuth';
 
 export const TELEMETRY_MAGIC = 0xb5;
 export const TELEMETRY_BYTES = 48;
 export const P2P_OFFER_PREFIX = 'BSCR1:';
 export const P2P_ANSWER_PREFIX = 'BSCA1:';
+export const SKYMATCH_OFFER_PREFIX = 'SKM1:';
+export const SKYMATCH_ANSWER_PREFIX = 'SKMA1:';
 
 export interface TelemetryPacket {
   slot: number; // 0..7 human slot index
@@ -46,6 +49,8 @@ export interface P2PPeerSummary {
   carId: string;
   ready: boolean;
   rttMs: number;
+  jitterMs?: number;
+  packetLoss?: number;
   isHost: boolean;
   connected: boolean;
 }
@@ -53,6 +58,8 @@ export interface P2PPeerSummary {
 export interface P2PLobbyConfig {
   roomId: string;
   trackId: string;
+  trackUri?: string;
+  trackShareCode?: string;
   laps: number;
   aiCount: number;
   difficulty: Difficulty;
@@ -64,6 +71,8 @@ export interface P2PLobbyConfig {
 export interface P2PRaceStartPayload {
   roomId: string;
   trackId: string;
+  trackUri?: string;
+  trackShareCode?: string;
   laps: number;
   aiCount: number;
   difficulty: Difficulty;
@@ -81,60 +90,6 @@ export interface P2PRaceStartPayload {
     isHost: boolean;
   }>;
 }
-
-export type P2PControlMessage =
-  | {
-      type: 'hello';
-      peerId: string;
-      handle: string;
-      did?: string;
-      avatar?: string;
-      carId: string;
-    }
-  | {
-      type: 'lobby_state';
-      config: P2PLobbyConfig;
-      peers: P2PPeerSummary[];
-      yourSlot: number;
-    }
-  | {
-      type: 'peer_update';
-      carId: string;
-      ready: boolean;
-      handle?: string;
-    }
-  | {
-      type: 'ping';
-      t0: number;
-      hostNow: number;
-    }
-  | {
-      type: 'pong';
-      t0: number;
-      peerNow: number;
-    }
-  | {
-      type: 'start_race';
-      payload: P2PRaceStartPayload;
-    }
-  | {
-      type: 'finish_report';
-      slot: number;
-      finishTimeMs: number;
-      bestLapMs: number | null;
-    }
-  | {
-      type: 'bump';
-      fromSlot: number;
-      targetSlot: number;
-      dVa: number;
-      dVr: number;
-      dYaw: number;
-      hitMag: number;
-    }
-  | {
-      type: 'return_lobby';
-    };
 
 export interface ManualSignalEnvelope {
   v: 1;
@@ -261,11 +216,11 @@ export function decodeTelemetryPacket(raw: ArrayBuffer | Uint8Array): TelemetryP
 }
 
 /**
- * Wrap-safe 16-bit sequence comparison: returns true if `nextSeq` is strictly newer than `prevSeq`.
+ * Wrap-safe 16-bit sequence comparison (powered by `@mike10010100/skymatch`):
+ * returns true if `nextSeq` is strictly newer than `prevSeq`.
  */
 export function isNewerSeq16(nextSeq: number, prevSeq: number): boolean {
-  const diff = (nextSeq - prevSeq) & 0xffff;
-  return diff > 0 && diff < 0x8000;
+  return skymatchIsNewerSeq16(nextSeq, prevSeq);
 }
 
 // ==================== COMPRESSED MANUAL INVITE CODE (BSCR1: / BSCA1:) ====================
@@ -370,7 +325,7 @@ export async function decodeManualSignalCode(rawInput: string): Promise<ManualSi
   };
 }
 
-// ==================== HASH ROUTING HELPERS (#race=...) ====================
+// ==================== HASH ROUTING HELPERS (#match=... & legacy #race=...) ====================
 
 export type RaceInviteHashTarget =
   { kind: 'aturi'; value: string } | { kind: 'code'; value: string };
@@ -386,15 +341,21 @@ export function buildCodeRaceInviteUrl(offerCode: string, baseHref?: string): st
   const base = (
     baseHref ?? (typeof window !== 'undefined' ? window.location.href : 'http://127.0.0.1:5173/')
   ).split('#')[0];
-  return `${base}#race=${offerCode}`;
+  const key =
+    offerCode.startsWith(SKYMATCH_OFFER_PREFIX) || offerCode.startsWith(SKYMATCH_ANSWER_PREFIX)
+      ? 'match'
+      : 'race';
+  return `${base}#${key}=${offerCode}`;
 }
 
 export function extractRaceInviteFromHash(hash: string): RaceInviteHashTarget | null {
   if (!hash) return null;
-  const mCode = hash.match(/(?:^|[#&])race=((?:BSCR1:|BSCA1:)[A-Za-z0-9_-]+)/);
+  const mCode = hash.match(
+    /(?:^|[#&])(?:match|race)=((?:SKM1:|SKMA1:|BSCR1:|BSCA1:)[A-Za-z0-9_-]+)/,
+  );
   if (mCode) return { kind: 'code', value: mCode[1] };
 
-  const mAt = hash.match(/(?:^|[#&])race=(at:\/\/[^\s&#]+)/);
+  const mAt = hash.match(/(?:^|[#&])(?:match|race)=(at:\/\/[^\s&#]+)/);
   if (mAt) {
     try {
       return { kind: 'aturi', value: decodeURIComponent(mAt[1]) };
@@ -402,7 +363,7 @@ export function extractRaceInviteFromHash(hash: string): RaceInviteHashTarget | 
       return { kind: 'aturi', value: mAt[1] };
     }
   }
-  const mEncAt = hash.match(/(?:^|[#&])race=(at%3A%2F%2F[^\s&#]+)/i);
+  const mEncAt = hash.match(/(?:^|[#&])(?:match|race)=(at%3A%2F%2F[^\s&#]+)/i);
   if (mEncAt) {
     try {
       return { kind: 'aturi', value: decodeURIComponent(mEncAt[1]) };

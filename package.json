@@ -33,6 +33,7 @@
   },
   "dependencies": {
     "@atproto/oauth-client-browser": "^0.6.2",
+    "@mike10010100/skymatch": "file:../skymatch",
     "three": "^0.172.0"
   },
   "devDependencies": {

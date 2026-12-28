@@ -1,10 +1,11 @@
+import type { LobbyVisibility } from '@mike10010100/skymatch';
 import { ALL_CARS } from '../content/cars';
 import { ALL_TRACKS } from '../content/tracks';
 import type { P2PRaceSession, P2PSessionSnapshot } from '../net/p2pSession';
 import type { P2PRaceStartPayload } from '../net/protocol';
 import type { RemoteCarInterpolator } from '../net/remoteInterpolator';
 import type { RaceSimulation } from '../sim/raceState';
-import type { RaceCc } from '../sim/types';
+import type { RaceCc, TrackDefinition } from '../sim/types';
 import type { AtprotoAuthManager } from '../storage/atprotoAuth';
 import type { ClientAtprotoOptions } from '../storage/atprotoLeaderboard';
 import * as dialogs from '../ui/dialogs';
@@ -18,6 +19,8 @@ export interface P2PControllerHost {
   auth: AtprotoAuthManager;
   injectedEndpoints?: ClientAtprotoOptions & { drandBaseUrl?: string; refereeUrl?: string };
   getActiveDriverHandle: () => string;
+  getAllAvailableTracks: () => TrackDefinition[];
+  resolveTrackById: (id: string) => TrackDefinition;
   getSim: () => RaceSimulation | null;
   setLapToast: (text: string, kind: 'info' | 'ok' | 'err', durationMs?: number) => void;
   refreshMenu: () => void;
@@ -41,6 +44,8 @@ function buildP2PLobbyRenderKey(
   return [
     snapshot.role,
     snapshot.roomId,
+    snapshot.visibility,
+    snapshot.region,
     snapshot.lobbyUri ?? '',
     snapshot.inviteUrl ?? '',
     snapshot.manualOfferCode ?? '',
@@ -73,6 +78,7 @@ export class P2PController {
   private telemetryRxCount = 0;
   private lastLobbyRenderKey = '';
   private finishSent = false;
+  private browserSubscribed = false;
 
   constructor(host: P2PControllerHost) {
     this.host = host;
@@ -101,6 +107,8 @@ export class P2PController {
       difficulty: state.settings.difficulty,
       raceCc: state.settings.raceCc,
       noContact: state.p2pNoContact,
+      visibility: state.p2pVisibility,
+      region: state.p2pRegion,
     });
   }
 
@@ -116,7 +124,7 @@ export class P2PController {
   getHudBadge(isOnlineP2PMode: boolean): string | null {
     if (!isOnlineP2PMode || !this.p2p?.isActive()) return null;
     const snap = this.p2p.getSnapshot();
-    return `ONLINE P2P · ${snap.connectedPeerCount + 1} RACERS · ${snap.config.noContact ? 'NO-CONTACT · ' : ''}${snap.averageRttMs || 1}ms RTT`;
+    return `SKYMATCH P2P · ${snap.connectedPeerCount + 1} RACERS · ${snap.config.noContact ? 'NO-CONTACT · ' : ''}${snap.averageRttMs || 1}ms RTT`;
   }
 
   resetForRace(): void {
@@ -128,10 +136,15 @@ export class P2PController {
 
   updateConfigIfHost(patch: {
     trackId?: string;
+    trackName?: string;
+    trackUri?: string;
+    trackShareCode?: string;
     aiCount?: number;
     laps?: number;
     noContact?: boolean;
     raceCc?: RaceCc;
+    visibility?: LobbyVisibility;
+    region?: string;
   }): void {
     if (this.p2p?.getRole() === 'host') {
       this.p2p.updateLobbyConfig(patch);
@@ -157,13 +170,19 @@ export class P2PController {
 
   private buildHostRoomOptions() {
     const { state } = this.host;
+    const tr = this.host.resolveTrackById(state.selectedTrackId);
     return {
-      trackId: state.selectedTrackId,
+      trackId: tr.id,
+      trackName: tr.name,
+      trackUri: tr.atUri,
+      trackShareCode: tr.isCustom ? tr.shareCode : undefined,
       laps: state.p2pLaps,
       aiCount: state.p2pAiCount,
       difficulty: state.settings.difficulty,
       raceCc: state.settings.raceCc,
       noContact: state.p2pNoContact,
+      visibility: state.p2pVisibility,
+      region: state.p2pRegion,
       carId: state.selectedCarId,
       handleFallback: this.host.getActiveDriverHandle(),
     };
@@ -177,7 +196,7 @@ export class P2PController {
         import('../net/remoteInterpolator'),
       ])
         .then(([{ P2PRaceSession }, { RemoteCarInterpolator }]) => {
-          this.remoteInterpolator = new RemoteCarInterpolator();
+          this.remoteInterpolator = new RemoteCarInterpolator('adaptive', 220);
           const session = new P2PRaceSession(
             this.host.auth,
             {
@@ -225,6 +244,17 @@ export class P2PController {
               iceServers: this.host.injectedEndpoints?.iceServers,
             },
           );
+          if (!this.browserSubscribed) {
+            this.browserSubscribed = true;
+            session.lobbyBrowser.subscribe(() => {
+              this.host.state.p2pPublicLobbies = session.getDiscoveredLobbies(
+                this.host.state.p2pRegion,
+              );
+              if (this.host.state.mode === 'menu' && this.host.state.gameMode === 'online-p2p') {
+                this.host.refreshMenu();
+              }
+            });
+          }
           this.p2p = session;
           return session;
         })
@@ -254,11 +284,12 @@ export class P2PController {
       return;
     }
     this.lastLobbyRenderKey = renderKey;
+    const availableTracks = this.host.getAllAvailableTracks();
     dialogs.renderP2PLobbyDialog(
       dom.p2pBody,
       {
         snapshot,
-        tracks: ALL_TRACKS,
+        tracks: availableTracks.length > 0 ? availableTracks : ALL_TRACKS,
         cars: ALL_CARS,
         atprotoSession: this.host.auth.getSession(),
         localCarId: state.selectedCarId,
@@ -279,14 +310,14 @@ export class P2PController {
           } catch (err) {
             return {
               ok: false,
-              message: err instanceof Error ? err.message : 'Invalid BSCA1 answer code',
+              message: err instanceof Error ? err.message : 'Invalid SKMA1 answer code',
             };
           }
         },
         onPostInviteToBluesky: async (inviteUrl) => {
           try {
             const snap = this.getSnapshot();
-            const tr = ALL_TRACKS.find((t) => t.id === snap.config.trackId);
+            const tr = this.host.resolveTrackById(snap.config.trackId);
             const posted = await this.host.auth.postRaceInviteToBluesky({
               trackName: tr?.name ?? snap.config.trackId,
               laps: snap.config.laps,
@@ -328,11 +359,72 @@ export class P2PController {
     );
   }
 
+  async scanPublicLobbies(): Promise<void> {
+    const { state } = this.host;
+    state.p2pScanning = true;
+    state.p2pScanStatus = 'Scanning Bluesky Relay & Jetstream for live SkyMatch rooms...';
+    if (state.mode === 'menu') this.host.refreshMenu();
+    try {
+      const p2p = await this.ensureSession();
+      const lobbies = await p2p.scanPublicLobbies(state.p2pRegion);
+      state.p2pPublicLobbies = lobbies;
+      state.p2pScanStatus =
+        lobbies.length > 0
+          ? `${lobbies.length} live room${lobbies.length === 1 ? '' : 's'} discovered via SkyMatch`
+          : 'No open public rooms right now — hit QUICK PLAY or HOST ROOM!';
+    } catch (err) {
+      state.p2pScanStatus =
+        err instanceof Error ? `Scan failed: ${err.message}` : 'Could not scan public rooms';
+    } finally {
+      state.p2pScanning = false;
+      if (state.mode === 'menu') this.host.refreshMenu();
+    }
+  }
+
+  async runQuickPlay(): Promise<void> {
+    const { dom, state } = this.host;
+    if (!this.host.auth.isSignedIn()) {
+      state.statusBanner =
+        'Sign in with Bluesky for 1-click SkyMatch Quick Play (or use Direct Code!).';
+      this.host.refreshMenu();
+      await this.host.openAuthDialog();
+      return;
+    }
+    try {
+      const p2p = await this.ensureSession();
+      state.p2pScanning = true;
+      state.p2pScanStatus = 'SkyMatch Quick Play: searching open rooms (3s DID auto-merge)...';
+      this.host.refreshMenu();
+      this.openDialog();
+      const res = await p2p.runQuickPlay(this.buildHostRoomOptions());
+      state.p2pScanStatus =
+        res.action === 'joined_existing'
+          ? `Quick Play matched @${res.lobby?.record.hostHandle ?? 'host'}!`
+          : res.action === 'merged_into_peer'
+            ? `Auto-merged into @${res.lobby?.record.hostHandle ?? 'host'}'s room!`
+            : 'Opened public Quick Play room — awaiting racers on Jetstream!';
+    } catch (err) {
+      state.statusBanner = err instanceof Error ? err.message : 'Quick Play failed';
+      if (dom.p2pDialog.open) dom.p2pDialog.close();
+    } finally {
+      state.p2pScanning = false;
+      if (state.mode === 'menu') this.host.refreshMenu();
+    }
+  }
+
+  async joinPublicLobby(lobbyUri: string): Promise<void> {
+    const res = await this.joinInput(lobbyUri);
+    if (!res.ok) {
+      this.host.state.statusBanner = res.message;
+      if (this.host.state.mode === 'menu') this.host.refreshMenu();
+    }
+  }
+
   async hostAtproto(): Promise<void> {
     const { dom, state } = this.host;
     if (!this.host.auth.isSignedIn()) {
       state.statusBanner =
-        'Sign in with Bluesky for 1-click ATProto Jetstream lobbies (or use Host Direct Code!).';
+        'Sign in with Bluesky for 1-click SkyMatch ATProto lobbies (or use Direct Code!).';
       this.host.refreshMenu();
       await this.host.openAuthDialog();
       return;
@@ -342,7 +434,7 @@ export class P2PController {
       this.openDialog();
       await p2p.hostAtprotoLobby(this.buildHostRoomOptions());
     } catch (err) {
-      state.statusBanner = err instanceof Error ? err.message : 'Failed hosting ATProto P2P room';
+      state.statusBanner = err instanceof Error ? err.message : 'Failed hosting SkyMatch P2P room';
       if (dom.p2pDialog.open) dom.p2pDialog.close();
       this.host.refreshMenu();
     }
@@ -368,10 +460,10 @@ export class P2PController {
       const trimmed = rawInput.trim();
       const { extractRaceInviteFromHash } = await import('../net/protocol');
       const target = extractRaceInviteFromHash(
-        trimmed.includes('#') ? trimmed.slice(trimmed.indexOf('#')) : `#race=${trimmed}`,
+        trimmed.includes('#') ? trimmed.slice(trimmed.indexOf('#')) : `#match=${trimmed}`,
       );
       if (!target) {
-        return { ok: false, message: 'Paste a #race=at://... invite link or BSCR1:... code.' };
+        return { ok: false, message: 'Paste a #match=at://... invite link or SKM1:... code.' };
       }
 
       state.gameMode = 'online-p2p';
@@ -381,7 +473,7 @@ export class P2PController {
           await this.host.openAuthDialog();
           return {
             ok: false,
-            message: 'Sign in with Bluesky to join an ATProto at:// live lobby.',
+            message: 'Sign in with Bluesky to join a SkyMatch ATProto live lobby.',
           };
         }
         const p2p = await this.ensureSession();
@@ -390,7 +482,7 @@ export class P2PController {
           carId: state.selectedCarId,
           handleFallback: this.host.getActiveDriverHandle(),
         });
-        return { ok: true, message: 'ATProto WebRTC handshake started!' };
+        return { ok: true, message: 'SkyMatch ATProto WebRTC handshake started!' };
       }
 
       const p2p = await this.ensureSession();
@@ -399,7 +491,7 @@ export class P2PController {
         carId: state.selectedCarId,
         handleFallback: this.host.getActiveDriverHandle(),
       });
-      return { ok: true, message: 'Answer code ready! Send BSCA1:... back to the host.' };
+      return { ok: true, message: 'Answer code ready! Send SKMA1:... back to the host.' };
     } catch (err) {
       return { ok: false, message: err instanceof Error ? err.message : 'Failed joining P2P room' };
     }

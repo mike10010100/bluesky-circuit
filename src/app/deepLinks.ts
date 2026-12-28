@@ -103,7 +103,8 @@ async function handleRaceInviteUrlHash(
     } catch {
       // ignore
     }
-    ctx.state.statusBanner = 'Sign in with Bluesky to auto-join the live #race=at://... P2P lobby!';
+    ctx.state.statusBanner =
+      'Sign in with Bluesky to auto-join the live SkyMatch #match=at://... P2P lobby!';
     ctx.refreshMenu();
     return;
   }
@@ -153,7 +154,7 @@ export async function checkAppUrlHash(ctx: DeepLinkContext): Promise<void> {
     await handleTrackUrlHash(ctx, hash);
     return;
   }
-  if (/(?:^|[#&])race=/.test(hash)) {
+  if (/(?:^|[#&])(?:match|race)=/.test(hash)) {
     const { extractRaceInviteFromHash } = await import('../net/protocol');
     const raceInvite = extractRaceInviteFromHash(hash);
     if (raceInvite) {

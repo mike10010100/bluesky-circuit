@@ -549,7 +549,7 @@ function renderP2PHostAtprotoBox(
   if (snapshot.role !== 'host' || !snapshot.lobbyUri || !snapshot.inviteUrl) return '';
   return `
     <div class="ghost-section">
-      <div class="ghost-label">1-CLICK ATPROTO LIVE INVITE LINK (ZERO SERVER · JETSTREAM)</div>
+      <div class="ghost-label">1-CLICK SKYMATCH LIVE INVITE LINK (ZERO SERVER · ATPROTO JETSTREAM)</div>
       <div class="copy-row">
         <input id="p2p-atproto-url" type="text" readonly value="${escapeAttr(snapshot.inviteUrl)}" aria-label="Live race invite link" />
         <span class="copy">
@@ -579,7 +579,7 @@ function renderP2PHostManualBox(snapshot: P2PSessionSnapshot): string {
         </span>
       </div>
       <div class="import-row">
-        <input id="p2p-answer-input" name="p2pAnswer" type="text" aria-label="Guest WebRTC Answer Code" placeholder="Paste friend's BSCA1:... Answer code here" data-p2p-answer-input autocomplete="off" data-bwignore="true" />
+        <input id="p2p-answer-input" name="p2pAnswer" type="text" aria-label="Guest WebRTC Answer Code" placeholder="Paste friend's SKMA1:... Answer code here" data-p2p-answer-input autocomplete="off" data-bwignore="true" />
         <button type="button" class="btn btn-primary" data-p2p-accept-answer>CONNECT</button>
       </div>
       <div class="import-feedback" role="status" data-p2p-answer-status></div>
@@ -588,9 +588,9 @@ function renderP2PHostManualBox(snapshot: P2PSessionSnapshot): string {
   return `
     <div class="ghost-section">
       <div class="ghost-toolbar">
-        <span class="ghost-label">DIRECT INVITE CODE (WORKS WITHOUT BLUESKY LOGIN)</span>
+        <span class="ghost-label">DIRECT INVITE CODE (SKM1 / SKMA1 · WORKS WITHOUT BLUESKY LOGIN)</span>
         <button type="button" class="hud-chip-btn" data-p2p-gen-offer>
-          ${snapshot.manualOfferCode ? 'REGENERATE OFFER' : '+ GENERATE BSCR1 CODE'}
+          ${snapshot.manualOfferCode ? 'REGENERATE OFFER' : '+ GENERATE SKM1 CODE'}
         </button>
       </div>
       ${offerFields}
@@ -655,7 +655,7 @@ function bindP2PLobbyEvents(
     ansBtn.addEventListener('click', async () => {
       const code = ansInput.value.trim();
       if (!code) {
-        ansStatus.textContent = 'Paste your friend’s BSCA1:... Answer code first.';
+        ansStatus.textContent = 'Paste your friend’s SKMA1:... Answer code first.';
         ansStatus.dataset.state = 'err';
         return;
       }
@@ -744,7 +744,9 @@ export function renderP2PLobbyDialog(
       <div>
         <strong>ROOM ${escapeHtml(snapshot.roomId || '---')}</strong>
         <span class="pill">${roleLabel}</span>
-        <span class="pill ${connectedOthers > 0 ? 'pill-live' : ''}">${connectedOthers > 0 ? `P2P CONNECTED · ${snapshot.averageRttMs || 1}ms RTT` : 'AWAITING PEERS'}</span>
+        <span class="pill">${escapeHtml(snapshot.visibility.toUpperCase())}</span>
+        <span class="pill">${escapeHtml(snapshot.region.toUpperCase())}</span>
+        <span class="pill ${connectedOthers > 0 ? 'pill-live' : ''}">${connectedOthers > 0 ? `SKYMATCH LIVE · ${snapshot.averageRttMs || 1}ms RTT` : 'AWAITING PEERS'}</span>
       </div>
       <div class="p2p-room-meta">
         <span>${escapeHtml(track.name)} · ${RACE_CC_META[sanitizeRaceCc(snapshot.config.raceCc)].shortLabel} · ${snapshot.config.laps} LAPS · ${aiMeta} · ${contactMeta}</span>

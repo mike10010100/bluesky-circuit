@@ -340,7 +340,15 @@ class BlueSkyCircuitApp {
             ensureHaptics: () => this.subsystems.ensureHaptics(),
             openControls: (tab, ret) => this.openControls(tab, ret),
             openTrackForge: (track) => this.openTrackForge(track),
-            onP2PTrackChanged: (trackId) => this.p2pCtrl?.updateConfigIfHost({ trackId }),
+            onP2PTrackChanged: (trackId) => {
+              const tr = this.resolveTrackById(trackId);
+              this.p2pCtrl?.updateConfigIfHost({
+                trackId: tr.id,
+                trackName: tr.name,
+                trackUri: tr.atUri,
+                trackShareCode: tr.isCustom ? tr.shareCode : undefined,
+              });
+            },
             onP2PCarChanged: (carId) => this.p2pCtrl?.updateLocalCarIfActive(carId),
             onPendingRaceUriAfterAuth: () => {
               if (!this.state.pendingRaceAtUri) return;
@@ -374,6 +382,8 @@ class BlueSkyCircuitApp {
             auth: this.auth,
             injectedEndpoints: this.injectedEndpoints,
             getActiveDriverHandle: () => this.activeDriverHandle(),
+            getAllAvailableTracks: () => this.getAllAvailableTracks(),
+            resolveTrackById: (id) => this.resolveTrackById(id),
             getSim: () => this.sim,
             setLapToast: (text, kind, durationMs) => this.setLapToast(text, kind, durationMs),
             refreshMenu: () => this.refreshMenu(),
@@ -760,6 +770,8 @@ class BlueSkyCircuitApp {
         difficulty: state.settings.difficulty,
         raceCc: state.settings.raceCc,
         noContact: state.p2pNoContact,
+        visibility: state.p2pVisibility,
+        region: state.p2pRegion,
       });
 
     renderMainMenu(
@@ -789,6 +801,11 @@ class BlueSkyCircuitApp {
         p2pAiCount: state.p2pAiCount,
         p2pLaps: state.p2pLaps,
         p2pNoContact: state.p2pNoContact,
+        p2pVisibility: state.p2pVisibility,
+        p2pRegion: state.p2pRegion,
+        p2pPublicLobbies: state.p2pPublicLobbies,
+        p2pScanning: state.p2pScanning,
+        p2pScanStatus: state.p2pScanStatus,
         dailyChallenge: this.dailyChallenge,
         statusBanner: state.statusBanner,
       },
@@ -842,6 +859,22 @@ class BlueSkyCircuitApp {
           this.p2pCtrl?.updateConfigIfHost({ noContact });
           this.refreshMenu();
         },
+        onChangeP2PVisibility: (visibility) => {
+          state.p2pVisibility = visibility;
+          this.p2pCtrl?.updateConfigIfHost({ visibility });
+          this.refreshMenu();
+        },
+        onChangeP2PRegion: (region) => {
+          state.p2pRegion = region;
+          this.p2pCtrl?.updateConfigIfHost({ region });
+          if (this.p2pCtrl?.session) {
+            state.p2pPublicLobbies = this.p2pCtrl.session.getDiscoveredLobbies(region);
+          }
+          this.refreshMenu();
+        },
+        onQuickPlayP2P: () => void this.ensureP2P().then((p) => p.runQuickPlay()),
+        onScanP2PLobbies: () => void this.ensureP2P().then((p) => p.scanPublicLobbies()),
+        onJoinPublicLobby: (uri) => void this.ensureP2P().then((p) => p.joinPublicLobby(uri)),
         onHostP2PAtproto: () => void this.ensureP2P().then((p) => p.hostAtproto()),
         onHostP2PManual: () => void this.ensureP2P().then((p) => p.hostManual()),
         onJoinP2PInput: async (raw) => (await this.ensureP2P()).joinInput(raw),
@@ -908,7 +941,19 @@ class BlueSkyCircuitApp {
     ]);
     if (!renderer || myLaunchSeq !== this.launchSeq) return;
 
-    const track = ALL_TRACKS.find((t) => t.id === payload.trackId) ?? ALL_TRACKS[0];
+    let track =
+      ALL_TRACKS.find((t) => t.id === payload.trackId) ??
+      this.trackHub.getAllCustomTracks().find((t) => t.id === payload.trackId);
+    if (!track && (payload.trackUri || payload.trackShareCode)) {
+      try {
+        track = await this.trackHub.importTrackFromInput(
+          payload.trackUri ?? payload.trackShareCode ?? '',
+        );
+      } catch {
+        // Fall back to default canonical circuit if custom track unavailable
+      }
+    }
+    track = track ?? ALL_TRACKS[0];
     this.state.selectedTrackId = track.id;
     this.state.selectedCupId = track.cupId;
     this.state.gameMode = 'online-p2p';
