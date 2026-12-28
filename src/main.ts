@@ -1,3 +1,4 @@
+import '@mike10010100/skygame-input/nav.css';
 import './styles/main.css';
 
 import { createInitialAppState, type AppRuntimeState } from './app/appState';

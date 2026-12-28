@@ -4548,59 +4548,21 @@ dialog textarea {
   scroll-margin-bottom: 58px;
 }
 
-body.gamepad-nav-active :focus {
-  outline: 3px solid var(--accent-gold) !important;
-  outline-offset: 2px;
-  box-shadow:
-    0 0 0 5px rgba(0, 229, 255, 0.38),
-    0 0 20px rgba(255, 212, 59, 0.45) !important;
-  border-color: var(--accent-gold) !important;
-}
-
-body.gamepad-nav-active .gp-editing,
-body.gamepad-nav-active .gp-editing:focus {
-  outline: 3px solid var(--accent-cyan) !important;
-  outline-offset: 3px;
-  box-shadow:
-    0 0 0 5px rgba(0, 229, 255, 0.25),
-    0 0 24px rgba(0, 229, 255, 0.85) !important;
-  border-color: var(--accent-cyan) !important;
-  background: rgba(0, 229, 255, 0.16);
+/* Theme overrides for @mike10010100/skygame-input/nav.css */
+:root {
+  --sky-focus-color: var(--accent-gold);
+  --sky-edit-color: var(--accent-cyan);
+  --sky-bar-bg: rgba(5, 13, 32, 0.94);
+  --sky-popup-bg: rgba(5, 14, 28, 0.97);
 }
 
 .gamepad-hint-bar {
-  position: fixed;
   inset: auto auto max(10px, env(safe-area-inset-bottom, 0px)) 50%;
-  margin: 0;
-  transform: translateX(-50%);
-  z-index: 9999;
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 6px;
-  padding: 6px 14px;
-  border-radius: 999px;
-  background: rgba(5, 13, 32, 0.94);
   border: 1.5px solid rgba(0, 229, 255, 0.62);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.65);
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.06em;
-  color: #e2f1ff;
-  pointer-events: none;
-  white-space: nowrap;
-}
-
-body.gamepad-editing-control .gamepad-hint-bar {
-  border-color: rgba(0, 229, 255, 0.95);
-  box-shadow:
-    0 6px 24px rgba(0, 0, 0, 0.65),
-    0 0 22px rgba(0, 229, 255, 0.42);
 }
 
 .gamepad-hint-bar[popover]:not(:popover-open),
-.gamepad-hint-bar.hidden {
+.gamepad-select-popup[popover]:not(:popover-open) {
   display: none;
 }
 
@@ -4608,14 +4570,4 @@ body.gamepad-editing-control .gamepad-hint-bar {
   background: rgba(255, 212, 59, 0.2);
   border: 1px solid rgba(255, 212, 59, 0.65);
   color: #ffe066;
-  border-radius: 4px;
-  padding: 1px 6px;
-  font-size: 10px;
-  font-weight: 900;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-
-.gamepad-hint-bar .ghb-sep {
-  opacity: 0.45;
-  margin: 0 2px;
 }

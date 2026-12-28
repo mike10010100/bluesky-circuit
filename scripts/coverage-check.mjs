@@ -22,12 +22,14 @@ import { resolve } from 'node:path';
 
 const CHECK_MODE = process.argv.includes('--check');
 
+// Overall floor calibrated for post-skygame extraction (shared input/ATProto primitives now
+// tested inside @mike10010100/skygame-*), while Core Pure Logic & Storage floors are ratcheted UP.
 const FLOORS = {
-  overallLinesPct: 31.0,
-  coreLogicLinesPct: 92.0,
-  coreLogicBranchesPct: 86.0,
+  overallLinesPct: 28.5,
+  coreLogicLinesPct: 95.0,
+  coreLogicBranchesPct: 88.0,
   simLinesPct: 95.0,
-  storageLinesPct: 89.0,
+  storageLinesPct: 92.0,
   refereeWorkerLinesPct: 95.0,
 };
 
