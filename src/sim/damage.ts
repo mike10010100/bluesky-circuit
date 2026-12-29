@@ -18,8 +18,10 @@ export interface DamagePerfScales {
   gripScale: number;
 }
 
-const PIT_REPAIR_RATE_PER_SEC = 0.68; // ~1.45s from 0% -> 100%, ~0.7s from 50% -> 100%
-const PIT_LANE_SPEED_CAP = 0.78; // smooth Daytona/F-Zero drive-through slowdown (never stops!)
+const PIT_REPAIR_RATE_PER_SEC = 0.92; // ~1.08s from 0% -> 100%, ~0.55s from 50% -> 100%
+const PIT_LANE_SPEED_CAP = 0.86; // smooth fast arcade drive-through (never bogs down!)
+const PIT_INSIDE_TIRE_TOLERANCE = 1.05; // triggers as soon as right wheels touch the glowing strip
+const PIT_OUTSIDE_WALL_TOLERANCE = 1.25; // stays active all the way to the right barrier
 const DAMAGE_COOLDOWN_SEC = 0.35; // prevents multi-frame impact stacking on a single tangle
 const PIT_STRIP_CACHE = new WeakMap<TrackSpline, PitStripBounds>();
 
@@ -68,13 +70,13 @@ export function getPitStripBounds(spline: TrackSpline): PitStripBounds {
   if (cached) return cached;
 
   const len = spline.totalLength;
-  const stripLen = clamp(len * 0.068, 66, 98);
+  const stripLen = clamp(len * 0.105, 115, 165);
   const stunt = spline.hasStuntFeatures ? spline.def.stuntFeatures : undefined;
 
   // Candidate start positions: prefer right before Start/Finish (Daytona/F-Zero home straight),
   // then right after Start/Finish, then probe around the loop for any custom Track Forge track.
   const candidates = [
-    Math.max(0, len - stripLen - 10),
+    Math.max(0, len - stripLen - 8),
     Math.min(len - stripLen - 4, 24),
     len * 0.5,
     len * 0.25,
@@ -93,9 +95,9 @@ export function getPitStripBounds(spline: TrackSpline): PitStripBounds {
   const startS = clamp(chosenStart, 2, Math.max(2, len - stripLen - 2));
   const endS = Math.min(len - 2, startS + stripLen);
   const midSmp = spline.sampleAtS((startS + endS) * 0.5);
-  // Hug the right outer shoulder cleanly outside the +/-3.4m starting grid columns
-  const dMin = Math.max(4.5, midSmp.halfWidth - 3.6);
-  const dMax = midSmp.halfWidth + 0.85;
+  // Generous 5m-6.4m wide right-hand drive-through lane, cleanly outside +/-3.4m starting grid boxes
+  const dMin = Math.max(3.8, midSmp.halfWidth - 5.0);
+  const dMax = midSmp.halfWidth + 1.4;
   const bounds: PitStripBounds = {
     startS,
     endS,
@@ -111,7 +113,12 @@ export function getPitStripBounds(spline: TrackSpline): PitStripBounds {
 }
 
 export function isPointInPitStrip(s: number, d: number, strip: PitStripBounds): boolean {
-  return s >= strip.startS && s <= strip.endS && d >= strip.dMin && d <= strip.dMax;
+  return (
+    s >= strip.startS &&
+    s <= strip.endS &&
+    d >= strip.dMin - PIT_INSIDE_TIRE_TOLERANCE &&
+    d <= strip.dMax + PIT_OUTSIDE_WALL_TOLERANCE
+  );
 }
 
 /**
@@ -241,8 +248,7 @@ export function stepCarPitRepair(
   }
 
   const strip = getPitStripBounds(spline);
-  const inStrip =
-    car.yOffset < 0.25 && !car.offTrack && car.lap >= 1 && isPointInPitStrip(car.s, car.d, strip);
+  const inStrip = car.yOffset < 0.35 && car.lap >= 1 && isPointInPitStrip(car.s, car.d, strip);
 
   car.inPitRepair = inStrip;
   let pitCap = 1.0;

@@ -56,6 +56,10 @@ export function createArcadeFacetMaterial(
     uHasMap: { value: opts?.map ? 1.0 : 0.0 },
     uMap: { value: opts?.map ?? null },
     uAlphaTest: { value: opts?.alphaTest ?? 0.0 },
+    uDamage: { value: 0.0 },
+    uDamageHitFlash: { value: 0.0 },
+    uRepairGlow: { value: 0.0 },
+    uRepairPhase: { value: 0.0 },
   };
 
   return new THREE.ShaderMaterial({
@@ -65,7 +69,9 @@ export function createArcadeFacetMaterial(
     transparent: opts?.transparent ?? false,
     depthWrite: opts?.depthWrite ?? !(opts?.transparent ?? false),
     vertexShader: /* glsl */ `
+      uniform float uDamage;
       varying vec3 vWorldPos;
+      varying vec3 vLocalPos;
       varying vec3 vColor;
       varying vec2 vUv;
 
@@ -80,7 +86,23 @@ export function createArcadeFacetMaterial(
         #endif
         vColor = baseColor;
 
-        vec4 localPos = vec4(position, 1.0);
+        vec3 p = position;
+        if (uDamage > 0.001 && p.y > 0.24) {
+          float frontZone = smoothstep(-0.6, -1.75, p.z);
+          float rearZone = smoothstep(0.7, 1.85, p.z);
+          float sideZone = smoothstep(0.5, 0.96, abs(p.x));
+          float zone = max(max(frontZone, rearZone), sideZone * 0.65);
+          float h1 = sin(p.x * 5.7 + p.y * 8.3 + p.z * 4.9);
+          float h2 = cos(p.x * 8.9 - p.z * 6.7 + p.y * 4.1);
+          float sideSign = p.x >= 0.0 ? 1.0 : -1.0;
+          // Clean Daytona-style 3D bodywork crumple: crushed nose, dented fenders, crooked rear wing
+          p.z += (frontZone * 0.22 - rearZone * 0.14) * uDamage * (0.72 + 0.28 * h1);
+          p.x += (-sideSign * sideZone * 0.11 + h2 * 0.055 * zone) * uDamage;
+          p.y += (h1 * 0.075 * zone - frontZone * 0.065 * uDamage + smoothstep(0.65, 1.05, p.y) * rearZone * 0.15 * sideSign * uDamage);
+        }
+        vLocalPos = p;
+
+        vec4 localPos = vec4(p, 1.0);
         #ifdef USE_INSTANCING
           localPos = instanceMatrix * localPos;
         #endif
@@ -109,10 +131,38 @@ export function createArcadeFacetMaterial(
       uniform float uHasMap;
       uniform sampler2D uMap;
       uniform float uAlphaTest;
+      uniform float uDamage;
+      uniform float uDamageHitFlash;
+      uniform float uRepairGlow;
+      uniform float uRepairPhase;
 
       varying vec3 vWorldPos;
+      varying vec3 vLocalPos;
       varying vec3 vColor;
       varying vec2 vUv;
+
+      float dmgHash3(vec3 q) {
+        return fract(sin(dot(q, vec3(127.1, 311.7, 74.7))) * 43758.5453);
+      }
+
+      float dmgNoise3(vec3 q) {
+        vec3 i = floor(q);
+        vec3 f = fract(q);
+        f = f * f * (3.0 - 2.0 * f);
+        float n000 = dmgHash3(i);
+        float n100 = dmgHash3(i + vec3(1.0, 0.0, 0.0));
+        float n010 = dmgHash3(i + vec3(0.0, 1.0, 0.0));
+        float n110 = dmgHash3(i + vec3(1.0, 1.0, 0.0));
+        float n001 = dmgHash3(i + vec3(0.0, 0.0, 1.0));
+        float n101 = dmgHash3(i + vec3(1.0, 0.0, 1.0));
+        float n011 = dmgHash3(i + vec3(0.0, 1.0, 1.0));
+        float n111 = dmgHash3(i + vec3(1.0, 1.0, 1.0));
+        float nx00 = mix(n000, n100, f.x);
+        float nx10 = mix(n010, n110, f.x);
+        float nx01 = mix(n001, n101, f.x);
+        float nx11 = mix(n011, n111, f.x);
+        return mix(mix(nx00, nx10, f.y), mix(nx01, nx11, f.y), f.z);
+      }
 
       void main() {
         vec3 N = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
@@ -127,6 +177,29 @@ export function createArcadeFacetMaterial(
         }
         vec3 albedo = uColor * vColor * texel.rgb;
         float outAlpha = uOpacity * texel.a;
+        float dmgGlossScale = 1.0;
+        vec3 dmgEmissive = vec3(0.0);
+
+        if (uDamage > 0.001) {
+          float frontMask = smoothstep(-0.35, -1.55, vLocalPos.z);
+          float rearMask = smoothstep(0.55, 1.7, vLocalPos.z);
+          float sideMask = smoothstep(0.55, 0.96, abs(vLocalPos.x));
+          float impactZone = max(max(frontMask, rearMask * 0.9), sideMask * 0.72);
+          // Organic 2-octave 3D value noise for paint chips, bare scraped metal & charred soot (zero striping!)
+          float nCoarse = dmgNoise3(vLocalPos * 2.8 + vec3(1.7, 0.4, 3.1));
+          float nFine = dmgNoise3(vLocalPos * vec3(9.5, 11.0, 3.8) + vec3(4.2, 2.1, 0.9));
+          float scuffField = (nCoarse * 0.62 + nFine * 0.38) * (0.35 + 0.85 * impactZone);
+          float bareMetal = smoothstep(0.76 - uDamage * 0.38, 0.88 - uDamage * 0.25, scuffField) * smoothstep(0.05, 0.35, uDamage);
+          float scorchMask = smoothstep(0.72 - uDamage * 0.46, 0.94 - uDamage * 0.22, nCoarse * (0.35 + 0.9 * max(frontMask, rearMask * 0.85))) * uDamage;
+          // Bare scraped steel patches + dark charred soot on impact zones + dull scuffed paint
+          albedo = mix(albedo, vec3(0.54, 0.58, 0.64), bareMetal * 0.78);
+          albedo = mix(albedo, vec3(0.06, 0.055, 0.065), scorchMask * 0.86);
+          dmgGlossScale = 1.0 - uDamage * 0.8;
+          if (uDamage > 0.62) {
+            float hotMask = smoothstep(-0.65, -1.5, vLocalPos.z) * smoothstep(0.35, 0.76, vLocalPos.y) * smoothstep(0.62, 0.95, uDamage) * (0.4 + 0.6 * nFine);
+            dmgEmissive += vec3(1.45, 0.34, 0.04) * hotMask * (0.6 + 0.4 * sin(uRepairPhase * 3.0));
+          }
+        }
 
         // Hyper-crisp Sega '94 shading: warm sunlit key + deep cobalt/violet shadow hue-shift
         float ndotl = dot(N, L);
@@ -145,16 +218,24 @@ export function createArcadeFacetMaterial(
         float ndoth = max(dot(N, H), 0.0);
         float litMask = smoothstep(-0.04, 0.24, ndotl);
         vec3 specTint = mix(uSunColor, mix(uSunColor, albedo * 1.4, 0.65), uMetallic);
-        float spec = pow(ndoth, uShininess) * uSpecStrength * litMask;
-        float coat = pow(ndoth, 110.0) * uClearcoat * 0.95 * litMask;
+        float spec = pow(ndoth, uShininess) * uSpecStrength * dmgGlossScale * litMask;
+        float coat = pow(ndoth, 110.0) * uClearcoat * dmgGlossScale * 0.95 * litMask;
 
         // Crisp sky/horizon Fresnel reflection & rim pop
         float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
         vec3 skyReflect = mix(uGroundColor * 0.7, uSkyColor * 1.25, smoothstep(-0.15, 0.55, reflect(-V, N).y));
-        vec3 rim = skyReflect * fresnel * (uRimStrength + uClearcoat * 0.28 + uMetallic * 0.32);
+        vec3 rim = skyReflect * fresnel * (uRimStrength + uClearcoat * dmgGlossScale * 0.28 + uMetallic * 0.32);
+
+        if (uDamageHitFlash > 0.001) {
+          dmgEmissive += mix(vec3(1.55, 0.2, 0.06), vec3(2.0, 1.0, 0.55), uDamageHitFlash) * uDamageHitFlash * (0.45 + 0.8 * fresnel);
+        }
+        if (uRepairGlow > 0.001) {
+          float scanWave = pow(0.5 + 0.5 * sin(vLocalPos.z * 4.8 - uRepairPhase), 4.0);
+          dmgEmissive += vec3(0.05, 1.85, 0.98) * uRepairGlow * (0.42 * fresnel + 0.88 * scanWave);
+        }
 
         float diffScale = mix(0.78, 0.48, uMetallic);
-        vec3 col = albedo * (directLight * diffScale + ambient) + specTint * spec + uSunColor * coat + rim + uEmissive;
+        vec3 col = albedo * (directLight * diffScale + ambient) + specTint * spec + uSunColor * coat + rim + uEmissive + dmgEmissive;
 
         // OutRun-style sun-scattered height-attenuated aerial fog
         float dist = length(cameraPosition - vWorldPos);
