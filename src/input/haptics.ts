@@ -115,10 +115,10 @@ function applyGearShiftHaptics(
 
   const elapsed = Math.max(0, nowMs - mem.shiftStartMs);
   if (mem.shiftKickIsDown) {
-    // Crisp rev-match treble blip
+    // Crisp rev-match blip centered across both grips with subtle right-grip treble edge
     const env = 1 - elapsed / 58;
     acc.weak = Math.max(acc.weak, mem.shiftKickStrength * (0.45 + 0.55 * env));
-    acc.strong = Math.max(acc.strong, mem.shiftKickStrength * 0.52 * env);
+    acc.strong = Math.max(acc.strong, mem.shiftKickStrength * (0.34 + 0.34 * env));
     return;
   }
   // 0..26ms crisp initial strike -> 26..42ms mechanical gap -> 42..95ms clutch lockup settle
@@ -129,7 +129,7 @@ function applyGearShiftHaptics(
     env = 0.68 * (1 - (elapsed - 42) / 53);
   }
   acc.strong = Math.max(acc.strong, mem.shiftKickStrength * env);
-  acc.weak = Math.max(acc.weak, mem.shiftKickStrength * (elapsed <= 26 ? 0.44 : 0.26) * env);
+  acc.weak = Math.max(acc.weak, mem.shiftKickStrength * (elapsed <= 26 ? 0.62 : 0.52) * env);
 }
 
 function applyAirborneLandingAndLapHaptics(
@@ -152,12 +152,12 @@ function applyAirborneLandingAndLapHaptics(
     const elapsed = Math.max(0, nowMs - mem.landingStartMs);
     const env = elapsed < 34 ? 1.0 : Math.pow(1 - (elapsed - 34) / 96, 1.5);
     acc.strong = Math.max(acc.strong, mem.landingKickStrength * env);
-    acc.weak = Math.max(acc.weak, mem.landingKickStrength * (elapsed < 34 ? 0.42 : 0.24) * env);
+    acc.weak = Math.max(acc.weak, mem.landingKickStrength * (elapsed < 34 ? 0.64 : 0.52) * env);
   } else if (!airborne && car.normalLoad > 1.3 && car.speed > 18) {
-    // Banked bowl / valley compression thrum
+    // Banked bowl / valley compression thrum balanced across both grips
     const comp = clamp01((car.normalLoad - 1.3) / 0.5);
     acc.strong = Math.max(acc.strong, comp * 0.4);
-    acc.weak = Math.max(acc.weak, comp * 0.14);
+    acc.weak = Math.max(acc.weak, comp * 0.3);
   }
 
   // Subtle lap-crossing double micro-tap (only when lap increments during live racing)
@@ -192,10 +192,12 @@ function applySurfaceAndCurbHaptics(
       acc.weak = Math.max(acc.weak, gravelWeak);
       acc.strong = Math.max(acc.strong, gravelStrong);
     } else if (car.activeSurface === 'ice' && (car.tireSlip > 0.18 || Math.abs(car.latG) > 0.35)) {
-      // Crystalline high-frequency ice-shaving flutter on right VCA
+      // Crystalline ice-shaving flutter balanced across both grips
       const shimmer = 0.72 + 0.28 * Math.abs(Math.sin(nowMs * 0.12));
       const iceSkid = clamp01(Math.max(car.tireSlip, Math.abs(car.latG) / 2.1));
-      acc.weak = Math.max(acc.weak, (0.14 + iceSkid * 0.34 * (0.4 + 0.6 * speedNorm)) * shimmer);
+      const iceMag = (0.14 + iceSkid * 0.34 * (0.4 + 0.6 * speedNorm)) * shimmer;
+      acc.weak = Math.max(acc.weak, iceMag);
+      acc.strong = Math.max(acc.strong, iceMag * 0.78);
     }
   }
 
@@ -232,14 +234,17 @@ function applySlipDriftAndBoostHaptics(
   speedNorm: number,
   nowMs: number,
 ): void {
-  // 5. Progressive Tire-Slip & Grip-Limit Scrub (modulated edge right before breakaway!)
+  // 5. Progressive Tire-Slip & Grip-Limit Scrub (bilateral from onset so launch/corner slip never feels one-sided!)
   if (!airborne && car.speed > 12 && car.tireSlip > 0.28) {
     const slipFrac = clamp01((car.tireSlip - 0.28) / 0.72);
     const freqMod = 0.9 + 0.1 * Math.sin(nowMs * (0.04 + slipFrac * 0.08));
-    acc.weak = Math.max(acc.weak, (0.14 + slipFrac * 0.58 * (0.4 + 0.6 * speedNorm)) * freqMod);
-    if (slipFrac > 0.32) {
-      acc.strong = Math.max(acc.strong, (slipFrac - 0.32) * 0.48);
-    }
+    const slipWeak = (0.14 + slipFrac * 0.58 * (0.4 + 0.6 * speedNorm)) * freqMod;
+    acc.weak = Math.max(acc.weak, slipWeak);
+    acc.strong = Math.max(
+      acc.strong,
+      slipWeak * 0.78,
+      slipFrac > 0.32 ? (slipFrac - 0.32) * 0.48 : 0,
+    );
   }
 
   // 6. Power-Drift Twin-Motor Slide Hum & Multi-Stage Drift-Exit Boost Ignition Wave
@@ -294,14 +299,17 @@ function applyStuntAndHazardHaptics(
     acc.strong = Math.max(acc.strong, 0.28 * splashWave);
   }
   if (car.onLoop && car.speed > 20) {
-    // Deep centripetal G-compression hum while riding upside-down around a 360° loop!
+    // Deep centripetal G-compression hum balanced across both grips while riding a 360° loop!
     acc.strong = Math.max(acc.strong, 0.34);
-    acc.weak = Math.max(acc.weak, 0.16);
+    acc.weak = Math.max(acc.weak, 0.26);
   }
   if (Math.abs(car.crosswindForce) > 3.5 && car.speed > 16) {
     const gust = clamp01((Math.abs(car.crosswindForce) - 3.5) / 8.0);
     const buff = 0.7 + 0.3 * Math.sin(nowMs * 0.06);
-    acc.weak = Math.max(acc.weak, gust * 0.28 * buff);
+    const windMag = gust * 0.28 * buff;
+    const leftPush = car.crosswindForce > 0;
+    acc.strong = Math.max(acc.strong, windMag * (leftPush ? 0.95 : 0.72));
+    acc.weak = Math.max(acc.weak, windMag * (leftPush ? 0.72 : 0.95));
   }
 }
 
@@ -321,16 +329,20 @@ function applyBrakingAeroAndSpinHaptics(
     acc.weak = Math.max(acc.weak, (0.2 + brakeLoad * 0.38) * absWave);
   }
 
-  // 9. Slipstream Aero Buffet + High-RPM Redline Shift Tickle (strictly zero at normal cruise!)
+  // 9. Slipstream Aero Buffet + High-RPM Redline Engine Pulse (bilateral across both grips; strictly zero at normal cruise!)
   if (car.draftAmount > 0.25 && car.speed > 40) {
     const buffet = 0.72 + 0.28 * Math.sin(nowMs * 0.055);
-    acc.weak = Math.max(acc.weak, car.draftAmount * 0.26 * buffet);
+    const draftMag = car.draftAmount * 0.26 * buffet;
+    acc.weak = Math.max(acc.weak, draftMag);
+    acc.strong = Math.max(acc.strong, draftMag * 0.88);
   }
   const rpmRatio = clamp01((car.rpm - 1800) / Math.max(1000, car.spec.maxRpm - 1800));
   if (!airborne && rpmRatio > 0.91 && car.throttleVisual > 0.55 && car.speed > 20) {
     const redPulse = Math.sin(nowMs * 0.11) > 0 ? 1.0 : 0.25;
     const redStrength = clamp01((rpmRatio - 0.91) / 0.09);
-    acc.weak = Math.max(acc.weak, (0.1 + redStrength * 0.16) * redPulse);
+    const redMag = (0.1 + redStrength * 0.16) * redPulse;
+    acc.strong = Math.max(acc.strong, redMag * 0.92);
+    acc.weak = Math.max(acc.weak, redMag);
   }
 
   // 10. High-Angle Spinout Shudder (PIT maneuver traction break!)
@@ -416,6 +428,14 @@ export function computeCarHaptics(
   applyBrakingAeroAndSpinHaptics(acc, car, airborne, speedNorm, nowMs);
   applyWallAndCollisionHaptics(acc, car, mem, nowMs);
 
+  // DualSense VCAs are isolated per grip: enforce a subtle bilateral coupling floor (>= 50% of the
+  // louder grip) whenever rumble is active so no cue buzzes only one side of the controller, while
+  // preserving directional L/R stereo panning on curbs and barrier scrapes.
+  if (acc.strong > 0 || acc.weak > 0) {
+    acc.strong = Math.max(acc.strong, acc.weak * 0.5);
+    acc.weak = Math.max(acc.weak, acc.strong * 0.5);
+  }
+
   return {
     strong: clamp01(acc.strong * intensity),
     weak: clamp01(acc.weak * intensity),
@@ -494,7 +514,7 @@ export class GamepadHapticsEngine {
     if (!settings.hapticsEnabled || settings.hapticsIntensity <= 0.05) return;
     const scale = clamp01(settings.hapticsIntensity) * 0.45;
     if (kind === 'move') {
-      this.pulseEvent(0, 0, 0.24 * scale, 18, settings as GameSettings);
+      this.pulseEvent(0, 0.16 * scale, 0.22 * scale, 18, settings as GameSettings);
     } else if (kind === 'confirm') {
       this.pulseEvent(0, 0.22 * scale, 0.36 * scale, 28, settings as GameSettings);
     } else {

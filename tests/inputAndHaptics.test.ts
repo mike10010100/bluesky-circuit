@@ -1796,6 +1796,7 @@ describe('src/input/haptics — computeCarHaptics pure evaluator & GamepadHaptic
       false,
     );
     expect(iceSkid.weak).toBeGreaterThan(0.1);
+    expect(iceSkid.strong).toBeGreaterThan(0.08);
 
     const offTrack = computeCarHaptics(
       makeCarState({ speed: 40, gear: 2, offTrack: true, s: 5.0 }),
@@ -2030,6 +2031,7 @@ describe('src/input/haptics — computeCarHaptics pure evaluator & GamepadHaptic
       false,
     );
     expect(draft.weak).toBeGreaterThan(0.2);
+    expect(draft.strong).toBeGreaterThan(0.17);
 
     const redline = computeCarHaptics(
       makeCarState({ speed: 65, gear: 4, rpm: ALL_CARS[0].maxRpm, throttleVisual: 1.0 }),
@@ -2039,6 +2041,18 @@ describe('src/input/haptics — computeCarHaptics pure evaluator & GamepadHaptic
       false,
     );
     expect(redline.weak).toBeGreaterThan(0.15);
+    expect(redline.strong).toBeGreaterThan(redline.weak * 0.85);
+
+    // Light/moderate tire slip (launch wheelspin & cornering) must engage both grips symmetrically — never right-only!
+    const mildSlip = computeCarHaptics(
+      makeCarState({ speed: 45, gear: 2, tireSlip: 0.38 }),
+      { ...createHapticSlotMemory(), lastGear: 2 },
+      fullSettings,
+      1000,
+      false,
+    );
+    expect(mildSlip.weak).toBeGreaterThan(0.15);
+    expect(mildSlip.strong).toBeGreaterThan(mildSlip.weak * 0.7);
 
     const spinout = computeCarHaptics(
       makeCarState({ speed: 45, gear: 3, spinFactor: 0.9 }),
