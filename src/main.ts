@@ -305,6 +305,11 @@ class BlueSkyCircuitApp {
       onRestartReplayInspect: () => {
         if (this.replayInspect) void this.startWatchProofReplay(this.replayInspect.record);
       },
+      onP2PRematch: () => this.p2pCtrl?.startRematchSameTrack(),
+      onP2PNextTrack: () => this.p2pCtrl?.startNextTrackRace(),
+      onP2PReturnLobby: () => this.p2pCtrl?.handleRestartInP2P(),
+      onP2PToggleReady: () => this.p2pCtrl?.toggleReadyFromFinish(),
+      onP2PLeaveRoom: () => void this.p2pCtrl?.leaveRoomToMenu(),
       onGamepadNavSuspended: (suspended) => this.gamepadNav.setSuspended(suspended),
     });
   }
@@ -388,6 +393,7 @@ class BlueSkyCircuitApp {
             getSim: () => this.sim,
             setLapToast: (text, kind, durationMs) => this.setLapToast(text, kind, durationMs),
             refreshMenu: () => this.refreshMenu(),
+            updateSettings: (patch) => this.updateSettings(patch),
             openAuthDialog: () => this.openAuthDialog(),
             returnToMenu: () => this.returnToMenu(),
             onLaunchOnlineRace: (payload, localSlot) =>
@@ -1223,6 +1229,10 @@ class BlueSkyCircuitApp {
       return;
     }
     if (this.state.mode === 'race' && (this.sim?.phase === 'finished' || this.replayInspect)) {
+      if (this.state.gameMode === 'online-p2p' && this.p2pCtrl?.isActive()) {
+        this.p2pCtrl.handleRestartInP2P();
+        return;
+      }
       this.returnToMenu();
     }
   }
@@ -1248,6 +1258,17 @@ class BlueSkyCircuitApp {
     const pauseForgeBtn = this.dom.pauseDialog.querySelector<HTMLElement>('[data-pause-forge]');
     if (pauseForgeBtn) {
       pauseForgeBtn.classList.toggle('hidden', !this.sim?.config.track.isCustom);
+    }
+    const isP2PActive = this.state.gameMode === 'online-p2p' && Boolean(this.p2pCtrl?.isActive());
+    const pauseRestartBtn =
+      this.dom.pauseDialog.querySelector<HTMLButtonElement>('button[value="restart"]');
+    if (pauseRestartBtn) {
+      pauseRestartBtn.textContent = isP2PActive ? 'RETURN TO ROOM LOBBY' : 'RESTART RACE';
+    }
+    const pauseMenuBtn =
+      this.dom.pauseDialog.querySelector<HTMLButtonElement>('button[value="menu"]');
+    if (pauseMenuBtn) {
+      pauseMenuBtn.textContent = isP2PActive ? 'EXIT RACE (STAY IN ROOM)' : 'EXIT TO MENU';
     }
     this.dom.pauseDialog.showModal();
     this.gamepadNav.syncSnapshot();
@@ -1473,6 +1494,9 @@ class BlueSkyCircuitApp {
     this.state.saveData = result.saveData;
     this.championship = result.championship;
     this.finishUnlocks = result.finishUnlocks;
+    if (this.state.gameMode === 'online-p2p') {
+      this.p2pCtrl?.recordRaceFinishInSeries(sim, false);
+    }
   }
 
   private installDebugSnapshot(): void {
@@ -1608,6 +1632,7 @@ class BlueSkyCircuitApp {
       hasRecordedGhost: this.state.latestGhostCode !== null,
       lapToast: activeLapToast,
       p2pBadge: this.p2pCtrl?.getHudBadge(this.state.gameMode === 'online-p2p') ?? null,
+      p2pFinish: this.p2pCtrl?.getFinishHudState(sim, this.state.gameMode === 'online-p2p') ?? null,
       replayInspect: buildReplayInspectHudState(this.replayInspect),
       championship: this.championship,
       finishUnlocks: this.finishUnlocks,

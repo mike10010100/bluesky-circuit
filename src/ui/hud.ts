@@ -5,6 +5,7 @@ import {
   type ControlBindings,
 } from '../input/bindings';
 import { computeSplitViewports } from '../render/splitScreen';
+import type { P2PSeriesEntry } from '../net/protocol';
 import { getPitStripBounds } from '../sim/damage';
 import { RaceSimulation } from '../sim/raceState';
 import { getActiveSurfaceAtS, RACE_CC_META } from '../sim/surface';
@@ -44,6 +45,20 @@ export interface ReplayInspectHudState {
   finished: boolean;
 }
 
+export interface P2PFinishHudState {
+  role: 'host' | 'guest';
+  roomId: string;
+  hostHandle: string;
+  connectedHumans: number;
+  finishedHumans: number;
+  totalHumans: number;
+  localReady: boolean;
+  nextTrackName: string;
+  seriesRaceCount: number;
+  seriesStandings: P2PSeriesEntry[];
+  version: number;
+}
+
 export interface HudActions {
   onPause: () => void;
   onRestart: () => void;
@@ -51,6 +66,11 @@ export interface HudActions {
   onCycleCamera: (slot: number) => void;
   onNextChampionshipRound: () => void;
   onOpenGhostDialog: () => void;
+  onP2PRematch?: () => void;
+  onP2PNextTrack?: () => void;
+  onP2PReturnLobby?: () => void;
+  onP2PToggleReady?: () => void;
+  onP2PLeaveRoom?: () => void;
   onToggleReplaySpeed?: () => void;
   onRestartReplayInspect?: () => void;
   onExitReplayInspect?: () => void;
@@ -64,6 +84,7 @@ export interface HudUpdateContext {
   hasRecordedGhost: boolean;
   lapToast?: { text: string; kind: 'info' | 'ok' | 'err' } | null;
   p2pBadge?: string | null;
+  p2pFinish?: P2PFinishHudState | null;
   replayInspect?: ReplayInspectHudState | null;
   championship: ChampionshipSession | null;
   finishUnlocks?: {
@@ -147,7 +168,7 @@ export class RaceHud {
   private lastMinimapDrawMs = 0;
   private lastLitTachSegs = -1;
   private lastRedlineShift = false;
-  private finishRendered = false;
+  private lastFinishRenderKey = '';
 
   constructor(root: HTMLElement, actions: HudActions) {
     this.root = root;
@@ -425,7 +446,7 @@ export class RaceHud {
     settings: GameSettings,
     ctx?: { championship?: ChampionshipSession | null },
   ): void {
-    this.finishRendered = false;
+    this.lastFinishRenderKey = '';
     this.lastCountdownShown = '';
     this.lastChipsHtml = '';
     this.lastToastKey = '';
@@ -682,10 +703,16 @@ export class RaceHud {
       this.updateSingleHud(sim, settings, ctx);
     }
 
-    // Finish summary card (Quick Race, Championship Round/Final, Split-Screen)
-    if (sim.phase === 'finished' && !this.finishRendered) {
-      this.finishRendered = true;
-      this.renderFinishCard(sim, ctx);
+    // Finish summary card (Quick Race, Championship Round/Final, Split-Screen, live-updating Online P2P!)
+    if (sim.phase === 'finished') {
+      const pf = ctx.p2pFinish;
+      const finishKey = pf
+        ? `p2p:${pf.version}:${pf.finishedHumans}/${pf.totalHumans}:${pf.localReady ? 1 : 0}:${pf.seriesRaceCount}`
+        : 'solo';
+      if (finishKey !== this.lastFinishRenderKey) {
+        this.lastFinishRenderKey = finishKey;
+        this.renderFinishCard(sim, ctx);
+      }
     }
   }
 
@@ -1063,37 +1090,115 @@ export class RaceHud {
     `;
   }
 
-  private renderFinishCard(sim: RaceSimulation, ctx: HudUpdateContext): void {
-    const p = sim.playerCar;
-    const champ = ctx.championship;
-    const rows = sim
-      .getStandings()
+  private renderFinishP2PSeriesSection(pf: P2PFinishHudState | null | undefined): string {
+    if (!pf || pf.seriesStandings.length === 0) return '';
+    const rows = pf.seriesStandings
       .slice(0, 6)
       .map(
-        (c) => `
-        <tr class="${c.isPlayer ? 'is-player' : c.isRemoteHuman ? 'is-remote-peer' : ''}">
-          <td>${c.position}${ordinalSuffix(c.position)}</td>
-          <td>${escapeHtml(c.name)}${c.isRemoteHuman ? ' <span class="pds-badge">P2P</span>' : ''}</td>
-          <td>${escapeHtml(c.spec.name)}</td>
-          <td>${formatLapTime(c.bestLapMs)}</td>
+        (st, idx) => `
+        <tr>
+          <td>${idx + 1}${ordinalSuffix(idx + 1)}</td>
+          <td>${escapeHtml(st.handle)}</td>
+          <td><strong>${st.points} PTS</strong></td>
+          <td>${st.wins}W / ${st.races}R</td>
         </tr>`,
       )
       .join('');
+    return `
+      <div class="finish-champ-box">
+        <div class="finish-kicker">ROOM ${escapeHtml(pf.roomId)} · SESSION SERIES (${pf.seriesRaceCount} RACE${pf.seriesRaceCount === 1 ? '' : 'S'})</div>
+        <table class="finish-table">
+          <thead><tr><th>RK</th><th>RACER</th><th>POINTS</th><th>WINS</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    `;
+  }
 
-    const unlockBanner = this.renderFinishUnlockBanner(ctx);
-    const champSection = this.renderFinishChampSection(champ, ctx);
+  private renderFinishActions(
+    champ: ChampionshipSession | null,
+    pf: P2PFinishHudState | null | undefined,
+    hasRecordedGhost: boolean,
+  ): string {
+    if (pf) {
+      const canChain = pf.connectedHumans >= 2;
+      if (pf.role === 'host') {
+        return `
+          <div class="finish-actions finish-actions-p2p">
+            <button type="button" class="btn btn-primary" data-p2p-finish-next ${canChain ? '' : 'disabled'}>NEXT: ${escapeHtml(pf.nextTrackName)} →</button>
+            <button type="button" class="btn" data-p2p-finish-rematch ${canChain ? '' : 'disabled'}>REMATCH</button>
+            <button type="button" class="btn" data-p2p-finish-lobby>ROOM LOBBY</button>
+            <button type="button" class="btn btn-danger" data-p2p-finish-leave>LEAVE ROOM</button>
+          </div>
+        `;
+      }
+      return `
+        <div class="finish-actions finish-actions-p2p">
+          <button type="button" class="btn ${pf.localReady ? 'btn-primary' : ''}" data-p2p-finish-ready>${pf.localReady ? 'READY FOR NEXT ✓' : 'READY UP'}</button>
+          <button type="button" class="btn" data-p2p-finish-lobby>ROOM LOBBY</button>
+          <button type="button" class="btn btn-danger" data-p2p-finish-leave>LEAVE ROOM</button>
+        </div>
+      `;
+    }
     const primaryAction =
       champ && !champ.completed
         ? `<button type="button" class="btn btn-primary" data-finish-next>NEXT ROUND (${champ.currentRound + 1}/${champ.trackIds.length})</button>`
         : '<button type="button" class="btn btn-primary" data-finish-restart>RACE AGAIN</button>';
-    const shareBtn = ctx.hasRecordedGhost
+    const shareBtn = hasRecordedGhost
       ? '<button type="button" class="btn" data-finish-ghost>SHARE GHOST</button>'
       : '';
+    return `
+      <div class="finish-actions">
+        ${shareBtn}
+        ${primaryAction}
+        <button type="button" class="btn" data-finish-menu>MAIN MENU</button>
+      </div>
+    `;
+  }
+
+  private renderFinishCard(sim: RaceSimulation, ctx: HudUpdateContext): void {
+    const p = sim.playerCar;
+    const champ = ctx.championship;
+    const pf = ctx.p2pFinish;
+    const rows = sim
+      .getStandings()
+      .slice(0, 6)
+      .map((c) => {
+        const statusBadge = c.isRemoteHuman
+          ? c.finished
+            ? ' <span class="pds-badge">P2P ✓</span>'
+            : ' <span class="pill">RACING…</span>'
+          : '';
+        return `
+        <tr class="${c.isPlayer ? 'is-player' : c.isRemoteHuman ? 'is-remote-peer' : ''}">
+          <td>${c.position}${ordinalSuffix(c.position)}</td>
+          <td>${escapeHtml(c.name)}${statusBadge}</td>
+          <td>${escapeHtml(c.spec.name)}</td>
+          <td>${formatLapTime(c.bestLapMs)}</td>
+        </tr>`;
+      })
+      .join('');
+
+    const unlockBanner = this.renderFinishUnlockBanner(ctx);
+    const champSection = this.renderFinishChampSection(champ, ctx);
+    const p2pSeriesSection = this.renderFinishP2PSeriesSection(pf);
+    const p2pStatusHtml = pf
+      ? `<div class="p2p-finish-status" role="status">
+          <strong>LIVE ROOM ${escapeHtml(pf.roomId)} · ${pf.finishedHumans}/${pf.totalHumans} HUMAN RACERS FINISHED</strong>
+          <span>${
+            pf.role === 'host'
+              ? 'Stay together: launch Next Track, Rematch, or open Room Lobby to pick any circuit!'
+              : `Still connected! Waiting for @${escapeHtml(pf.hostHandle)} to launch the next race…`
+          }</span>
+        </div>`
+      : '';
+    const actionsHtml = this.renderFinishActions(champ, pf, ctx.hasRecordedGhost);
 
     this.finishOverlayEl.innerHTML = `
       <div class="finish-card">
         <div class="finish-kicker">CHECKERED FLAG · ${escapeHtml(sim.config.track.name)}</div>
         <h2 class="finish-place">${p.position}<span>${ordinalSuffix(p.position)}</span> PLACE</h2>
+        ${p2pStatusHtml}
         ${unlockBanner}
         <div class="finish-stats">
           <div><span>TOTAL TIME</span><strong>${formatLapTime(p.finishTimeMs)}</strong></div>
@@ -1106,14 +1211,15 @@ export class RaceHud {
           </table>
         </div>
         ${champSection}
-        <div class="finish-actions">
-          ${shareBtn}
-          ${primaryAction}
-          <button type="button" class="btn" data-finish-menu>MAIN MENU</button>
-        </div>
+        ${p2pSeriesSection}
+        ${actionsHtml}
       </div>
     `;
     this.finishOverlayEl.classList.remove('hidden');
+    this.bindFinishCardActions();
+  }
+
+  private bindFinishCardActions(): void {
     this.finishOverlayEl
       .querySelector('[data-finish-next]')
       ?.addEventListener('click', () => this.actions.onNextChampionshipRound());
@@ -1124,7 +1230,22 @@ export class RaceHud {
       .querySelector('[data-finish-ghost]')
       ?.addEventListener('click', () => this.actions.onOpenGhostDialog());
     this.finishOverlayEl
-      .querySelector('[data-finish-menu]')!
-      .addEventListener('click', () => this.actions.onMenu());
+      .querySelector('[data-finish-menu]')
+      ?.addEventListener('click', () => this.actions.onMenu());
+    this.finishOverlayEl
+      .querySelector('[data-p2p-finish-next]')
+      ?.addEventListener('click', () => this.actions.onP2PNextTrack?.());
+    this.finishOverlayEl
+      .querySelector('[data-p2p-finish-rematch]')
+      ?.addEventListener('click', () => this.actions.onP2PRematch?.());
+    this.finishOverlayEl
+      .querySelector('[data-p2p-finish-lobby]')
+      ?.addEventListener('click', () => this.actions.onP2PReturnLobby?.());
+    this.finishOverlayEl
+      .querySelector('[data-p2p-finish-ready]')
+      ?.addEventListener('click', () => this.actions.onP2PToggleReady?.());
+    this.finishOverlayEl
+      .querySelector('[data-p2p-finish-leave]')
+      ?.addEventListener('click', () => this.actions.onP2PLeaveRoom?.());
   }
 }

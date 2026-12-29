@@ -749,6 +749,9 @@ function bindHeaderActions(container: HTMLElement, callbacks: MenuCallbacks): vo
     .querySelector('[data-open-auth]')
     ?.addEventListener('click', () => callbacks.onOpenAuthDialog());
   container
+    .querySelector('[data-open-p2p-lobby-header]')
+    ?.addEventListener('click', () => callbacks.onOpenP2PDialog());
+  container
     .querySelector('[data-connect-dualsense]')
     ?.addEventListener('click', () => callbacks.onConnectDualSense?.());
   container
@@ -982,7 +985,12 @@ export function renderMainMenu(
   });
 
   const kickerText = `BLUE SKY CIRCUIT ${jetstreamConnected ? '· JETSTREAM LIVE' : '· ATPROTO'}`;
+  const liveRoomHeaderBtn =
+    p2pSnapshot.role !== 'idle'
+      ? `<button type="button" class="btn p2p-live-header-btn" data-open-p2p-lobby-header>● ROOM ${escapeHtml(p2pSnapshot.roomId)} (${p2pSnapshot.connectedPeerCount + 1})</button>`
+      : '';
   const headerHtml = `
+    ${liveRoomHeaderBtn}
     ${renderAuthButton(atprotoSession)}
     ${renderDualSenseButton(dualsenseStatus)}
     ${vrSupported ? '<button type="button" class="btn btn-primary" data-enter-vr>VR</button>' : ''}

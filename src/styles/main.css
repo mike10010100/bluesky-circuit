@@ -1028,6 +1028,78 @@ body,
   display: flex;
   gap: 10px;
   justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.p2p-finish-status {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  border-radius: 8px;
+  background: rgba(0, 230, 138, 0.14);
+  border: 1.5px solid rgba(0, 255, 153, 0.65);
+  color: #d1fae5;
+  font-size: 12px;
+}
+
+.p2p-finish-status strong {
+  color: #5effc8;
+  letter-spacing: 0.06em;
+}
+
+.p2p-host-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(10, 24, 56, 0.85);
+  border: 1px solid rgba(125, 211, 252, 0.32);
+}
+
+.p2p-host-track-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.p2p-host-opts-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.p2p-ctrl-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+}
+
+.p2p-ctrl-track {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.p2p-ctrl-field select {
+  background: #0d1d3d;
+  color: #fff;
+  border: 1px solid rgba(125, 211, 252, 0.42);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.p2p-live-header-btn {
+  background: linear-gradient(135deg, rgba(6, 182, 128, 0.38), rgba(16, 185, 129, 0.28));
+  border-color: #34f5a8;
+  color: #d1fae5;
 }
 
 /* ==================== NATIVE <dialog> MODALS ==================== */

@@ -1,10 +1,12 @@
 import type { DualSenseStatus } from '../input/dualsenseTriggers';
 import type { P2PSessionSnapshot } from '../net/p2pSession';
+import type { P2PSeriesEntry } from '../net/protocol';
 import { getCachedTrackThumbnail, getTrackPreviewStats } from '../render/trackThumbnails';
 import { sanitizeBskyAvatarUrl } from '../sim/codecUtils';
 import {
   applyRaceCcToSpec,
   CLASS_TIER_META,
+  RACE_CC_LIST,
   RACE_CC_META,
   sanitizeRaceCc,
   SURFACE_META,
@@ -623,11 +625,106 @@ interface P2PLobbyCallbacks {
     inviteUrl: string,
   ) => Promise<{ ok: boolean; message: string; bskyUrl?: string }>;
   onChangeLocalCar: (carId: string) => void;
+  onChangeTrack?: (trackId: string) => void;
+  onPickNextTrack?: () => void;
+  onPickRandomTrack?: () => void;
+  onChangeRaceCc?: (raceCc: RaceCc) => void;
+  onChangeLaps?: (laps: number) => void;
+  onChangeAiCount?: (aiCount: number) => void;
   onChangeNoContact: (noContact: boolean) => void;
   onChangeDamageEnabled?: (damageEnabled: boolean) => void;
   onToggleReady: () => void;
   onStartLiveRace: () => void;
   onLeaveLobby: () => Promise<void>;
+}
+
+function renderP2PHostRoomControls(
+  snapshot: P2PSessionSnapshot,
+  tracks: TrackDefinition[],
+): string {
+  if (snapshot.role !== 'host') return '';
+  const trackOpts = tracks
+    .map(
+      (t) =>
+        `<option value="${escapeAttr(t.id)}" ${t.id === snapshot.config.trackId ? 'selected' : ''}>${escapeHtml(t.name)}${t.isStunt ? ' ⚡' : t.isCustom ? ' 🛠️' : ''}</option>`,
+    )
+    .join('');
+  const ccOpts = RACE_CC_LIST.map(
+    (cc) =>
+      `<option value="${cc}" ${cc === sanitizeRaceCc(snapshot.config.raceCc) ? 'selected' : ''}>${RACE_CC_META[cc].shortLabel}</option>`,
+  ).join('');
+  const lapOpts = [1, 3, 5, 10]
+    .map(
+      (n) =>
+        `<option value="${n}" ${snapshot.config.laps === n ? 'selected' : ''}>${n} LAP${n === 1 ? '' : 'S'}</option>`,
+    )
+    .join('');
+  const aiOpts = [
+    [0, '0 AI (DUEL)'],
+    [8, '+8 AI'],
+    [16, '+16 AI'],
+  ]
+    .map(
+      ([n, label]) =>
+        `<option value="${n}" ${snapshot.config.aiCount === n ? 'selected' : ''}>${label}</option>`,
+    )
+    .join('');
+  return `
+    <div class="p2p-host-controls">
+      <div class="p2p-host-track-row">
+        <label class="p2p-ctrl-field p2p-ctrl-track" for="p2p-room-track">
+          <span>CIRCUIT</span>
+          <select id="p2p-room-track" data-p2p-room-track>${trackOpts}</select>
+        </label>
+        <button type="button" class="hud-chip-btn" data-p2p-next-track title="Cycle to next circuit">NEXT →</button>
+        <button type="button" class="hud-chip-btn" data-p2p-random-track title="Pick random circuit">RANDOM</button>
+      </div>
+      <div class="p2p-host-opts-row">
+        <label class="p2p-ctrl-field" for="p2p-room-cc">
+          <span>CLASS</span>
+          <select id="p2p-room-cc" data-p2p-room-cc>${ccOpts}</select>
+        </label>
+        <label class="p2p-ctrl-field" for="p2p-room-laps">
+          <span>LAPS</span>
+          <select id="p2p-room-laps" data-p2p-room-laps>${lapOpts}</select>
+        </label>
+        <label class="p2p-ctrl-field" for="p2p-room-ai">
+          <span>AI PACK</span>
+          <select id="p2p-room-ai" data-p2p-room-ai>${aiOpts}</select>
+        </label>
+      </div>
+    </div>
+  `;
+}
+
+function renderP2PLobbySeriesSection(
+  seriesStandings: P2PSeriesEntry[] | undefined,
+  seriesRaceCount: number | undefined,
+): string {
+  if (!seriesStandings || seriesStandings.length === 0 || !seriesRaceCount) return '';
+  const rows = seriesStandings
+    .slice(0, 8)
+    .map(
+      (s, i) => `
+      <tr>
+        <th>#${i + 1}</th>
+        <td>${escapeHtml(s.handle)}</td>
+        <td class="mono"><strong>${s.points} PTS</strong></td>
+        <td class="mono">${s.wins}W</td>
+      </tr>`,
+    )
+    .join('');
+  return `
+    <div class="ghost-section">
+      <div class="ghost-label">SESSION SERIES STANDINGS (${seriesRaceCount} RACE${seriesRaceCount === 1 ? '' : 'S'} COMPLETED)</div>
+      <div tabindex="0" role="region" aria-label="Session Series Standings" class="table-wrapper compact-table">
+        <table class="lb-table">
+          <thead><tr><th>RK</th><th>RACER</th><th>POINTS</th><th>WINS</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
 }
 
 function bindP2PLobbyEvents(
@@ -639,6 +736,28 @@ function bindP2PLobbyEvents(
 ): void {
   body.querySelector<HTMLSelectElement>('[data-p2p-my-car]')?.addEventListener('change', (e) => {
     callbacks.onChangeLocalCar((e.target as HTMLSelectElement).value);
+  });
+  body
+    .querySelector<HTMLSelectElement>('[data-p2p-room-track]')
+    ?.addEventListener('change', (e) => {
+      callbacks.onChangeTrack?.((e.target as HTMLSelectElement).value);
+    });
+  body.querySelector<HTMLButtonElement>('[data-p2p-next-track]')?.addEventListener('click', () => {
+    callbacks.onPickNextTrack?.();
+  });
+  body
+    .querySelector<HTMLButtonElement>('[data-p2p-random-track]')
+    ?.addEventListener('click', () => {
+      callbacks.onPickRandomTrack?.();
+    });
+  body.querySelector<HTMLSelectElement>('[data-p2p-room-cc]')?.addEventListener('change', (e) => {
+    callbacks.onChangeRaceCc?.(sanitizeRaceCc(Number((e.target as HTMLSelectElement).value)));
+  });
+  body.querySelector<HTMLSelectElement>('[data-p2p-room-laps]')?.addEventListener('change', (e) => {
+    callbacks.onChangeLaps?.(Number((e.target as HTMLSelectElement).value));
+  });
+  body.querySelector<HTMLSelectElement>('[data-p2p-room-ai]')?.addEventListener('change', (e) => {
+    callbacks.onChangeAiCount?.(Number((e.target as HTMLSelectElement).value));
   });
   body
     .querySelector<HTMLButtonElement>('[data-p2p-toggle-contact]')
@@ -722,10 +841,13 @@ export function renderP2PLobbyDialog(
     cars: CarSpec[];
     atprotoSession: AtprotoSessionInfo | null;
     localCarId: string;
+    seriesStandings?: P2PSeriesEntry[];
+    seriesRaceCount?: number;
   },
   callbacks: P2PLobbyCallbacks,
 ): void {
-  const { snapshot, tracks, cars, atprotoSession, localCarId } = params;
+  const { snapshot, tracks, cars, atprotoSession, localCarId, seriesStandings, seriesRaceCount } =
+    params;
   const track = tracks.find((t) => t.id === snapshot.config.trackId) ?? tracks[0];
   const carName = (id: string) => cars.find((c) => c.id === id)?.name ?? id;
   const isHost = snapshot.role === 'host';
@@ -774,6 +896,8 @@ export function renderP2PLobbyDialog(
       ${escapeHtml(snapshot.iceWarning ?? snapshot.signalingState)}
     </div>
 
+    ${renderP2PHostRoomControls(snapshot, tracks)}
+    ${renderP2PLobbySeriesSection(seriesStandings, seriesRaceCount)}
     ${renderP2PHostAtprotoBox(snapshot, atprotoSession)}
     ${renderP2PHostManualBox(snapshot)}
     ${renderP2PGuestAnswerBox(snapshot)}

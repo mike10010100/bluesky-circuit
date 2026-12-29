@@ -2,13 +2,19 @@ import type { LobbyVisibility } from '@mike10010100/skymatch';
 import { ALL_CARS } from '../content/cars';
 import { ALL_TRACKS } from '../content/tracks';
 import type { P2PRaceSession, P2PSessionSnapshot } from '../net/p2pSession';
-import type { P2PRaceStartPayload } from '../net/protocol';
+import {
+  computeNextP2PSeriesStandings,
+  type P2PRaceStartPayload,
+  type P2PSeriesEntry,
+} from '../net/protocol';
 import type { RemoteCarInterpolator } from '../net/remoteInterpolator';
 import type { RaceSimulation } from '../sim/raceState';
+import { sanitizeRaceCc } from '../sim/surface';
 import type { RaceCc, TrackDefinition } from '../sim/types';
 import type { AtprotoAuthManager } from '../storage/atprotoAuth';
 import type { ClientAtprotoOptions } from '../storage/atprotoLeaderboard';
 import * as dialogs from '../ui/dialogs';
+import type { P2PFinishHudState } from '../ui/hud';
 import type { AppRuntimeState } from './appState';
 import { buildIdleP2PSnapshot } from './dialogHelpers';
 import type { AppDomRefs } from './subsystems';
@@ -24,6 +30,7 @@ export interface P2PControllerHost {
   getSim: () => RaceSimulation | null;
   setLapToast: (text: string, kind: 'info' | 'ok' | 'err', durationMs?: number) => void;
   refreshMenu: () => void;
+  updateSettings: (patch: { raceCc?: RaceCc }) => void;
   openAuthDialog: () => Promise<void>;
   returnToMenu: () => void;
   onLaunchOnlineRace: (payload: P2PRaceStartPayload, localSlot: number) => Promise<void>;
@@ -33,6 +40,7 @@ function buildP2PLobbyRenderKey(
   snapshot: P2PSessionSnapshot,
   selectedCarId: string,
   authDid: string,
+  seriesRaceCount: number,
 ): string {
   const peersKey = snapshot.peers
     .map(
@@ -55,6 +63,7 @@ function buildP2PLobbyRenderKey(
     `${c.trackId}:${c.laps}:${c.aiCount}:${c.difficulty}:${c.raceCc}:${c.noContact ? 1 : 0}:${c.damageEnabled ? 1 : 0}`,
     selectedCarId,
     authDid,
+    String(seriesRaceCount),
     peersKey,
   ].join('||');
 }
@@ -79,6 +88,10 @@ export class P2PController {
   private lastLobbyRenderKey = '';
   private finishSent = false;
   private browserSubscribed = false;
+  private seriesStandings: P2PSeriesEntry[] = [];
+  private seriesRaceCount = 0;
+  private raceRecordedInSeries = false;
+  private finishVersion = 0;
 
   constructor(host: P2PControllerHost) {
     this.host = host;
@@ -133,6 +146,138 @@ export class P2PController {
     this.telemetryAccumSec = 0;
     this.telemetryRxCount = 0;
     this.finishSent = false;
+    this.raceRecordedInSeries = false;
+    this.finishVersion++;
+  }
+
+  private resetSeries(): void {
+    this.seriesStandings = [];
+    this.seriesRaceCount = 0;
+    this.raceRecordedInSeries = false;
+    this.finishVersion++;
+  }
+
+  private pickRotatedTrack(mode: 'next' | 'random'): TrackDefinition {
+    const tracks = this.host.getAllAvailableTracks();
+    const pool = tracks.length > 0 ? tracks : ALL_TRACKS;
+    const currentId = this.p2p?.getSnapshot().config.trackId ?? this.host.state.selectedTrackId;
+    const idx = pool.findIndex((t) => t.id === currentId);
+    if (mode === 'random' && pool.length > 1) {
+      let pick = Math.floor(Math.random() * pool.length);
+      if (pick === idx) pick = (pick + 1) % pool.length;
+      return pool[pick];
+    }
+    return pool[(idx + 1) % pool.length];
+  }
+
+  private applyHostTrackSelection(track: TrackDefinition): void {
+    const { state } = this.host;
+    state.selectedTrackId = track.id;
+    state.selectedCupId = track.cupId;
+    state.leaderboardTrackFilter = track.id;
+    this.updateConfigIfHost({
+      trackId: track.id,
+      trackName: track.name,
+      trackUri: track.atUri,
+      trackShareCode: track.isCustom ? track.shareCode : undefined,
+    });
+  }
+
+  recordRaceFinishInSeries(sim: RaceSimulation, force = false): void {
+    if (!this.p2p?.isActive()) return;
+    const humans = sim.cars.filter((c) => c.isPlayer || c.isRemoteHuman);
+    const allFinished = humans.length > 0 && humans.every((c) => c.finished);
+    this.finishVersion++;
+
+    if (!force && !allFinished) return;
+    if (this.raceRecordedInSeries) return;
+
+    this.raceRecordedInSeries = true;
+    const snap = this.p2p.getSnapshot();
+    if (snap.role === 'host') {
+      const peerBySlot = new Map(snap.peers.map((p) => [p.slot, p]));
+      const results = humans.map((car) => {
+        const slot = car.isPlayer
+          ? snap.localSlot
+          : Number(car.remotePeerId?.replace('slot-', '') ?? -1);
+        const peer = peerBySlot.get(slot);
+        const key = peer?.did ?? `handle:${car.name.toLowerCase()}`;
+        return { key, handle: peer?.handle ?? car.name, position: car.position };
+      });
+      this.seriesStandings = computeNextP2PSeriesStandings(this.seriesStandings, results);
+      this.seriesRaceCount++;
+      this.p2p.broadcastSeriesUpdate(this.seriesStandings, this.seriesRaceCount);
+      // Re-open room on SkyMatch between races so new friends can join seamlessly!
+      this.p2p.setLobbyWaiting();
+    }
+  }
+
+  getFinishHudState(sim: RaceSimulation, isOnlineP2PMode: boolean): P2PFinishHudState | null {
+    if (!isOnlineP2PMode || !this.p2p?.isActive()) return null;
+    const snap = this.p2p.getSnapshot();
+    const humans = sim.cars.filter((c) => c.isPlayer || c.isRemoteHuman);
+    const finishedHumans = humans.filter((c) => c.finished).length;
+    const localPeer = snap.peers.find((p) => p.slot === snap.localSlot);
+    const hostPeer = snap.peers.find((p) => p.isHost);
+    const nextTrack = this.pickRotatedTrack('next');
+    return {
+      role: snap.role === 'host' ? 'host' : 'guest',
+      roomId: snap.roomId,
+      hostHandle: hostPeer?.handle ?? 'HOST',
+      connectedHumans: snap.connectedPeerCount + 1,
+      finishedHumans,
+      totalHumans: humans.length,
+      localReady: localPeer?.ready ?? true,
+      nextTrackName: nextTrack.name,
+      seriesRaceCount: this.seriesRaceCount,
+      seriesStandings: this.seriesStandings,
+      version: this.finishVersion,
+    };
+  }
+
+  startRematchSameTrack(): void {
+    if (this.p2p?.getRole() !== 'host') return;
+    const sim = this.host.getSim();
+    if (sim) this.recordRaceFinishInSeries(sim, true);
+    try {
+      this.p2p.startLiveRace();
+    } catch (err) {
+      this.host.setLapToast(
+        err instanceof Error ? err.message : 'Could not start rematch',
+        'err',
+        4500,
+      );
+    }
+  }
+
+  startNextTrackRace(): void {
+    if (this.p2p?.getRole() !== 'host') return;
+    const sim = this.host.getSim();
+    if (sim) this.recordRaceFinishInSeries(sim, true);
+    const nextTrack = this.pickRotatedTrack('next');
+    this.applyHostTrackSelection(nextTrack);
+    try {
+      this.p2p.startLiveRace();
+    } catch (err) {
+      this.host.setLapToast(
+        err instanceof Error ? err.message : 'Could not start next track',
+        'err',
+        4500,
+      );
+    }
+  }
+
+  toggleReadyFromFinish(): void {
+    if (!this.p2p?.isActive()) return;
+    this.p2p.toggleLocalReady();
+    this.finishVersion++;
+  }
+
+  async leaveRoomToMenu(): Promise<void> {
+    this.resetSeries();
+    await this.p2p?.leave();
+    if (this.host.dom.p2pDialog.open) this.host.dom.p2pDialog.close();
+    this.host.returnToMenu();
   }
 
   updateConfigIfHost(patch: {
@@ -158,11 +303,14 @@ export class P2PController {
   }
 
   leaveIfActive(): void {
+    this.resetSeries();
     if (this.p2p?.isActive()) void this.p2p.leave();
   }
 
   handleRestartInP2P(): void {
     if (this.p2p?.getRole() === 'host') {
+      const sim = this.host.getSim();
+      if (sim && sim.phase === 'finished') this.recordRaceFinishInSeries(sim, true);
       this.p2p.broadcastReturnLobby();
     } else {
       this.host.returnToMenu();
@@ -204,6 +352,7 @@ export class P2PController {
             this.host.auth,
             {
               onStateChange: () => {
+                this.finishVersion++;
                 if (this.host.dom.p2pDialog.open) {
                   this.refreshDialog();
                 } else if (this.host.state.mode === 'menu') {
@@ -223,13 +372,17 @@ export class P2PController {
                   ?.applyRemoteBump(evt.fromSlot, evt.dVa, evt.dVr, evt.dYaw, evt.hitMag);
               },
               onFinishReport: (slot, finishTimeMs, bestLapMs) => {
-                this.host.getSim()?.applyRemoteFinish(slot, finishTimeMs, bestLapMs);
+                const sim = this.host.getSim();
+                if (!sim) return;
+                sim.applyRemoteFinish(slot, finishTimeMs, bestLapMs);
+                this.recordRaceFinishInSeries(sim, false);
               },
               onPeerDisconnected: (peer) => {
                 this.remoteInterpolator?.removeSlot(peer.slot);
                 const sim = this.host.getSim();
                 if (sim && this.host.state.mode === 'race') {
                   sim.handOffRemotePeerToAi(peer.slot);
+                  this.recordRaceFinishInSeries(sim, false);
                   this.host.setLapToast(
                     `@${peer.handle} DISCONNECTED · AI TOOK OVER`,
                     'info',
@@ -240,6 +393,12 @@ export class P2PController {
               onReturnLobby: () => {
                 if (this.host.state.mode === 'race') this.host.returnToMenu();
                 this.openDialog();
+              },
+              onSeriesUpdate: (standings, raceCount) => {
+                this.seriesStandings = standings;
+                this.seriesRaceCount = raceCount;
+                this.finishVersion++;
+                if (this.host.dom.p2pDialog.open) this.refreshDialog(true);
               },
             },
             {
@@ -281,6 +440,7 @@ export class P2PController {
       snapshot,
       state.selectedCarId,
       this.host.auth.getSession()?.did ?? '',
+      this.seriesRaceCount,
     );
     if (!force && renderKey === this.lastLobbyRenderKey) {
       patchP2PRttCells(dom.p2pBody, snapshot);
@@ -296,6 +456,8 @@ export class P2PController {
         cars: ALL_CARS,
         atprotoSession: this.host.auth.getSession(),
         localCarId: state.selectedCarId,
+        seriesStandings: this.seriesStandings,
+        seriesRaceCount: this.seriesRaceCount,
       },
       {
         onCreateManualSlot: async () => {
@@ -338,6 +500,29 @@ export class P2PController {
           state.selectedCarId = carId;
           this.p2p?.updateLocalCar(carId);
         },
+        onChangeTrack: (trackId) => {
+          const tr = this.host.resolveTrackById(trackId);
+          this.applyHostTrackSelection(tr);
+        },
+        onPickNextTrack: () => {
+          this.applyHostTrackSelection(this.pickRotatedTrack('next'));
+        },
+        onPickRandomTrack: () => {
+          this.applyHostTrackSelection(this.pickRotatedTrack('random'));
+        },
+        onChangeRaceCc: (raceCc) => {
+          const safeCc = sanitizeRaceCc(raceCc);
+          this.host.updateSettings({ raceCc: safeCc });
+          this.p2p?.updateLobbyConfig({ raceCc: safeCc });
+        },
+        onChangeLaps: (laps) => {
+          state.p2pLaps = laps;
+          this.p2p?.updateLobbyConfig({ laps });
+        },
+        onChangeAiCount: (aiCount) => {
+          state.p2pAiCount = aiCount;
+          this.p2p?.updateLobbyConfig({ aiCount });
+        },
         onChangeNoContact: (noContact) => {
           state.p2pNoContact = noContact;
           this.p2p?.updateLobbyConfig({ noContact });
@@ -358,6 +543,7 @@ export class P2PController {
           }
         },
         onLeaveLobby: async () => {
+          this.resetSeries();
           await this.p2p?.leave();
           if (dom.p2pDialog.open) dom.p2pDialog.close();
           if (state.mode === 'menu') this.host.refreshMenu();

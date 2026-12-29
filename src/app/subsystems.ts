@@ -87,6 +87,11 @@ export interface LazySubsystemsHost {
   launchRaceForCurrentSelection: () => Promise<void>;
   onToggleReplaySpeed: () => void;
   onRestartReplayInspect: () => void;
+  onP2PRematch: () => void;
+  onP2PNextTrack: () => void;
+  onP2PReturnLobby: () => void;
+  onP2PToggleReady: () => void;
+  onP2PLeaveRoom: () => void;
   onGamepadNavSuspended: (suspended: boolean) => void;
 }
 
@@ -177,6 +182,11 @@ export class LazySubsystems {
             onCycleCamera: (slot) => this.host.cycleCamera(slot),
             onNextChampionshipRound: () => this.host.startNextChampionshipRound(),
             onOpenGhostDialog: () => void this.host.openGhostDialog(),
+            onP2PRematch: () => this.host.onP2PRematch(),
+            onP2PNextTrack: () => this.host.onP2PNextTrack(),
+            onP2PReturnLobby: () => this.host.onP2PReturnLobby(),
+            onP2PToggleReady: () => this.host.onP2PToggleReady(),
+            onP2PLeaveRoom: () => this.host.onP2PLeaveRoom(),
             onToggleReplaySpeed: () => this.host.onToggleReplaySpeed(),
             onRestartReplayInspect: () => this.host.onRestartReplayInspect(),
             onExitReplayInspect: () => this.host.returnToMenu(),
