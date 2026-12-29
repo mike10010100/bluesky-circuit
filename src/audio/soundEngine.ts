@@ -48,6 +48,8 @@ export class ArcadeSoundEngine {
   private lastRampTick = 0;
   private lastSmashTick = 0;
   private lastPuddleTick = 0;
+  private lastRepairTick = 0;
+  private lastRepairChimeTick = 0;
 
   unlock(): void {
     if (!this.ctx) {
@@ -361,19 +363,19 @@ export class ArcadeSoundEngine {
     const scrapeLevel = car.wallScraping > 0.2 ? car.wallScraping * 0.2 : 0;
     this.scrapeGain?.gain.setTargetAtTime(scrapeLevel, now, 0.025);
 
-    // Tactile curb rumble pulses
+    // Tactile curb, collision, stunt, and pit repair one-shot triggers
+    this.updateVehicleEventSfx(car, now);
+  }
+
+  private updateVehicleEventSfx(car: CarState, now: number): void {
     if (car.onCurb && car.speed > 16 && now - this.lastCurbTick > 0.05) {
       this.lastCurbTick = now;
       this.playCurbThump();
     }
-
-    // Crisp metallic crunch / bumper thud on car-to-car contacts & PIT hits
     if (car.collisionImpulse > 0.32 && now - this.lastCollisionTick > 0.16) {
       this.lastCollisionTick = now;
       this.playCollisionThud(car.collisionImpulse);
     }
-
-    // Stunt & Chaos Track SFX (Boost Pads, Kicker/Drawbridge Launch, Smash Gates, Hydroplane Splash!)
     if (car.padImpulse > 0.72 && now - this.lastPadTick > 0.25) {
       this.lastPadTick = now;
       this.playBoostPadChime();
@@ -389,6 +391,14 @@ export class ArcadeSoundEngine {
     if (car.puddleImpulse > 0.72 && now - this.lastPuddleTick > 0.25) {
       this.lastPuddleTick = now;
       this.playHydroplaneSplash();
+    }
+    if (car.inPitRepair && car.health < 0.999 && now - this.lastRepairTick > 0.11) {
+      this.lastRepairTick = now;
+      this.playPitRepairPulse(car.health);
+    }
+    if (car.pitRepairFlash > 0.82 && now - this.lastRepairChimeTick > 0.5) {
+      this.lastRepairChimeTick = now;
+      this.playPitRepairComplete();
     }
   }
 
@@ -422,6 +432,39 @@ export class ArcadeSoundEngine {
       osc.connect(g).connect(this.sfxGain!);
       osc.start(t0);
       osc.stop(t0 + 0.3);
+    });
+  }
+
+  private playPitRepairPulse(health: number): void {
+    if (!this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    const f = 520 + Math.max(0, Math.min(1, health)) * 540;
+    osc.frequency.setValueAtTime(f, now);
+    osc.frequency.exponentialRampToValueAtTime(f * 1.12, now + 0.08);
+    g.gain.setValueAtTime(0.11, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    osc.connect(g).connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.095);
+  }
+
+  private playPitRepairComplete(): void {
+    if (!this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    [783.99, 1046.5, 1567.98].forEach((freq, idx) => {
+      const osc = this.ctx!.createOscillator();
+      const g = this.ctx!.createGain();
+      osc.type = 'triangle';
+      const t0 = now + idx * 0.06;
+      osc.frequency.setValueAtTime(freq, t0);
+      g.gain.setValueAtTime(0.18, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.24);
+      osc.connect(g).connect(this.sfxGain!);
+      osc.start(t0);
+      osc.stop(t0 + 0.26);
     });
   }
 

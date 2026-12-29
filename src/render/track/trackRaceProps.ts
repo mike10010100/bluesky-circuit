@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getPitStripBounds } from '../../sim/damage';
 import type { TrackSpline } from '../../sim/spline';
 import {
   evalTunnelFactorAtFrac,
@@ -1291,4 +1292,221 @@ export function buildSponsorArches(
   }
 
   addInstancedArchHardware(group, theme, legMatrices, neonTrimMatrices, disposables);
+}
+
+function drawPitStripTexture(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+  ctx.clearRect(0, 0, w, h);
+  // Translucent dark-emerald lane surface backing
+  ctx.fillStyle = 'rgba(2, 34, 24, 0.72)';
+  ctx.fillRect(0, 0, w, h);
+
+  // Glowing emerald side guide rails
+  const railGradL = ctx.createLinearGradient(0, 0, 28, 0);
+  railGradL.addColorStop(0, '#00ff99');
+  railGradL.addColorStop(1, 'rgba(0, 255, 153, 0)');
+  ctx.fillStyle = railGradL;
+  ctx.fillRect(0, 0, 28, h);
+
+  const railGradR = ctx.createLinearGradient(w - 28, 0, w, 0);
+  railGradR.addColorStop(0, 'rgba(0, 255, 153, 0)');
+  railGradR.addColorStop(1, '#00ff99');
+  ctx.fillStyle = railGradR;
+  ctx.fillRect(w - 28, 0, 28, h);
+
+  ctx.fillStyle = '#66ffd9';
+  ctx.fillRect(0, 0, 8, h);
+  ctx.fillRect(w - 8, 0, 8, h);
+
+  // Crisp F-Zero / Daytona forward chevrons pointing along +V (travel direction)
+  for (let i = 0; i < 2; i++) {
+    const cy = 64 + i * 128;
+    ctx.beginPath();
+    ctx.moveTo(36, cy + 32);
+    ctx.lineTo(w * 0.5, cy - 26);
+    ctx.lineTo(w - 36, cy + 32);
+    ctx.lineTo(w - 36, cy + 54);
+    ctx.lineTo(w * 0.5, cy - 4);
+    ctx.lineTo(36, cy + 54);
+    ctx.closePath();
+    ctx.fillStyle = i === 0 ? '#00ff99' : '#38f8c4';
+    ctx.fill();
+  }
+
+  // Repair "+" cross center mark
+  ctx.fillStyle = '#e6fff7';
+  ctx.fillRect(w * 0.5 - 6, h * 0.5 - 18, 12, 36);
+  ctx.fillRect(w * 0.5 - 18, h * 0.5 - 6, 36, 12);
+}
+
+function drawPitSignTexture(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+  ctx.fillStyle = '#04241a';
+  ctx.fillRect(0, 0, w, h);
+  ctx.strokeStyle = '#00ff99';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(5, 5, w - 10, h - 10);
+
+  ctx.fillStyle = '#00ff99';
+  ctx.fillRect(22, h * 0.5 - 28, 16, 56);
+  ctx.fillRect(2, h * 0.5 - 8, 56, 16);
+
+  ctx.font = 'italic 900 44px system-ui, -apple-system, sans-serif';
+  ctx.fillStyle = '#e8fff7';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('PIT REPAIR', 74, h * 0.5 + 2);
+}
+
+function buildPitStripRibbonGeometry(
+  spline: TrackSpline,
+  startS: number,
+  endS: number,
+  dMin: number,
+  dMax: number,
+): THREE.BufferGeometry {
+  const segs = 28;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const stripLen = Math.max(1, endS - startS);
+  const vRepeat = stripLen / 7.5;
+
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs;
+    const s = startS + stripLen * t;
+    const smp = spline.sampleAtS(s);
+    const lift = 0.068;
+    const lx = smp.pos.x + smp.right.x * dMin + smp.up.x * lift;
+    const ly = smp.pos.y + smp.right.y * dMin + smp.up.y * lift;
+    const lz = smp.pos.z + smp.right.z * dMin + smp.up.z * lift;
+    const rx = smp.pos.x + smp.right.x * dMax + smp.up.x * lift;
+    const ry = smp.pos.y + smp.right.y * dMax + smp.up.y * lift;
+    const rz = smp.pos.z + smp.right.z * dMax + smp.up.z * lift;
+    positions.push(lx, ly, lz, rx, ry, rz);
+    uvs.push(0, t * vRepeat, 1, t * vRepeat);
+    if (i < segs) {
+      const a = i * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      indices.push(a, b, c, b, d, c);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Build the glowing neon-emerald F-Zero / Daytona drive-through Pit Repair Strip along the
+ * right outer lane near Start/Finish, plus verge indicator beacons and an entry sign.
+ */
+export function buildPitRepairStrip(
+  group: THREE.Group,
+  spline: TrackSpline,
+  theme: TrackThemePalette,
+  disposables: Disposable[],
+  animatedProps: AnimatedProp[],
+): void {
+  const strip = getPitStripBounds(spline);
+  const stripTex = createCanvasTexture(256, 256, drawPitStripTexture);
+  stripTex.wrapS = THREE.ClampToEdgeWrapping;
+  stripTex.wrapT = THREE.RepeatWrapping;
+
+  const ribbonGeo = buildPitStripRibbonGeometry(
+    spline,
+    strip.startS,
+    strip.endS,
+    strip.dMin,
+    strip.dMax,
+  );
+  const ribbonMat = new THREE.MeshBasicMaterial({
+    map: stripTex,
+    transparent: true,
+    opacity: theme.isNight ? 0.95 : 0.88,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const ribbonMesh = new THREE.Mesh(ribbonGeo, ribbonMat);
+  ribbonMesh.name = 'pit-repair-strip';
+  ribbonMesh.renderOrder = 2;
+  group.add(ribbonMesh);
+  disposables.push(stripTex, ribbonGeo, ribbonMat);
+
+  animatedProps.push({
+    obj: ribbonMesh,
+    update: (t) => {
+      stripTex.offset.y = -((t * 1.45) % 1);
+    },
+  });
+
+  // Glowing emerald verge beacons along the outer edge of the Pit Strip (1 InstancedMesh draw call)
+  const beaconCount = 7;
+  const beaconGeo = new THREE.BoxGeometry(0.28, 1.15, 0.28);
+  const beaconMat = new THREE.MeshBasicMaterial({ color: '#00ff99' });
+  const beacons = new THREE.InstancedMesh(beaconGeo, beaconMat, beaconCount);
+  const dummy = new THREE.Object3D();
+  const basisMat = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  for (let i = 0; i < beaconCount; i++) {
+    const s = strip.startS + ((strip.endS - strip.startS) * i) / (beaconCount - 1);
+    const smp = spline.sampleAtS(s);
+    const dOut = smp.halfWidth + spline.def.wallOffset + 0.35;
+    makeTrackBasisQuaternion(smp, basisMat, q);
+    dummy.position.set(
+      smp.pos.x + smp.right.x * dOut + smp.up.x * 1.45,
+      smp.pos.y + smp.right.y * dOut + smp.up.y * 1.45,
+      smp.pos.z + smp.right.z * dOut + smp.up.z * 1.45,
+    );
+    dummy.quaternion.copy(q);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    beacons.setMatrixAt(i, dummy.matrix);
+  }
+  beacons.instanceMatrix.needsUpdate = true;
+  group.add(beacons);
+  disposables.push(beaconGeo, beaconMat);
+
+  // Crisp trackside "PIT REPAIR" entry sign strictly outside the barrier facing oncoming racers
+  const entrySmp = spline.sampleAtS(spline.wrapS(strip.startS - 4));
+  const signOutD = entrySmp.halfWidth + spline.def.wallOffset + 1.5;
+  makeTrackBasisQuaternion(entrySmp, basisMat, q);
+  const signTex = createCanvasTexture(384, 112, drawPitSignTexture);
+  const signMat = new THREE.MeshBasicMaterial({ map: signTex });
+  const frameMat = createArcadeFacetMaterial(theme, {
+    color: '#063d2b',
+    emissive: '#004d30',
+    specStrength: 0.35,
+  });
+  const signGroup = new THREE.Group();
+  signGroup.position.set(
+    entrySmp.pos.x + entrySmp.right.x * signOutD,
+    entrySmp.pos.y + entrySmp.right.y * signOutD,
+    entrySmp.pos.z + entrySmp.right.z * signOutD,
+  );
+  signGroup.quaternion.copy(q);
+
+  const postGeo = new THREE.BoxGeometry(0.24, 3.6, 0.24);
+  const postMesh = new THREE.Mesh(postGeo, frameMat);
+  postMesh.position.set(0, 1.5, 0);
+  signGroup.add(postMesh);
+
+  const boardGeo = new THREE.BoxGeometry(3.5, 1.05, 0.18);
+  const boardMesh = new THREE.Mesh(boardGeo, [
+    frameMat,
+    frameMat,
+    frameMat,
+    frameMat,
+    signMat,
+    signMat,
+  ]);
+  boardMesh.position.set(-0.6, 3.25, 0);
+  signGroup.add(boardMesh);
+  group.add(signGroup);
+  disposables.push(signTex, signMat, frameMat, postGeo, boardGeo);
 }

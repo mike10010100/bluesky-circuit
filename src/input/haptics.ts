@@ -389,6 +389,18 @@ function applyWallAndCollisionHaptics(
   }
 }
 
+function applyPitRepairHaptics(acc: HapticAccum, car: CarState, nowMs: number): void {
+  if (car.inPitRepair && car.health < 0.999) {
+    const wave = 0.78 + 0.22 * Math.sin(nowMs * 0.075);
+    acc.strong = Math.max(acc.strong, 0.22 * wave);
+    acc.weak = Math.max(acc.weak, 0.26 * wave);
+  } else if (car.pitRepairFlash > 0.78) {
+    acc.strong = Math.max(acc.strong, 0.42);
+    acc.weak = Math.max(acc.weak, 0.48);
+    acc.highPriority = true;
+  }
+}
+
 /**
  * High-resolution tactile physics-to-actuator synthesizer for PS5 DualSense VCA body motors
  * (120 Hz USB / 60 Hz BT) and standard Web Gamepad API controllers.
@@ -427,6 +439,7 @@ export function computeCarHaptics(
   applyStuntAndHazardHaptics(acc, car, airborne, nowMs);
   applyBrakingAeroAndSpinHaptics(acc, car, airborne, speedNorm, nowMs);
   applyWallAndCollisionHaptics(acc, car, mem, nowMs);
+  applyPitRepairHaptics(acc, car, nowMs);
 
   // DualSense VCAs are isolated per grip: enforce a subtle bilateral coupling floor (>= 50% of the
   // louder grip) whenever rumble is active so no cue buzzes only one side of the controller, while

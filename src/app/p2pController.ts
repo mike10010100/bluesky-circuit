@@ -52,7 +52,7 @@ function buildP2PLobbyRenderKey(
     snapshot.manualAnswerCode ?? '',
     snapshot.signalingState,
     snapshot.iceWarning ?? '',
-    `${c.trackId}:${c.laps}:${c.aiCount}:${c.difficulty}:${c.raceCc}:${c.noContact ? 1 : 0}`,
+    `${c.trackId}:${c.laps}:${c.aiCount}:${c.difficulty}:${c.raceCc}:${c.noContact ? 1 : 0}:${c.damageEnabled ? 1 : 0}`,
     selectedCarId,
     authDid,
     peersKey,
@@ -107,6 +107,7 @@ export class P2PController {
       difficulty: state.settings.difficulty,
       raceCc: state.settings.raceCc,
       noContact: state.p2pNoContact,
+      damageEnabled: state.p2pDamageEnabled,
       visibility: state.p2pVisibility,
       region: state.p2pRegion,
     });
@@ -142,6 +143,7 @@ export class P2PController {
     aiCount?: number;
     laps?: number;
     noContact?: boolean;
+    damageEnabled?: boolean;
     raceCc?: RaceCc;
     visibility?: LobbyVisibility;
     region?: string;
@@ -181,6 +183,7 @@ export class P2PController {
       difficulty: state.settings.difficulty,
       raceCc: state.settings.raceCc,
       noContact: state.p2pNoContact,
+      damageEnabled: state.p2pDamageEnabled,
       visibility: state.p2pVisibility,
       region: state.p2pRegion,
       carId: state.selectedCarId,
@@ -338,6 +341,10 @@ export class P2PController {
         onChangeNoContact: (noContact) => {
           state.p2pNoContact = noContact;
           this.p2p?.updateLobbyConfig({ noContact });
+        },
+        onChangeDamageEnabled: (damageEnabled) => {
+          state.p2pDamageEnabled = damageEnabled;
+          this.p2p?.updateLobbyConfig({ damageEnabled });
         },
         onToggleReady: () => {
           this.p2p?.toggleLocalReady();

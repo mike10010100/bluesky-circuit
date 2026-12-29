@@ -310,7 +310,9 @@ export class ArcadeRenderer {
     const { buildTrackScene } = await import('./trackMesh');
     if (loadSeq !== this.raceLoadSeq) return;
 
-    const builtTrack = await buildTrackScene(sim.spline);
+    const builtTrack = await buildTrackScene(sim.spline, {
+      showPitStrip: Boolean(sim.config.damageEnabled && !sim.config.timeAttack),
+    });
     if (loadSeq !== this.raceLoadSeq) {
       builtTrack.dispose();
       return;

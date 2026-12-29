@@ -9,6 +9,7 @@ export function buildIdleP2PSnapshot(params: {
   difficulty: Difficulty;
   raceCc: RaceCc;
   noContact: boolean;
+  damageEnabled?: boolean;
   visibility?: P2PVisibility;
   region?: string;
 }): P2PSessionSnapshot {
@@ -24,6 +25,7 @@ export function buildIdleP2PSnapshot(params: {
       raceCc: params.raceCc,
       maxPlayers: 8,
       noContact: params.noContact,
+      damageEnabled: params.damageEnabled ?? true,
     },
     visibility: params.visibility ?? 'public',
     region: params.region ?? 'global',

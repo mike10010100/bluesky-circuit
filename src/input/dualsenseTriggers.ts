@@ -99,6 +99,13 @@ function computeRacingLightbarState(
     const flash = Math.floor(nowMs / 150) % 2 === 0;
     return { rgb: flash ? [255, 35, 0] : [255, 175, 0], playerMask: flash ? 0x1f : 0x00 };
   }
+  if ((car.inPitRepair && car.health < 0.999) || car.pitRepairFlash > 0.1) {
+    const pulse = Math.sin(nowMs * 0.04) * 0.5 + 0.5;
+    return {
+      rgb: [0, 255, Math.round(110 + 100 * pulse)],
+      playerMask: 0x1f,
+    };
+  }
   if (car.padBoostTimer > 0) {
     const pulse = Math.sin(nowMs * 0.045) * 0.5 + 0.5;
     return {

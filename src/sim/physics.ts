@@ -1,3 +1,4 @@
+import { applyCarCollisionDamage, applyWallImpactDamage, stepCarPitRepair } from './damage';
 import { detAtan, detAtan2, detCos, detHypot2, detPow, detSin } from './detMath';
 import { TrackSpline } from './spline';
 import {
@@ -557,6 +558,7 @@ function computeLongitudinalForces(
   groundSpeedPrev: number,
   airborne: boolean,
   hasStunt: boolean,
+  damageTopSpeedScale: number,
 ): void {
   const spec = car.spec;
   const { roadSurfaceSpeedCap, roadSurfaceBrakeScale, roadSurfaceDrag, surfaceLatGrip } =
@@ -569,7 +571,8 @@ function computeLongitudinalForces(
     : roadSurfaceSpeedCap;
   const loopGravityScale = hasStunt && sample.isLoop && sample.slope > 0 ? 0.52 : 0.88;
   const slopeGravity = -sample.slope * 9.81 * loopGravityScale * detCos(car.psi);
-  const effectiveTopSpeed = (spec.topSpeed + draftSpeedBonus + boostSpeedBonus) * surfaceCap;
+  const effectiveTopSpeed =
+    (spec.topSpeed + draftSpeedBonus + boostSpeedBonus) * surfaceCap * damageTopSpeedScale;
 
   const accelForce = computeDriveAndBrakeForce(
     car,
@@ -678,6 +681,7 @@ function stepCarLongitudinalAndVelocity(
   groundSpeedPrev: number,
   airborne: boolean,
   hasStunt: boolean,
+  damageTopSpeedScale: number,
   dt: number,
 ): number {
   computeLongitudinalForces(
@@ -695,6 +699,7 @@ function stepCarLongitudinalAndVelocity(
     groundSpeedPrev,
     airborne,
     hasStunt,
+    damageTopSpeedScale,
   );
   integrateCarVelocity(car, input, spinF, hasStunt, dt);
   return _longOut.rawLongAccel;
@@ -708,6 +713,7 @@ function resolveBarrierCollision(
   groundSpeed: number,
   spinF: number,
   dt: number,
+  damageEnabled: boolean,
 ): void {
   car.wallScraping = Math.max(0, car.wallScraping - dt * 4.0);
   car.collisionImpulse = Math.max(0, car.collisionImpulse - dt * 6.0);
@@ -743,6 +749,7 @@ function resolveBarrierCollision(
     car.speed = detHypot2(car.vLong, car.vLat);
     car.wallScraping = 1.0;
     car.collisionImpulse = Math.max(car.collisionImpulse, clamp(impactRatio * 2.2, 0.22, 1.0));
+    applyWallImpactDamage(car, impactSpeed, damageEnabled);
     if (car.isDrifting) car.driftTime = 0;
   } else {
     // Prevent low-speed nose-first wedging into a barrier (bumper slides smoothly parallel to wall!)
@@ -1060,6 +1067,7 @@ export function stepCarPhysics(
   totalLaps: number,
   manualTransmission: boolean,
   skipWorldPose = false,
+  damageEnabled = false,
 ): void {
   const spec = car.spec;
   spline.sampleScalarAtS(car.s, _smpCurr);
@@ -1161,10 +1169,16 @@ export function stepCarPhysics(
   const spinF = car.spinFactor;
   const gripControl = 1.0 - spinF;
 
+  const dmgPerf = stepCarPitRepair(car, spline, dt, damageEnabled);
   evaluateSurfaceParams(activeSurface, offroadAff, car, _stuntPre.puddleLatMult);
   const brakeFrictionCircle = 1.0 - input.brake * 0.15;
   const maxLatAccel =
-    56.0 * spec.grip * _surfParams.surfaceLatGrip * totalTireLoad * brakeFrictionCircle;
+    56.0 *
+    spec.grip *
+    _surfParams.surfaceLatGrip *
+    totalTireLoad *
+    brakeFrictionCircle *
+    dmgPerf.gripScale;
 
   // ---- 3. POWER-DRIFT ENGAGEMENT, NATURAL MOMENTUM BREAKAWAY & ARC CONTROL ----
   stepCarDriftState(car, input, sample, activeSurface, absD, steer, slipAngle, spinF, airborne, dt);
@@ -1188,6 +1202,7 @@ export function stepCarPhysics(
     groundSpeedPrev,
     airborne,
     hasStunt,
+    dmgPerf.topSpeedScale,
     dt,
   );
   const groundSpeed = detHypot2(car.vLong, car.vLat);
@@ -1221,7 +1236,16 @@ export function stepCarPhysics(
   car.d += vAcrossTrack * dt;
 
   // ---- 8. REAL MOMENTUM-DEFLECTING BARRIER COLLISION (WORKS AT ALL 360° ANGLES!) ----
-  resolveBarrierCollision(car, wallLimit, vAlongTrack, vAcrossTrack, groundSpeed, spinF, dt);
+  resolveBarrierCollision(
+    car,
+    wallLimit,
+    vAlongTrack,
+    vAcrossTrack,
+    groundSpeed,
+    spinF,
+    dt,
+    damageEnabled,
+  );
 
   // ---- 8b. STUNT TRACK PHYSICAL OBSTACLES (SPLIT DIVIDER ISLANDS, SMASH GATES, MOVING SWEEPERS) ----
   if (hasStunt && stuntFeatures) {
@@ -1552,6 +1576,7 @@ interface PairContactContext {
   izEffB: number;
   velA: { va: number; vr: number };
   velB: { va: number; vr: number };
+  damageEnabled: boolean;
 }
 
 interface PairImpulseResult {
@@ -1677,6 +1702,14 @@ function resolveSideQuarterContact(ctx: PairContactContext): PairImpulseResult {
   const hitMag = clamp(0.14 + closingLat * 0.07 + overlapD * 0.18, 0.14, 0.88);
   a.collisionImpulse = Math.max(a.collisionImpulse, hitMag);
   b.collisionImpulse = Math.max(b.collisionImpulse, hitMag);
+  applyCarCollisionDamage(
+    a,
+    b,
+    closingLat,
+    false,
+    Math.abs(velA.vr) >= Math.abs(velB.vr),
+    ctx.damageEnabled,
+  );
 
   return { dVaA, dVrA, dYawA, dVaB, dVrB, dYawB, hitMag };
 }
@@ -1758,6 +1791,7 @@ function resolveRearEndContact(ctx: PairContactContext): PairImpulseResult {
   const hitMag = clamp(0.24 + Math.max(0, relLong) * 0.05, 0.24, 0.95);
   a.collisionImpulse = Math.max(a.collisionImpulse, hitMag);
   b.collisionImpulse = Math.max(b.collisionImpulse, hitMag);
+  applyCarCollisionDamage(a, b, Math.max(0, relLong), true, ds >= 0, ctx.damageEnabled);
 
   return { dVaA, dVrA: 0, dYawA, dVaB, dVrB: 0, dYawB, hitMag };
 }
@@ -1793,6 +1827,7 @@ function resolveCarPairCollision(
   spline: TrackSpline,
   dt: number,
   noRemoteContact: boolean,
+  damageEnabled: boolean,
   onRemoteBump: ((evt: RemoteBumpEvent) => void) | undefined,
 ): void {
   const aRemote = Boolean(a.isRemoteHuman);
@@ -1854,6 +1889,7 @@ function resolveCarPairCollision(
     izEffB,
     velA: getTrackVel(a),
     velB: getTrackVel(b),
+    damageEnabled,
   };
 
   const imp = overlapD < overlapS ? resolveSideQuarterContact(ctx) : resolveRearEndContact(ctx);
@@ -1878,7 +1914,11 @@ export function resolveCarInteractions(
   cars: CarState[],
   spline: TrackSpline,
   dt: number,
-  options?: { noRemoteContact?: boolean; onRemoteBump?: (evt: RemoteBumpEvent) => void },
+  options?: {
+    noRemoteContact?: boolean;
+    damageEnabled?: boolean;
+    onRemoteBump?: (evt: RemoteBumpEvent) => void;
+  },
 ): void {
   updateSlipstreamDrafting(cars, spline, dt);
 
@@ -1886,11 +1926,12 @@ export function resolveCarInteractions(
   // (zero canned spin triggers; 100% solo Time Attack compatible since loop is skipped when n === 1)
   const n = cars.length;
   const noRemoteContact = Boolean(options?.noRemoteContact);
+  const damageEnabled = Boolean(options?.damageEnabled);
   const onRemoteBump = options?.onRemoteBump;
   for (let i = 0; i < n; i++) {
     const a = cars[i];
     for (let j = i + 1; j < n; j++) {
-      resolveCarPairCollision(a, cars[j], spline, dt, noRemoteContact, onRemoteBump);
+      resolveCarPairCollision(a, cars[j], spline, dt, noRemoteContact, damageEnabled, onRemoteBump);
     }
   }
 }

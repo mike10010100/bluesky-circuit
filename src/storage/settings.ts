@@ -16,6 +16,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   manualTransmission: false,
   difficulty: 'pro',
   raceCc: 200, // 100 | 150 | 200 | 300 race-wide speed class (every car competes equally!)
+  damageEnabled: true, // Nose-biased arcade damage + glowing Pit Repair Strip (toggleable anytime; OFF in Time Attack)
   aiCount: 23, // 24-car full grid including player
   lapsOverride: 0,
   sfxVolume: 0.72,

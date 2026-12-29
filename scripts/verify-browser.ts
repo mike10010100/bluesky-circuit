@@ -321,13 +321,22 @@ async function run(): Promise<void> {
     );
     console.log('[PASS] Main Menu rendered + direct browser Jetstream connected (8 Cups / 48 Wild Circuits / 12 Flagship Machines)');
 
-    // 1b. Verify Race CC selector (100CC / 150CC / 200CC / 300CC) + 12-car Visual Garage build filters
+    // 1b. Verify Race CC selector (100CC / 150CC / 200CC / 300CC), easy Damage toggle & 12-car Visual Garage build filters
     await page.selectOption('[data-race-cc]', '300');
     await page.waitForTimeout(120);
     const hyperState = await page.evaluate(() => window.__BSC_DEBUG__?.());
     assert(hyperState?.raceCc === 300, `Expected raceCc=300 after selecting 300CC, got ${hyperState?.raceCc}`);
     await page.selectOption('[data-race-cc]', '200');
     await page.waitForTimeout(120);
+
+    // Easy Arcade Damage & Pit Repair Strip ON/OFF toggle right in lobby
+    assert((await page.inputValue('#menu-damage')) === 'on', 'Expected Damage toggle to default ON');
+    await page.selectOption('#menu-damage', 'off');
+    await page.waitForTimeout(100);
+    assert((await page.inputValue('#menu-damage')) === 'off', 'Expected Damage toggle to switch OFF');
+    await page.selectOption('#menu-damage', 'on');
+    await page.waitForTimeout(100);
+    assert((await page.inputValue('#menu-damage')) === 'on', 'Expected Damage toggle to switch back ON');
 
     await page.click('[data-open-car-picker]');
     await page.waitForTimeout(250);
@@ -495,6 +504,8 @@ async function run(): Promise<void> {
     await page.waitForFunction(() => (window.__BSC_DEBUG__?.().speedKmh ?? 0) >= 130, null, { timeout: DRIVE_TIMEOUT });
     const drivingState = await page.evaluate(() => window.__BSC_DEBUG__?.());
     assert(drivingState?.mode === 'race', 'Expected race mode');
+    assert(drivingState?.damageEnabled === true, 'Expected Quick Race damageEnabled=true when toggle is ON');
+    assert((await page.locator('[data-health-wrap]:not(.hidden)').count()) === 1, 'Expected HUD Chassis Integrity bar visible in Quick Race');
     assert((drivingState?.speedKmh ?? 0) >= 130, `Car failed to accelerate in browser (got ${drivingState?.speedKmh} km/h)`);
     assert(drivingState?.s !== startSnap?.s, 'Car spline progress s did not advance');
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '02-race-coastal-chase.png') });
@@ -526,6 +537,8 @@ async function run(): Promise<void> {
     await page.waitForTimeout(200);
     const hapticsChecked = await page.isChecked('#set-haptics');
     assert(hapticsChecked === true, 'Expected Controller Haptics enabled by default in Settings');
+    const damageChecked = await page.isChecked('#set-damage');
+    assert(damageChecked === true, 'Expected Arcade Damage & Pit Repair Strip enabled by default in Settings');
     await page.click('#set-retro');
     await page.click('#settings-dialog button[value="close"]');
     await page.waitForTimeout(200);
@@ -591,6 +604,8 @@ async function run(): Promise<void> {
     await page.waitForFunction(() => (window.__BSC_DEBUG__?.().speedKmh ?? 0) >= 130, null, { timeout: DRIVE_TIMEOUT });
     const taState = await page.evaluate(() => window.__BSC_DEBUG__?.());
     assert(taState?.activeGhostHandle === 'GOLD PAR', `Expected GOLD PAR ghost, got ${taState?.activeGhostHandle}`);
+    assert(taState?.damageEnabled === false, 'Expected Time Attack damageEnabled=false for global leaderboard parity');
+    assert((await page.locator('[data-health-wrap].hidden').count()) === 1, 'Expected HUD Chassis Integrity bar hidden in Time Attack');
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '07-time-attack-ghost.png') });
     await page.keyboard.up('ArrowUp');
     console.log(`[PASS] Time Attack + active GOLD PAR ghost verified (delta=${taState?.ghostDeltaMs}ms)`);

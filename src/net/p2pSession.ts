@@ -82,6 +82,7 @@ export interface HostRaceRoomOptions {
   difficulty: Difficulty;
   raceCc?: RaceCc;
   noContact?: boolean;
+  damageEnabled?: boolean;
   visibility?: P2PVisibility;
   region?: string;
   title?: string;
@@ -182,6 +183,7 @@ function parseLobbyConfig(lobby: LobbyRecord | null, fallback: P2PLobbyConfig): 
     raceCc: sanitizeRaceCc(meta.raceCc),
     maxPlayers: Math.max(2, Math.min(8, lobby.maxPlayers || 8)),
     noContact: Boolean(meta.noContact),
+    damageEnabled: meta.damageEnabled !== false,
   };
 }
 
@@ -197,6 +199,7 @@ function buildLobbyMeta(
     difficulty: config.difficulty,
     raceCc: config.raceCc,
     noContact: config.noContact,
+    damageEnabled: config.damageEnabled,
     ...(trackName ? { trackName: sanitizeHandleText(trackName).slice(0, 64) } : {}),
     ...(config.trackUri ? { trackUri: config.trackUri } : {}),
     ...(config.trackShareCode && config.trackShareCode.length <= 12_000
@@ -237,6 +240,7 @@ export class P2PRaceSession {
     raceCc: 200,
     maxPlayers: 8,
     noContact: false,
+    damageEnabled: true,
   };
 
   private lastSkyMatchSnap: SessionSnapshot;
@@ -422,6 +426,7 @@ export class P2PRaceSession {
       raceCc: sanitizeRaceCc(params.raceCc),
       maxPlayers: 8,
       noContact: Boolean(params.noContact),
+      damageEnabled: params.damageEnabled !== false,
     };
   }
 
@@ -512,6 +517,7 @@ export class P2PRaceSession {
         | 'difficulty'
         | 'raceCc'
         | 'noContact'
+        | 'damageEnabled'
       > & { trackName?: string; visibility?: P2PVisibility; region?: string }
     >,
   ): void {
@@ -533,6 +539,7 @@ export class P2PRaceSession {
       ...(patch.difficulty !== undefined ? { difficulty: patch.difficulty } : {}),
       ...(patch.raceCc !== undefined ? { raceCc: sanitizeRaceCc(patch.raceCc) } : {}),
       ...(patch.noContact !== undefined ? { noContact: patch.noContact } : {}),
+      ...(patch.damageEnabled !== undefined ? { damageEnabled: patch.damageEnabled } : {}),
     };
     const meta = buildLobbyMeta(this.config, this.localCarId, this.trackName);
     void this.skyMatch.updateLobbyStatus({
@@ -572,6 +579,7 @@ export class P2PRaceSession {
       difficulty: this.config.difficulty,
       raceCc: this.config.raceCc,
       noContact: this.config.noContact,
+      damageEnabled: this.config.damageEnabled,
       rngSeed,
       countdownDelayMs: 600,
       peers: connectedPeers.map((p) => ({
@@ -741,6 +749,7 @@ export class P2PRaceSession {
       difficulty: p.difficulty === 'novice' || p.difficulty === 'ace' ? p.difficulty : 'pro',
       raceCc: sanitizeRaceCc(p.raceCc),
       noContact: Boolean(p.noContact),
+      damageEnabled: p.damageEnabled !== false,
       rngSeed:
         typeof p.rngSeed === 'number' && Number.isFinite(p.rngSeed) ? Math.floor(p.rngSeed) : 1,
       countdownDelayMs: Math.max(

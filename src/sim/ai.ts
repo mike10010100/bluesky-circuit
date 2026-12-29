@@ -1,3 +1,4 @@
+import { getAiPitLaneOverride } from './damage';
 import { TrackSpline } from './spline';
 import {
   deltaFrac,
@@ -732,6 +733,7 @@ export function computeAiInput(
   difficulty: Difficulty,
   dt: number,
   raceTimeSec = 0,
+  damageEnabled = false,
 ): DriverInput {
   const diffCfg = DIFFICULTY_PACE[difficulty];
   const prof = PERSONALITY_PROFILES[car.aiPersonality];
@@ -766,7 +768,7 @@ export function computeAiInput(
       : clamp(car.aiTargetLane, leftCorridor, rightCorridor);
 
   // Stunt track AI navigation (split divider islands, boost pads, drawbridges, chasm ramps, sweepers)
-  const { safeTargetLane, stuntForceFullThrottle } = computeAiHazardAvoidance(
+  const { safeTargetLane: hazardSafeLane, stuntForceFullThrottle } = computeAiHazardAvoidance(
     car,
     spline,
     sample,
@@ -776,6 +778,11 @@ export function computeAiInput(
     maxSafeOffset,
     raceTimeSec,
   );
+  const pitLane = getAiPitLaneOverride(car, spline, damageEnabled);
+  const safeTargetLane =
+    pitLane !== null
+      ? Math.max(leftCorridor, Math.min(pitLane, sample.halfWidth + 0.25))
+      : hazardSafeLane;
 
   // Smoothly slew the tracked lane position so lane changes sweep gracefully without jerking.
   // Never let aiSmoothLane run >2.5m ahead of actual car.d (prevents stale lag when yielding to a rival!).

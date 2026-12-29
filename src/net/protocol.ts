@@ -66,6 +66,7 @@ export interface P2PLobbyConfig {
   raceCc: RaceCc;
   maxPlayers: number;
   noContact: boolean;
+  damageEnabled: boolean;
 }
 
 export interface P2PRaceStartPayload {
@@ -78,6 +79,7 @@ export interface P2PRaceStartPayload {
   difficulty: Difficulty;
   raceCc: RaceCc;
   noContact: boolean;
+  damageEnabled: boolean;
   rngSeed: number;
   countdownDelayMs: number;
   peers: Array<{
@@ -105,6 +107,7 @@ export interface ManualSignalEnvelope {
   difficulty?: Difficulty;
   raceCc?: RaceCc;
   noContact?: boolean;
+  damageEnabled?: boolean;
   sdp: string;
 }
 
@@ -321,6 +324,7 @@ export async function decodeManualSignalCode(rawInput: string): Promise<ManualSi
     difficulty: parsed.difficulty,
     raceCc: parsed.raceCc !== undefined ? sanitizeRaceCc(parsed.raceCc) : undefined,
     noContact: Boolean(parsed.noContact),
+    ...(typeof parsed.damageEnabled === 'boolean' ? { damageEnabled: parsed.damageEnabled } : {}),
     sdp: parsed.sdp,
   };
 }

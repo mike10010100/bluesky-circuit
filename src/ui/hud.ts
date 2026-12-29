@@ -5,6 +5,7 @@ import {
   type ControlBindings,
 } from '../input/bindings';
 import { computeSplitViewports } from '../render/splitScreen';
+import { getPitStripBounds } from '../sim/damage';
 import { RaceSimulation } from '../sim/raceState';
 import { getActiveSurfaceAtS, RACE_CC_META } from '../sim/surface';
 import type { ActiveSurfaceKind, CameraMode, GameSettings, ParMedal } from '../sim/types';
@@ -82,6 +83,8 @@ interface SplitPaneRefs {
   unitEl: HTMLElement;
   gearEl: HTMLElement;
   tachEl: HTMLElement;
+  healthWrapEl: HTMLElement;
+  healthEl: HTMLElement;
   camBtn: HTMLButtonElement;
   chipEl: HTMLElement;
   lastChip: string;
@@ -107,6 +110,10 @@ export class RaceHud {
   private gearEl!: HTMLElement;
   private tachBarEl!: HTMLElement;
   private tachSegEls: HTMLElement[] = [];
+  private healthWrapEl!: HTMLElement;
+  private healthLabelEl!: HTMLElement;
+  private healthPctEl!: HTMLElement;
+  private healthFillEl!: HTMLElement;
   private driftBarEl!: HTMLElement;
   private camBtnEl!: HTMLButtonElement;
   private ghostBtnEl!: HTMLButtonElement;
@@ -235,6 +242,15 @@ export class RaceHud {
               <span class="hud-speed-unit" data-unit>KM/H</span>
             </div>
           </div>
+          <div class="hud-health-wrap hidden" data-health-wrap role="meter" aria-label="Chassis Integrity" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100">
+            <div class="hud-health-head">
+              <span class="hud-health-label" data-health-label>CHASSIS</span>
+              <span class="hud-health-pct" data-health-pct>100%</span>
+            </div>
+            <div class="hud-health-track">
+              <div class="hud-health-fill" data-health-fill style="width:100%"></div>
+            </div>
+          </div>
           <div class="hud-drift-wrap">
             <div class="hud-drift-fill" data-drift></div>
           </div>
@@ -266,6 +282,10 @@ export class RaceHud {
     this.gearEl = this.root.querySelector('[data-gear]')!;
     this.tachBarEl = this.root.querySelector('[data-tach]')!;
     this.tachSegEls = Array.from(this.tachBarEl.querySelectorAll<HTMLElement>('.hud-tach-seg'));
+    this.healthWrapEl = this.root.querySelector('[data-health-wrap]')!;
+    this.healthLabelEl = this.root.querySelector('[data-health-label]')!;
+    this.healthPctEl = this.root.querySelector('[data-health-pct]')!;
+    this.healthFillEl = this.root.querySelector('[data-health-fill]')!;
     this.driftBarEl = this.root.querySelector('[data-drift]')!;
     this.camBtnEl = this.root.querySelector('[data-cam-btn]')!;
     this.ghostBtnEl = this.root.querySelector('[data-ghost-btn]')!;
@@ -423,6 +443,12 @@ export class RaceHud {
     this.hintsEl.classList.remove('hidden');
     this.proofCamEl.classList.add('hidden');
     this.totalCarsEl.textContent = String(sim.cars.length);
+    const damageOn = Boolean(sim.config.damageEnabled && !sim.config.timeAttack);
+    this.healthWrapEl.classList.toggle('hidden', !damageOn);
+    this.healthWrapEl.dataset.state = 'ok';
+    this.healthLabelEl.textContent = 'CHASSIS';
+    this.healthPctEl.textContent = '100%';
+    this.healthFillEl.style.width = '100%';
 
     const humanCount = sim.humanCars.length;
     this.isSplitActive = humanCount > 1;
@@ -515,6 +541,10 @@ export class RaceHud {
       segStart = segEnd;
     }
 
+    if (sim.config.damageEnabled && !sim.config.timeAttack) {
+      this.drawMinimapPitStrip(ctx, sim);
+    }
+
     // Crisp perpendicular checkered Start/Finish tick at samples[0]
     const p0 = pts[0];
     const p1 = pts[Math.min(2, pts.length - 1)];
@@ -541,6 +571,30 @@ export class RaceHud {
     ctx.restore();
   }
 
+  private drawMinimapPitStrip(ctx: CanvasRenderingContext2D, sim: RaceSimulation): void {
+    const strip = getPitStripBounds(sim.spline);
+    const { minX, minZ, scale, ox, oz } = this.minimapBounds;
+    const steps = 14;
+    ctx.save();
+    ctx.beginPath();
+    for (let i = 0; i <= steps; i++) {
+      const s = strip.startS + ((strip.endS - strip.startS) * i) / steps;
+      const pose = sim.spline.toWorldPose(s, strip.dCenter, 0, 0);
+      const px = ox + (pose.pos.x - minX) * scale;
+      const py = oz + (pose.pos.z - minZ) * scale;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 5.4;
+    ctx.strokeStyle = 'rgba(0, 255, 153, 0.36)';
+    ctx.stroke();
+    ctx.lineWidth = 2.6;
+    ctx.strokeStyle = '#00ff99';
+    ctx.stroke();
+    ctx.restore();
+  }
+
   private buildSplitPanes(sim: RaceSimulation, settings: GameSettings): void {
     const viewports = computeSplitViewports(sim.humanCars.length, settings.splitLayout, 1000, 1000);
     const keysHint = ['WASD', 'ARROWS', 'IJKL', 'NUMPAD'];
@@ -561,6 +615,7 @@ export class RaceHud {
           </div>
           <div class="split-bottom-right">
             <div class="split-tach"><div data-sp-tach></div></div>
+            <div class="split-health${sim.config.damageEnabled && !sim.config.timeAttack ? '' : ' hidden'}" data-sp-health-wrap><div data-sp-health style="width:100%"></div></div>
             <div class="split-speed-line">
               <span class="split-gear" data-sp-gear>1</span>
               <strong class="split-speed" data-sp-speed>000</strong>
@@ -585,6 +640,8 @@ export class RaceHud {
         unitEl: el.querySelector('[data-sp-unit]')!,
         gearEl: el.querySelector('[data-sp-gear]')!,
         tachEl: el.querySelector('[data-sp-tach]')!,
+        healthWrapEl: el.querySelector('[data-sp-health-wrap]')!,
+        healthEl: el.querySelector('[data-sp-health]')!,
         camBtn,
         chipEl: el.querySelector('[data-sp-chip]')!,
         lastChip: '',
@@ -632,16 +689,29 @@ export class RaceHud {
     }
   }
 
-  private getSplitCarChip(car: RaceSimulation['humanCars'][number]): string {
+  private getSplitCarChip(
+    car: RaceSimulation['humanCars'][number],
+    damageEnabled: boolean,
+  ): string {
     if (car.finished) return '<span class="chip chip-boost">FINISHED!</span>';
     if (car.wrongWay) return '<span class="chip chip-danger">WRONG WAY!</span>';
+    if (damageEnabled && car.inPitRepair && car.health < 0.999) {
+      return '<span class="chip chip-repair">PIT REPAIR!</span>';
+    }
+    if (damageEnabled && car.pitRepairFlash > 0.05) {
+      return '<span class="chip chip-repair">REPAIRED 100%!</span>';
+    }
     if (car.boostTimer > 0) return '<span class="chip chip-boost">BOOST!</span>';
+    if (damageEnabled && car.health < 0.35) {
+      return '<span class="chip chip-damage-warn">PIT REPAIR!</span>';
+    }
     return '';
   }
 
   private updateSplitHud(sim: RaceSimulation, settings: GameSettings, ctx: HudUpdateContext): void {
     const speedFactor = settings.speedUnit === 'mph' ? 2.23694 : 3.6;
     const unitLabel = settings.speedUnit.toUpperCase();
+    const damageOn = Boolean(sim.config.damageEnabled && !sim.config.timeAttack);
     for (let i = 0; i < this.splitPanes.length; i++) {
       const pane = this.splitPanes[i];
       const car = sim.humanCars[i];
@@ -656,10 +726,21 @@ export class RaceHud {
       pane.gearEl.textContent = String(car.gear);
       const rpmPct = Math.max(0, Math.min(100, (car.rpm / car.spec.maxRpm) * 100));
       pane.tachEl.style.width = `${rpmPct.toFixed(0)}%`;
+      if (damageOn) {
+        const hpPct = Math.round(Math.max(0, Math.min(1, car.health)) * 100);
+        pane.healthEl.style.width = `${hpPct}%`;
+        pane.healthWrapEl.dataset.state = car.inPitRepair
+          ? 'repair'
+          : hpPct < 30
+            ? 'crit'
+            : hpPct < 55
+              ? 'warn'
+              : 'ok';
+      }
       const mode = ctx.playerCameraModes[i] ?? settings.cameraMode;
       pane.camBtn.textContent = CAMERA_LABELS[mode].split(' ')[0];
 
-      const chip = this.getSplitCarChip(car);
+      const chip = this.getSplitCarChip(car, damageOn);
       if (chip !== pane.lastChip) {
         pane.lastChip = chip;
         pane.chipEl.innerHTML = chip;
@@ -722,6 +803,31 @@ export class RaceHud {
     this.tachBarEl.dataset.zone = rpmRatio > 0.88 ? 'red' : rpmRatio > 0.72 ? 'gold' : 'cyan';
   }
 
+  private updateSingleHealthBar(sim: RaceSimulation): void {
+    if (!sim.config.damageEnabled || sim.config.timeAttack) return;
+    const p = sim.playerCar;
+    const pct = Math.round(Math.max(0, Math.min(1, p.health)) * 100);
+    this.healthFillEl.style.width = `${pct}%`;
+    this.healthPctEl.textContent = `${pct}%`;
+    this.healthWrapEl.setAttribute('aria-valuenow', String(pct));
+    if (p.inPitRepair && p.health < 0.999) {
+      this.healthWrapEl.dataset.state = 'repair';
+      this.healthLabelEl.textContent = '+ PIT REPAIR';
+    } else if (p.pitRepairFlash > 0.05) {
+      this.healthWrapEl.dataset.state = 'repaired';
+      this.healthLabelEl.textContent = 'REPAIRED!';
+    } else if (pct < 30) {
+      this.healthWrapEl.dataset.state = 'crit';
+      this.healthLabelEl.textContent = 'CHASSIS LOW';
+    } else if (pct < 55) {
+      this.healthWrapEl.dataset.state = 'warn';
+      this.healthLabelEl.textContent = 'CHASSIS';
+    } else {
+      this.healthWrapEl.dataset.state = 'ok';
+      this.healthLabelEl.textContent = 'CHASSIS';
+    }
+  }
+
   private updateSingleGauges(
     sim: RaceSimulation,
     settings: GameSettings,
@@ -735,6 +841,7 @@ export class RaceHud {
 
     const rpmRatio = Math.max(0, Math.min(1, p.rpm / p.spec.maxRpm));
     this.updateTachometerLeds(rpmRatio);
+    this.updateSingleHealthBar(sim);
 
     const driftPct =
       p.boostTimer > 0 ? 100 : p.isDrifting ? Math.min(100, (p.driftTime / 0.85) * 100) : 0;
@@ -797,9 +904,25 @@ export class RaceHud {
     }
   }
 
-  private updateSingleStatusChips(p: RaceSimulation['playerCar']): void {
+  private pushDamageChips(
+    chips: string[],
+    p: RaceSimulation['playerCar'],
+    damageEnabled: boolean,
+  ): void {
+    if (!damageEnabled) return;
+    if (p.inPitRepair && p.health < 0.999) {
+      chips.push('<span class="chip chip-repair">PIT REPAIRING…</span>');
+    } else if (p.pitRepairFlash > 0.05) {
+      chips.push('<span class="chip chip-repair">REPAIRED 100%! +BOOST</span>');
+    } else if (p.health < 0.35) {
+      chips.push('<span class="chip chip-damage-warn">CHASSIS LOW · HIT PIT STRIP!</span>');
+    }
+  }
+
+  private updateSingleStatusChips(p: RaceSimulation['playerCar'], damageEnabled: boolean): void {
     const chips: string[] = [];
     if (p.wrongWay) chips.push('<span class="chip chip-danger">WRONG WAY!</span>');
+    this.pushDamageChips(chips, p, damageEnabled);
     if (p.stuntCallout && p.stuntCalloutTimer > 0) {
       chips.push(`<span class="chip chip-stunt">⚡ ${p.stuntCallout}</span>`);
     } else if (p.padBoostTimer > 0) {
@@ -832,7 +955,10 @@ export class RaceHud {
     this.updateSingleGauges(sim, settings, ctx);
     this.updateSingleOverlayModes(ctx);
     this.updateSingleLapToast(ctx);
-    this.updateSingleStatusChips(sim.playerCar);
+    this.updateSingleStatusChips(
+      sim.playerCar,
+      Boolean(sim.config.damageEnabled && !sim.config.timeAttack),
+    );
 
     const nowPerf = performance.now();
     if (nowPerf - this.lastMinimapDrawMs > 38) {

@@ -19,6 +19,7 @@ import {
 import { buildRoadRibbonGeometry, buildTrackSurroundings } from './track/trackGeometry';
 import {
   buildGrandstandsAndCrowds,
+  buildPitRepairStrip,
   buildSignageAndBrakingBoards,
   buildSponsorArches,
   buildStartGantry,
@@ -108,7 +109,10 @@ function buildThemedScenery(
  * sculpted track-hugging terrain, animated water, race-day atmosphere, and
  * THREE.InstancedMesh scenery props while staying lean (~36-48 draw calls per track).
  */
-export async function buildTrackScene(spline: TrackSpline): Promise<BuiltTrackScene> {
+export async function buildTrackScene(
+  spline: TrackSpline,
+  options?: { showPitStrip?: boolean },
+): Promise<BuiltTrackScene> {
   const theme = TRACK_THEMES[spline.def.theme];
   const group = new THREE.Group();
   const disposables: Disposable[] = [];
@@ -157,6 +161,11 @@ export async function buildTrackScene(spline: TrackSpline): Promise<BuiltTrackSc
 
   // 9. Theme-Specific Instanced Architectural & Natural Scenery (All 8 Themes)
   buildThemedScenery(group, spline, theme, terrain, occupiedArchS, disposables, animatedProps);
+
+  // 9b. Glowing Neon-Emerald Drive-Through Pit Repair Strip (only when Arcade Damage is enabled!)
+  if (options?.showPitStrip) {
+    buildPitRepairStrip(group, spline, theme, disposables, animatedProps);
+  }
 
   // 10. Hyper Stunt Cup 3D Set-Pieces (lazy-loaded chunk only when track has stunt features!)
   let stuntController: StuntSceneController | undefined;
