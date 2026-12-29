@@ -1339,21 +1339,31 @@ function drawPitStripTexture(ctx: CanvasRenderingContext2D, w: number, h: number
 }
 
 function drawPitSignTexture(ctx: CanvasRenderingContext2D, w: number, h: number): void {
-  ctx.fillStyle = '#04241a';
+  const grad = ctx.createLinearGradient(0, 0, w, 0);
+  grad.addColorStop(0, '#043826');
+  grad.addColorStop(0.5, '#07583c');
+  grad.addColorStop(1, '#043826');
+  ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
-  ctx.strokeStyle = '#00ff99';
-  ctx.lineWidth = 10;
-  ctx.strokeRect(5, 5, w - 10, h - 10);
 
   ctx.fillStyle = '#00ff99';
-  ctx.fillRect(22, h * 0.5 - 28, 16, 56);
-  ctx.fillRect(2, h * 0.5 - 8, 56, 16);
+  ctx.fillRect(0, 0, w, 10);
+  ctx.fillRect(0, h - 10, w, 10);
 
-  ctx.font = 'italic 900 44px system-ui, -apple-system, sans-serif';
-  ctx.fillStyle = '#e8fff7';
-  ctx.textAlign = 'left';
+  // Twin bright "+" repair crosses flanking the banner text
+  for (const cx of [48, w - 48]) {
+    ctx.fillStyle = '#00ff99';
+    ctx.fillRect(cx - 8, h * 0.5 - 28, 16, 56);
+    ctx.fillRect(cx - 28, h * 0.5 - 8, 56, 16);
+  }
+
+  ctx.font = 'italic 900 54px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('PIT REPAIR', 74, h * 0.5 + 2);
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+  ctx.fillText('PIT REPAIR', w * 0.5 + 3, h * 0.5 + 3);
+  ctx.fillStyle = '#ecfff8';
+  ctx.fillText('PIT REPAIR', w * 0.5, h * 0.5);
 }
 
 function buildPitStripRibbonGeometry(
@@ -1446,8 +1456,8 @@ export function buildPitRepairStrip(
   });
 
   // Glowing emerald verge beacons along the outer edge of the Pit Strip (1 InstancedMesh draw call)
-  const beaconCount = 7;
-  const beaconGeo = new THREE.BoxGeometry(0.28, 1.15, 0.28);
+  const beaconCount = 11;
+  const beaconGeo = new THREE.BoxGeometry(0.32, 1.55, 0.32);
   const beaconMat = new THREE.MeshBasicMaterial({ color: '#00ff99' });
   const beacons = new THREE.InstancedMesh(beaconGeo, beaconMat, beaconCount);
   const dummy = new THREE.Object3D();
@@ -1456,12 +1466,12 @@ export function buildPitRepairStrip(
   for (let i = 0; i < beaconCount; i++) {
     const s = strip.startS + ((strip.endS - strip.startS) * i) / (beaconCount - 1);
     const smp = spline.sampleAtS(s);
-    const dOut = smp.halfWidth + spline.def.wallOffset + 0.35;
+    const dOut = smp.halfWidth + spline.def.wallOffset + 0.38;
     makeTrackBasisQuaternion(smp, basisMat, q);
     dummy.position.set(
-      smp.pos.x + smp.right.x * dOut + smp.up.x * 1.45,
-      smp.pos.y + smp.right.y * dOut + smp.up.y * 1.45,
-      smp.pos.z + smp.right.z * dOut + smp.up.z * 1.45,
+      smp.pos.x + smp.right.x * dOut + smp.up.x * 1.65,
+      smp.pos.y + smp.right.y * dOut + smp.up.y * 1.65,
+      smp.pos.z + smp.right.z * dOut + smp.up.z * 1.65,
     );
     dummy.quaternion.copy(q);
     dummy.scale.set(1, 1, 1);
@@ -1472,31 +1482,42 @@ export function buildPitRepairStrip(
   group.add(beacons);
   disposables.push(beaconGeo, beaconMat);
 
-  // Crisp trackside "PIT REPAIR" entry sign strictly outside the barrier facing oncoming racers
-  const entrySmp = spline.sampleAtS(spline.wrapS(strip.startS - 4));
-  const signOutD = entrySmp.halfWidth + spline.def.wallOffset + 1.5;
+  // Cantilevered overhead neon-emerald "PIT REPAIR" entry arch directly over the Pit Strip!
+  const entrySmp = spline.sampleAtS(spline.wrapS(strip.startS));
+  const towerD = entrySmp.halfWidth + spline.def.wallOffset + 1.35;
+  const bannerSpan = strip.dMax - strip.dMin + 1.4;
   makeTrackBasisQuaternion(entrySmp, basisMat, q);
-  const signTex = createCanvasTexture(384, 112, drawPitSignTexture);
+  const signTex = createCanvasTexture(512, 128, drawPitSignTexture);
   const signMat = new THREE.MeshBasicMaterial({ map: signTex });
+  const neonTrimMat = new THREE.MeshBasicMaterial({ color: '#00ff99' });
   const frameMat = createArcadeFacetMaterial(theme, {
-    color: '#063d2b',
-    emissive: '#004d30',
-    specStrength: 0.35,
+    color: '#084c35',
+    emissive: '#006640',
+    specStrength: 0.4,
   });
-  const signGroup = new THREE.Group();
-  signGroup.position.set(
-    entrySmp.pos.x + entrySmp.right.x * signOutD,
-    entrySmp.pos.y + entrySmp.right.y * signOutD,
-    entrySmp.pos.z + entrySmp.right.z * signOutD,
-  );
-  signGroup.quaternion.copy(q);
+  const archGroup = new THREE.Group();
+  archGroup.name = 'pit-repair-arch';
+  archGroup.position.set(entrySmp.pos.x, entrySmp.pos.y, entrySmp.pos.z);
+  archGroup.quaternion.copy(q);
 
-  const postGeo = new THREE.BoxGeometry(0.24, 3.6, 0.24);
+  // Right-verge vertical support column (strictly outside barrier) + overhead cantilever arm
+  const postGeo = new THREE.BoxGeometry(0.55, 6.4, 0.72);
   const postMesh = new THREE.Mesh(postGeo, frameMat);
-  postMesh.position.set(0, 1.5, 0);
-  signGroup.add(postMesh);
+  postMesh.position.set(towerD, 3.0, 0);
+  archGroup.add(postMesh);
 
-  const boardGeo = new THREE.BoxGeometry(3.5, 1.05, 0.18);
+  const postNeonGeo = new THREE.BoxGeometry(0.16, 6.0, 0.8);
+  const postNeonMesh = new THREE.Mesh(postNeonGeo, neonTrimMat);
+  postNeonMesh.position.set(towerD - 0.25, 3.1, 0);
+  archGroup.add(postNeonMesh);
+
+  const armLen = Math.max(2.0, towerD - strip.dMin + 0.5);
+  const armGeo = new THREE.BoxGeometry(armLen, 0.36, 0.48);
+  const armMesh = new THREE.Mesh(armGeo, frameMat);
+  armMesh.position.set(towerD - armLen * 0.5, 6.05, 0);
+  archGroup.add(armMesh);
+
+  const boardGeo = new THREE.BoxGeometry(bannerSpan, 1.45, 0.32);
   const boardMesh = new THREE.Mesh(boardGeo, [
     frameMat,
     frameMat,
@@ -1505,8 +1526,24 @@ export function buildPitRepairStrip(
     signMat,
     signMat,
   ]);
-  boardMesh.position.set(-0.6, 3.25, 0);
-  signGroup.add(boardMesh);
-  group.add(signGroup);
-  disposables.push(signTex, signMat, frameMat, postGeo, boardGeo);
+  boardMesh.position.set(strip.dCenter, 5.25, 0);
+  archGroup.add(boardMesh);
+
+  const glowBarGeo = new THREE.BoxGeometry(bannerSpan + 0.3, 0.16, 0.4);
+  const glowBarMesh = new THREE.Mesh(glowBarGeo, neonTrimMat);
+  glowBarMesh.position.set(strip.dCenter, 4.46, 0);
+  archGroup.add(glowBarMesh);
+
+  group.add(archGroup);
+  disposables.push(
+    signTex,
+    signMat,
+    neonTrimMat,
+    frameMat,
+    postGeo,
+    postNeonGeo,
+    armGeo,
+    boardGeo,
+    glowBarGeo,
+  );
 }

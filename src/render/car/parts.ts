@@ -231,6 +231,46 @@ export function buildBoostFlames(layout: ArchetypeLayout, bodyGroup: THREE.Group
   return boostFlames;
 }
 
+/**
+ * Compact flickering hood/engine fire cones shown only when chassis health drops critically low (< 38%).
+ */
+export function buildDamageFlames(bodyGroup: THREE.Group): THREE.Mesh[] {
+  const flames: THREE.Mesh[] = [];
+  const outerMat = new THREE.MeshBasicMaterial({
+    color: '#ff4d00',
+    transparent: true,
+    opacity: 0.85,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const coreMat = new THREE.MeshBasicMaterial({
+    color: '#ffea55',
+    transparent: true,
+    opacity: 0.95,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const spots: ReadonlyArray<readonly [number, number, number, number]> = [
+    [-0.24, 0.64, -1.18, 1.0],
+    [0.22, 0.62, -1.04, 0.84],
+  ];
+  for (const [x, y, z, sc] of spots) {
+    const outerGeo = new THREE.ConeGeometry(0.18 * sc, 0.72 * sc, 6, 1, true);
+    outerGeo.translate(0, 0.36 * sc, 0);
+    const outer = new THREE.Mesh(outerGeo, outerMat);
+    outer.position.set(x, y, z);
+    outer.rotation.x = 0.24; // swept slightly backward by airflow
+    outer.visible = false;
+
+    const coreGeo = new THREE.ConeGeometry(0.1 * sc, 0.45 * sc, 6, 1, true);
+    coreGeo.translate(0, 0.22 * sc, 0);
+    outer.add(new THREE.Mesh(coreGeo, coreMat));
+    bodyGroup.add(outer);
+    flames.push(outer);
+  }
+  return flames;
+}
+
 export function buildNightHeadlightBeams(
   hero: HeroArchetype,
   layout: ArchetypeLayout,

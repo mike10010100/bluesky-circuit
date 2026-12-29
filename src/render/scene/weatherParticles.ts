@@ -431,60 +431,91 @@ export class RaceParticleSystem {
     }
   }
 
+  private emitHoodDamageSmoke(car: RaceCar, pose: RacePose): void {
+    // Progressive visible hood damage: white steam (< 85%), gray smoke (< 60%), dark plume + embers (< 38%)
+    if (car.health >= 0.85) return;
+    const isCritical = car.health < 0.38;
+    const isModerate = car.health < 0.6;
+    const smokeProb = isCritical
+      ? car.isPlayer
+        ? 0.88
+        : 0.38
+      : isModerate
+        ? car.isPlayer
+          ? 0.56
+          : 0.22
+        : car.isPlayer
+          ? 0.3
+          : 0.1;
+    if (Math.random() < smokeProb) {
+      const hex = isCritical ? '#2d3340' : isModerate ? '#94a3b8' : '#e2edf7';
+      this.spawnSmoke(
+        pose.pos.x + pose.forward.x * 1.25 + (Math.random() - 0.5) * 0.55,
+        pose.pos.y + 0.78,
+        pose.pos.z + pose.forward.z * 1.25 + (Math.random() - 0.5) * 0.55,
+        -pose.forward.x * 1.8 + (Math.random() - 0.5) * 1.5,
+        2.6 + Math.random() * 2.0,
+        -pose.forward.z * 1.8 + (Math.random() - 0.5) * 1.5,
+        isCritical ? 0.58 : 0.48,
+        isCritical ? 0.7 : isModerate ? 0.5 : 0.38,
+        'smoke',
+        hex,
+      );
+    }
+    if (isCritical && Math.random() < (car.isPlayer ? 0.58 : 0.2)) {
+      this.spawnSpark(
+        pose.pos.x + pose.forward.x * 1.3 + (Math.random() - 0.5) * 0.75,
+        pose.pos.y + 0.74,
+        pose.pos.z + pose.forward.z * 1.3 + (Math.random() - 0.5) * 0.75,
+        -pose.forward.x * 7.2 + (Math.random() - 0.5) * 4.5,
+        3.2 + Math.random() * 3.8,
+        -pose.forward.z * 7.2 + (Math.random() - 0.5) * 4.5,
+        0.24,
+        0.28,
+        Math.random() < 0.5 ? '#ff5511' : '#ffdd44',
+      );
+    }
+  }
+
   private emitDamageAndRepairVfx(car: RaceCar, pose: RacePose): void {
     // Rising neon-emerald sparkles while driving through the Pit Repair Strip (or on 100% completion!)
     const repairing = car.inPitRepair && car.health < 0.999;
-    if ((repairing || car.pitRepairFlash > 0.25) && Math.random() < (car.isPlayer ? 0.9 : 0.35)) {
-      const burst = car.pitRepairFlash > 0.72 ? 4 : 2;
+    if ((repairing || car.pitRepairFlash > 0.25) && Math.random() < (car.isPlayer ? 0.92 : 0.38)) {
+      const burst = car.pitRepairFlash > 0.72 ? 5 : 2;
       for (let i = 0; i < burst; i++) {
         const ang = Math.random() * Math.PI * 2;
-        const rad = 0.7 + Math.random() * 0.75;
+        const rad = 0.75 + Math.random() * 0.85;
         this.spawnSpark(
           pose.pos.x + Math.cos(ang) * rad,
-          pose.pos.y + 0.35 + Math.random() * 0.6,
+          pose.pos.y + 0.35 + Math.random() * 0.65,
           pose.pos.z + Math.sin(ang) * rad,
-          pose.forward.x * 2.5 + (Math.random() - 0.5) * 2.2,
-          4.2 + Math.random() * 4.5,
-          pose.forward.z * 2.5 + (Math.random() - 0.5) * 2.2,
-          0.32 + Math.random() * 0.16,
-          0.3 + Math.random() * 0.16,
+          pose.forward.x * 2.5 + (Math.random() - 0.5) * 2.4,
+          4.4 + Math.random() * 4.8,
+          pose.forward.z * 2.5 + (Math.random() - 0.5) * 2.4,
+          0.34 + Math.random() * 0.16,
+          0.34 + Math.random() * 0.16,
           Math.random() < 0.65 ? '#00ff99' : '#66ffd9',
         );
       }
       return;
     }
 
-    // Visual chassis wear: rising gray/charcoal hood smoke below 55% health + amber hood sparks below 30%
-    if (car.health >= 0.55) return;
-    const smokeProb = car.health < 0.3 ? (car.isPlayer ? 0.72 : 0.28) : car.isPlayer ? 0.36 : 0.12;
-    if (Math.random() < smokeProb) {
-      const hex = car.health < 0.3 ? '#3b4252' : '#94a3b8';
-      this.spawnSmoke(
-        pose.pos.x + pose.forward.x * 1.25 + (Math.random() - 0.5) * 0.55,
-        pose.pos.y + 0.78,
-        pose.pos.z + pose.forward.z * 1.25 + (Math.random() - 0.5) * 0.55,
-        -pose.forward.x * 1.8 + (Math.random() - 0.5) * 1.4,
-        2.5 + Math.random() * 1.8,
-        -pose.forward.z * 1.8 + (Math.random() - 0.5) * 1.4,
-        0.52,
-        car.health < 0.3 ? 0.64 : 0.44,
-        'smoke',
-        hex,
-      );
-    }
-    if (car.health < 0.3 && Math.random() < (car.isPlayer ? 0.32 : 0.1)) {
+    // Immediate fiery burst on the exact frame a damaging hit lands
+    if (car.damageCooldown > 0.24 && Math.random() < (car.isPlayer ? 0.9 : 0.4)) {
       this.spawnSpark(
-        pose.pos.x + pose.forward.x * 1.35 + (Math.random() - 0.5) * 0.7,
-        pose.pos.y + 0.72,
-        pose.pos.z + pose.forward.z * 1.35 + (Math.random() - 0.5) * 0.7,
-        -pose.forward.x * 6.5 + (Math.random() - 0.5) * 4.0,
-        2.8 + Math.random() * 3.2,
-        -pose.forward.z * 6.5 + (Math.random() - 0.5) * 4.0,
-        0.2,
-        0.24,
-        Math.random() < 0.5 ? '#ff9922' : '#ffdd66',
+        pose.pos.x + pose.forward.x * 1.15 + (Math.random() - 0.5) * 0.9,
+        pose.pos.y + 0.62,
+        pose.pos.z + pose.forward.z * 1.15 + (Math.random() - 0.5) * 0.9,
+        -pose.forward.x * 6.0 + (Math.random() - 0.5) * 8.0,
+        4.0 + Math.random() * 4.0,
+        -pose.forward.z * 6.0 + (Math.random() - 0.5) * 8.0,
+        0.26,
+        0.34,
+        '#ff8822',
       );
     }
+
+    this.emitHoodDamageSmoke(car, pose);
   }
 
   emitCarVfx(car: RaceCar, pose: RacePose, speedMag: number, isNight: boolean): void {

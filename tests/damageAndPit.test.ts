@@ -46,11 +46,18 @@ describe('Arcade Chassis Damage & Glowing Pit Repair Strip', () => {
       // Cached identity check
       expect(getPitStripBounds(spline)).toBe(bounds);
       expect(bounds.endS - bounds.startS).toBeGreaterThanOrEqual(40);
-      expect(bounds.dMin).toBeGreaterThanOrEqual(4.5); // strictly outside +/-3.4m grid columns
-      expect(bounds.dMax).toBeGreaterThan(bounds.dMin);
+      expect(bounds.dMin).toBeGreaterThanOrEqual(3.8); // wide lane, cleanly outside +/-3.4m grid boxes
+      expect(bounds.dMax - bounds.dMin).toBeGreaterThanOrEqual(4.8);
       expect(isPointInPitStrip((bounds.startS + bounds.endS) * 0.5, bounds.dCenter, bounds)).toBe(
         true,
       );
+      // Tire-overlap forgiveness on inside edge & shoulder tolerance on outside edge
+      expect(
+        isPointInPitStrip((bounds.startS + bounds.endS) * 0.5, bounds.dMin - 0.85, bounds),
+      ).toBe(true);
+      expect(
+        isPointInPitStrip((bounds.startS + bounds.endS) * 0.5, bounds.dMax + 0.9, bounds),
+      ).toBe(true);
       expect(isPointInPitStrip(bounds.startS - 1, bounds.dCenter, bounds)).toBe(false);
       expect(isPointInPitStrip((bounds.startS + bounds.endS) * 0.5, 0, bounds)).toBe(false);
     }
@@ -157,9 +164,19 @@ describe('Arcade Chassis Damage & Glowing Pit Repair Strip', () => {
 
     const perf = stepCarPitRepair(car, sim.spline, 0.1, true);
     expect(car.inPitRepair).toBe(true);
-    expect(car.health).toBeGreaterThan(0.6);
+    expect(car.health).toBeGreaterThan(0.63);
     expect(car.damageCooldown).toBeCloseTo(0.1, 4);
-    expect(perf.topSpeedScale).toBeLessThan(0.8); // 0.78 pit cap
+    expect(perf.topSpeedScale).toBeCloseTo(0.86, 2); // forgiving 0.86 high-speed arcade pit cap
+
+    // Grazing the right shoulder / offTrack inside the Pit Strip MUST still heal uninterrupted
+    car.offTrack = true;
+    car.d = strip.dMax + 0.6;
+    const hBeforeShoulder = car.health;
+    stepCarPitRepair(car, sim.spline, 0.1, true);
+    expect(car.inPitRepair).toBe(true);
+    expect(car.health).toBeGreaterThan(hBeforeShoulder);
+    car.offTrack = false;
+    car.d = strip.dCenter;
 
     // Finish healing to 100% -> triggers pitRepairFlash + exit boost!
     car.health = 0.96;

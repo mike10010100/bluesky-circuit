@@ -7,6 +7,7 @@ import {
   attachNameplateSprite,
   buildBoostFlames,
   buildCockpitInterior,
+  buildDamageFlames,
   buildNightHeadlightBeams,
   buildWheelAssemblies,
   createCarMaterials,
@@ -119,7 +120,18 @@ export function buildCarVisualRig(
 
   // Mounted on bodyGroup (not exteriorGroup) so Garage thumbnail Box3 auto-framing stays laser-accurate
   const boostFlames = buildBoostFlames(layout, bodyGroup);
+  const damageFlames = buildDamageFlames(bodyGroup);
   const headlightBeams = buildNightHeadlightBeams(hero, layout, theme, bodyGroup);
+  const damageMaterials: THREE.ShaderMaterial[] = [
+    mats.primary,
+    mats.secondary,
+    mats.accent,
+    mats.dark,
+    mats.glass,
+    mats.decal,
+    ...(mats.neonPrimary ? [mats.neonPrimary] : []),
+    ...(mats.neonAccent ? [mats.neonAccent] : []),
+  ];
 
   const steeringWheel = new THREE.Group();
   const cockpitData = includeCockpit
@@ -140,6 +152,8 @@ export function buildCarVisualRig(
     frontWheels,
     allWheelMeshes,
     brakeLightMat: mats.brakeLight,
+    damageMaterials,
+    damageFlames,
     boostFlames,
     headlightBeams,
     cockpitShiftLedMats: cockpitData?.cockpitShiftLedMats,
@@ -245,6 +259,49 @@ function updateBoostFlameMeshes(
   }
 }
 
+function updateCarDamageVisuals(
+  rig: CarVisualRig,
+  car: CarState,
+  isCockpitView: boolean,
+  nowMs: number,
+): void {
+  const damage = Math.max(0, Math.min(1, 1 - car.health));
+  const hitFlash = car.damageCooldown > 0.1 ? Math.min(1, (car.damageCooldown - 0.1) / 0.25) : 0;
+  const repairGlow =
+    car.inPitRepair && car.health < 0.999 ? 0.88 : Math.max(0, Math.min(1, car.pitRepairFlash));
+  const repairPhase = nowMs * 0.012;
+
+  for (let i = 0; i < rig.damageMaterials.length; i++) {
+    const u = rig.damageMaterials[i].uniforms;
+    u.uDamage.value = damage;
+    u.uDamageHitFlash.value = hitFlash;
+    u.uRepairGlow.value = repairGlow;
+    u.uRepairPhase.value = repairPhase;
+  }
+
+  // Visible battered chassis tilt + engine-sputter rattle at high damage
+  if (damage > 0.42) {
+    const sev = (damage - 0.42) / 0.58;
+    const rattle = Math.sin(nowMs * 0.095 + car.index * 1.7) * 0.014 * sev;
+    rig.bodyGroup.rotation.z += 0.036 * sev + rattle;
+    rig.bodyGroup.position.y = -0.025 * sev + Math.abs(rattle) * 0.4;
+  } else {
+    rig.bodyGroup.position.y = 0;
+  }
+
+  // Flickering 3D hood engine fire cones below 38% health
+  const onFire = car.health < 0.38 && !isCockpitView && !(car.inPitRepair && car.health > 0.34);
+  const fireSeverity = onFire ? Math.min(1, (0.38 - car.health) / 0.32) : 0;
+  for (let i = 0; i < rig.damageFlames.length; i++) {
+    const f = rig.damageFlames[i];
+    f.visible = onFire;
+    if (!onFire) continue;
+    const hPulse = (0.65 + 0.55 * Math.sin(nowMs * 0.055 + i * 2.3)) * (0.45 + 0.75 * fireSeverity);
+    const wPulse = 0.72 + 0.28 * Math.cos(nowMs * 0.072 + i * 1.4);
+    f.scale.set(wPulse, hPulse, wPulse);
+  }
+}
+
 /**
  * Sync a CarVisualRig to the current CarState using its exact interpolated pose.
  */
@@ -281,13 +338,18 @@ export function updateCarVisualRig(
     w.rotation.x = -pose.wheelSpin;
   }
 
-  // HDR Kawase bloom-ready dynamic brake light glow!
+  // HDR Kawase bloom-ready dynamic brake light glow (with subtle damaged flicker below 48% health!)
+  const damagedFlicker =
+    car.health < 0.48 && !car.braking && Math.sin(nowMs * 0.08 + car.index * 2.1) > 0.72;
   if (car.braking) {
     rig.brakeLightMat.uniforms.uEmissive.value.setRGB(2.4, 0.25, 0.15);
+  } else if (damagedFlicker) {
+    rig.brakeLightMat.uniforms.uEmissive.value.setRGB(1.45, 0.16, 0.08);
   } else {
     rig.brakeLightMat.uniforms.uEmissive.value.setRGB(0.45, 0.04, 0.04);
   }
 
+  updateCarDamageVisuals(rig, car, isCockpitView, nowMs);
   updateBoostFlameMeshes(rig.boostFlames, car.boostTimer, isCockpitView, nowMs);
 
   if (isCockpitView) {

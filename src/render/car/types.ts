@@ -10,6 +10,8 @@ export interface CarVisualRig {
   frontWheels: THREE.Group[];
   allWheelMeshes: THREE.Mesh[];
   brakeLightMat: THREE.ShaderMaterial;
+  damageMaterials: THREE.ShaderMaterial[];
+  damageFlames: THREE.Mesh[];
   boostFlames: THREE.Mesh[];
   headlightBeams?: THREE.Mesh[];
   cockpitShiftLedMats?: THREE.MeshBasicMaterial[];
