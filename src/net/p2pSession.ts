@@ -28,6 +28,7 @@ import {
   type P2PLobbyConfig,
   type P2PPeerSummary,
   type P2PRaceStartPayload,
+  type P2PSeriesEntry,
   type TelemetryPacket,
 } from './protocol';
 import { createSkyMatchRecordAdapter, toSkyMatchEndpoints } from './skymatchAdapter';
@@ -70,6 +71,7 @@ export interface P2PSessionCallbacks {
   onFinishReport: (slot: number, finishTimeMs: number, bestLapMs: number | null) => void;
   onPeerDisconnected: (peer: P2PPeerSummary) => void;
   onReturnLobby: () => void;
+  onSeriesUpdate?: (standings: P2PSeriesEntry[], raceCount: number) => void;
 }
 
 export interface HostRaceRoomOptions {
@@ -113,6 +115,11 @@ type CircuitAppMessage =
     }
   | {
       type: 'return_lobby';
+    }
+  | {
+      type: 'series_sync';
+      raceCount: number;
+      standings: P2PSeriesEntry[];
     };
 
 const VALID_TRACK_SLUG_RE = /^[a-zA-Z0-9._-]{1,64}$/;
@@ -593,6 +600,10 @@ export class P2PRaceSession {
       })),
     };
 
+    // Reset per-race bump rate-limiters so Race #2..#N start completely fresh on the same WebRTC mesh!
+    this.lastBumpSentByTarget.clear();
+    this.lastBumpRecvBySender.clear();
+
     // Mark SkyMatch lobby `in_match` so Quick Play & Server Browser don't drop joiners into a locked grid
     void this.skyMatch.updateLobbyStatus({ status: 'in_match' });
 
@@ -614,6 +625,20 @@ export class P2PRaceSession {
 
     this.callbacks.onRaceStart(basePayload, snap.localSlot);
     return basePayload;
+  }
+
+  setLobbyWaiting(): void {
+    if (this.skyMatch.getRole() !== 'host') return;
+    void this.skyMatch.updateLobbyStatus({ status: 'waiting' });
+  }
+
+  broadcastSeriesUpdate(standings: P2PSeriesEntry[], raceCount: number): void {
+    if (this.skyMatch.getRole() !== 'host') return;
+    this.skyMatch.sendAppControl({
+      type: 'series_sync',
+      raceCount: Math.max(0, Math.floor(raceCount)),
+      standings: standings.slice(0, 16),
+    } satisfies CircuitAppMessage);
   }
 
   broadcastReturnLobby(): void {
@@ -722,7 +747,32 @@ export class P2PRaceSession {
       case 'return_lobby':
         if (role === 'guest' && peer.isHost) this.callbacks.onReturnLobby();
         return;
+      case 'series_sync':
+        if (role === 'guest' && peer.isHost) this.handleSeriesSyncMessage(msg);
+        return;
     }
+  }
+
+  private handleSeriesSyncMessage(msg: Record<string, unknown>): void {
+    if (!Array.isArray(msg.standings)) return;
+    const raceCount = Math.max(0, Math.min(999, Math.floor(Number(msg.raceCount) || 0)));
+    const standings: P2PSeriesEntry[] = [];
+    for (const raw of msg.standings.slice(0, 16)) {
+      if (!raw || typeof raw !== 'object') continue;
+      const r = raw as Record<string, unknown>;
+      if (typeof r.key !== 'string' || typeof r.handle !== 'string') continue;
+      standings.push({
+        key: r.key.slice(0, 128),
+        handle: sanitizeHandleText(r.handle).slice(0, 48) || 'RACER',
+        points: Math.max(0, Math.min(100_000, Math.floor(Number(r.points) || 0))),
+        wins: Math.max(0, Math.min(10_000, Math.floor(Number(r.wins) || 0))),
+        races: Math.max(0, Math.min(10_000, Math.floor(Number(r.races) || 0))),
+        ...(typeof r.lastPos === 'number' && Number.isFinite(r.lastPos)
+          ? { lastPos: Math.max(1, Math.min(32, Math.floor(r.lastPos))) }
+          : {}),
+      });
+    }
+    this.callbacks.onSeriesUpdate?.(standings, raceCount);
   }
 
   private handleStartRaceMessage(msg: Record<string, unknown>): void {
@@ -758,6 +808,22 @@ export class P2PRaceSession {
       ),
       peers: p.peers.slice(0, 8).map(sanitizeStartRacePeer),
     };
+    // Sync guest local room config immediately so multi-race chains on new tracks validate finish times cleanly
+    this.config = {
+      ...this.config,
+      roomId: sanitizedPayload.roomId,
+      trackId: sanitizedPayload.trackId,
+      trackUri: sanitizedPayload.trackUri,
+      trackShareCode: sanitizedPayload.trackShareCode,
+      laps: sanitizedPayload.laps,
+      aiCount: sanitizedPayload.aiCount,
+      difficulty: sanitizedPayload.difficulty,
+      raceCc: sanitizedPayload.raceCc,
+      noContact: sanitizedPayload.noContact,
+      damageEnabled: sanitizedPayload.damageEnabled,
+    };
+    this.lastBumpSentByTarget.clear();
+    this.lastBumpRecvBySender.clear();
     this.callbacks.onRaceStart(sanitizedPayload, this.skyMatch.getLocalSlot());
   }
 

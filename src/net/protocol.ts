@@ -69,6 +69,55 @@ export interface P2PLobbyConfig {
   damageEnabled: boolean;
 }
 
+export interface P2PSeriesEntry {
+  key: string;
+  handle: string;
+  points: number;
+  wins: number;
+  races: number;
+  lastPos?: number;
+}
+
+const P2P_SERIES_POINTS = [10, 8, 6, 5, 4, 3, 2, 1] as const;
+
+/**
+ * Accumulate cumulative Grand Prix points & wins across a continuous chain of P2P races
+ * without ever disconnecting or resetting the room.
+ */
+export function computeNextP2PSeriesStandings(
+  prev: readonly P2PSeriesEntry[],
+  raceResults: ReadonlyArray<{ key: string; handle: string; position: number }>,
+): P2PSeriesEntry[] {
+  const byKey = new Map<string, P2PSeriesEntry>();
+  for (const row of prev) {
+    byKey.set(row.key, { ...row });
+  }
+  for (const res of raceResults) {
+    const pos = Math.max(1, Math.floor(res.position));
+    const pts = P2P_SERIES_POINTS[pos - 1] ?? 1;
+    const existing = byKey.get(res.key);
+    if (existing) {
+      existing.handle = res.handle;
+      existing.points += pts;
+      existing.wins += pos === 1 ? 1 : 0;
+      existing.races += 1;
+      existing.lastPos = pos;
+    } else {
+      byKey.set(res.key, {
+        key: res.key,
+        handle: res.handle,
+        points: pts,
+        wins: pos === 1 ? 1 : 0,
+        races: 1,
+        lastPos: pos,
+      });
+    }
+  }
+  return Array.from(byKey.values()).sort(
+    (a, b) => b.points - a.points || b.wins - a.wins || a.handle.localeCompare(b.handle),
+  );
+}
+
 export interface P2PRaceStartPayload {
   roomId: string;
   trackId: string;

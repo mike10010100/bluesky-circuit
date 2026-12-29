@@ -4,6 +4,7 @@ import { ALL_TRACKS } from '../src/content/tracks';
 import {
   buildAtUriRaceInviteUrl,
   buildCodeRaceInviteUrl,
+  computeNextP2PSeriesStandings,
   decodeManualSignalCode,
   decodeTelemetryPacket,
   encodeManualSignalCode,
@@ -942,5 +943,50 @@ describe('SkyMatch protocol routing & adapter integration', () => {
     expect((await adapter.getFollowDids!()).size).toBe(0);
     expect((await adapter.getFollowerDids!()).size).toBe(0);
     expect((await adapter.getBlockedDids!()).size).toBe(0);
+  });
+
+  it('accumulates multi-race P2P session series points, wins, and tie-breakers cleanly', () => {
+    const r1 = computeNextP2PSeriesStandings(
+      [],
+      [
+        { key: 'did:plc:alice', handle: 'alice.bsky.social', position: 1 },
+        { key: 'did:plc:mike', handle: 'mike10010100.com', position: 2 },
+        { key: 'did:plc:carol', handle: 'carol.bsky.social', position: 12 }, // 9th+ -> 1 pt
+      ],
+    );
+    expect(r1).toEqual([
+      {
+        key: 'did:plc:alice',
+        handle: 'alice.bsky.social',
+        points: 10,
+        wins: 1,
+        races: 1,
+        lastPos: 1,
+      },
+      { key: 'did:plc:mike', handle: 'mike10010100.com', points: 8, wins: 0, races: 1, lastPos: 2 },
+      {
+        key: 'did:plc:carol',
+        handle: 'carol.bsky.social',
+        points: 1,
+        wins: 0,
+        races: 1,
+        lastPos: 12,
+      },
+    ]);
+
+    // Race #2: Mike wins (10+8=18 pts, 1W), Alice 2nd (10+8=18 pts, 1W -> alpha tie-break keeps Alice #1)
+    const r2 = computeNextP2PSeriesStandings(r1, [
+      { key: 'did:plc:mike', handle: 'mike10010100.com', position: 1 },
+      { key: 'did:plc:alice', handle: 'alice.bsky.social', position: 2 },
+      { key: 'did:plc:dave', handle: 'dave.bsky.social', position: 3 },
+    ]);
+    // Input array must not be mutated
+    expect(r1[0].points).toBe(10);
+    expect(r2.map((x) => [x.handle, x.points, x.wins, x.races, x.lastPos])).toEqual([
+      ['alice.bsky.social', 18, 1, 2, 2],
+      ['mike10010100.com', 18, 1, 2, 1],
+      ['dave.bsky.social', 6, 0, 1, 3],
+      ['carol.bsky.social', 1, 0, 1, 12],
+    ]);
   });
 });

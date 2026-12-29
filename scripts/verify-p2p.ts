@@ -800,6 +800,72 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
       `[PASS] Real 2-Browser Live WebRTC Race OK! Host: rx=${hostSnap?.p2pTelemetryRxCount} pkts, speed=${hostSnap?.speedKmh}km/h, rivalProg=${hostSnap?.p2pRemoteProgress[0]}m | Guest: rx=${guestSnap?.p2pTelemetryRxCount} pkts, speed=${guestSnap?.speedKmh}km/h, rivalProg=${guestSnap?.p2pRemoteProgress[0]}m`,
     );
 
+    // ==================== CONTINUOUS MULTI-RACE CHAIN (RETURN TO ROOM -> SWITCH TRACK -> RACE #2) ====================
+    // Host returns the entire connected crew back to the live Room Dialog without breaking WebRTC!
+    await hostA.page.keyboard.press('Escape');
+    await hostA.page.waitForTimeout(200);
+    await hostA.page.click('#pause-dialog button[value="restart"]');
+    await hostA.page.waitForSelector('#p2p-dialog[open]', { timeout: UI_TIMEOUT });
+    await guestA.page.waitForSelector('#p2p-dialog[open]', { timeout: UI_TIMEOUT });
+
+    // Both peers MUST remain connected on the exact same WebRTC DataChannels & PDS status returns to 'waiting'!
+    const hostLobbyPeers = await hostA.page.evaluate(() => window.__BSC_DEBUG__?.().p2pConnectedPeers ?? 0);
+    const guestLobbyPeers = await guestA.page.evaluate(() => window.__BSC_DEBUG__?.().p2pConnectedPeers ?? 0);
+    assert(
+      hostLobbyPeers === 1 && guestLobbyPeers === 1,
+      `Peers disconnected when returning to room! host=${hostLobbyPeers}, guest=${guestLobbyPeers}`,
+    );
+    await hostA.page.waitForTimeout(200);
+    const reopenedLobbies = Array.from(pdsStore.values()).filter((r) => r.collection === SKYMATCH_LOBBY_NSID);
+    assert(
+      reopenedLobbies.some((r) => r.value.status === 'waiting'),
+      `Expected SkyMatch lobby status=waiting after returning to room, got ${JSON.stringify(reopenedLobbies.map((l) => l.value.status))}`,
+    );
+
+    // Host switches circuit directly inside the live Room Dialog -> Guest sees updated circuit live -> Launch Race #2!
+    const trackBefore = await hostA.page.inputValue('#p2p-room-track');
+    await hostA.page.click('[data-p2p-next-track]');
+    await hostA.page.waitForFunction(
+      (prev) => (document.querySelector<HTMLSelectElement>('#p2p-room-track')?.value ?? '') !== prev,
+      trackBefore,
+      { timeout: UI_TIMEOUT },
+    );
+    const trackAfter = await hostA.page.inputValue('#p2p-room-track');
+    await hostA.page.click('[data-p2p-start-race]');
+    await hostA.page.waitForFunction(
+      (tr) => {
+        const d = window.__BSC_DEBUG__?.();
+        return Boolean(d && d.phase === 'racing' && d.trackId === tr);
+      },
+      trackAfter,
+      { timeout: RACE_TIMEOUT },
+    );
+    await guestA.page.waitForFunction(
+      (tr) => {
+        const d = window.__BSC_DEBUG__?.();
+        return Boolean(d && d.phase === 'racing' && d.trackId === tr);
+      },
+      trackAfter,
+      { timeout: RACE_TIMEOUT },
+    );
+    await hostA.page.keyboard.down('ArrowUp');
+    await guestA.page.keyboard.down('ArrowUp');
+    await hostA.page.waitForFunction(
+      () => (window.__BSC_DEBUG__?.().p2pTelemetryRxCount ?? 0) >= 4,
+      null,
+      { timeout: DRIVE_TIMEOUT },
+    );
+    await guestA.page.waitForFunction(
+      () => (window.__BSC_DEBUG__?.().p2pTelemetryRxCount ?? 0) >= 4,
+      null,
+      { timeout: DRIVE_TIMEOUT },
+    );
+    await hostA.page.keyboard.up('ArrowUp');
+    await guestA.page.keyboard.up('ArrowUp');
+    console.log(
+      `[PASS] Continuous P2P Multi-Race Chain OK! Stayed connected across Return-to-Room -> In-Lobby Track Switch (${trackBefore} -> ${trackAfter}) -> Race #2 live WebRTC telemetry!`,
+    );
+
     // Verify graceful peer disconnect handoff (close Guest -> Host survives cleanly with zero errors!)
     await guestA.ctx.close();
     await hostA.page.waitForFunction(() => (window.__BSC_DEBUG__?.().p2pConnectedPeers ?? 1) === 0, null, { timeout: 10000 });
