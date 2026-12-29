@@ -460,6 +460,18 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
       return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<string, unknown>;
     };
 
+    if (u.pathname.includes('/public/')) {
+      const roundNum = Number(u.pathname.split('/').pop()) || 1;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          round: roundNum,
+          randomness: 'b7e2019f4a8c3d650123456789abcdef0123456789abcdef0123456789abcdef',
+        }),
+      );
+      return;
+    }
+
     if (u.pathname === '/xrpc/app.bsky.graph.getBlocks') {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ blocks: [] }));
@@ -664,6 +676,7 @@ async function runLiveTwoBrowserWebRtcE2E(): Promise<void> {
             jetstreamUrl: wsBase,
             publicAppViewUrl: '',
             pdsOverrideUrl: httpBase,
+            drandBaseUrl: httpBase,
             refereeUrl: '',
             iceServers: [], // instant loopback host ICE candidates for hermetic verification
           };
