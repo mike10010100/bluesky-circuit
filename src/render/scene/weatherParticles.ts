@@ -431,6 +431,62 @@ export class RaceParticleSystem {
     }
   }
 
+  private emitDamageAndRepairVfx(car: RaceCar, pose: RacePose): void {
+    // Rising neon-emerald sparkles while driving through the Pit Repair Strip (or on 100% completion!)
+    const repairing = car.inPitRepair && car.health < 0.999;
+    if ((repairing || car.pitRepairFlash > 0.25) && Math.random() < (car.isPlayer ? 0.9 : 0.35)) {
+      const burst = car.pitRepairFlash > 0.72 ? 4 : 2;
+      for (let i = 0; i < burst; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const rad = 0.7 + Math.random() * 0.75;
+        this.spawnSpark(
+          pose.pos.x + Math.cos(ang) * rad,
+          pose.pos.y + 0.35 + Math.random() * 0.6,
+          pose.pos.z + Math.sin(ang) * rad,
+          pose.forward.x * 2.5 + (Math.random() - 0.5) * 2.2,
+          4.2 + Math.random() * 4.5,
+          pose.forward.z * 2.5 + (Math.random() - 0.5) * 2.2,
+          0.32 + Math.random() * 0.16,
+          0.3 + Math.random() * 0.16,
+          Math.random() < 0.65 ? '#00ff99' : '#66ffd9',
+        );
+      }
+      return;
+    }
+
+    // Visual chassis wear: rising gray/charcoal hood smoke below 55% health + amber hood sparks below 30%
+    if (car.health >= 0.55) return;
+    const smokeProb = car.health < 0.3 ? (car.isPlayer ? 0.72 : 0.28) : car.isPlayer ? 0.36 : 0.12;
+    if (Math.random() < smokeProb) {
+      const hex = car.health < 0.3 ? '#3b4252' : '#94a3b8';
+      this.spawnSmoke(
+        pose.pos.x + pose.forward.x * 1.25 + (Math.random() - 0.5) * 0.55,
+        pose.pos.y + 0.78,
+        pose.pos.z + pose.forward.z * 1.25 + (Math.random() - 0.5) * 0.55,
+        -pose.forward.x * 1.8 + (Math.random() - 0.5) * 1.4,
+        2.5 + Math.random() * 1.8,
+        -pose.forward.z * 1.8 + (Math.random() - 0.5) * 1.4,
+        0.52,
+        car.health < 0.3 ? 0.64 : 0.44,
+        'smoke',
+        hex,
+      );
+    }
+    if (car.health < 0.3 && Math.random() < (car.isPlayer ? 0.32 : 0.1)) {
+      this.spawnSpark(
+        pose.pos.x + pose.forward.x * 1.35 + (Math.random() - 0.5) * 0.7,
+        pose.pos.y + 0.72,
+        pose.pos.z + pose.forward.z * 1.35 + (Math.random() - 0.5) * 0.7,
+        -pose.forward.x * 6.5 + (Math.random() - 0.5) * 4.0,
+        2.8 + Math.random() * 3.2,
+        -pose.forward.z * 6.5 + (Math.random() - 0.5) * 4.0,
+        0.2,
+        0.24,
+        Math.random() < 0.5 ? '#ff9922' : '#ffdd66',
+      );
+    }
+  }
+
   emitCarVfx(car: RaceCar, pose: RacePose, speedMag: number, isNight: boolean): void {
     this.emitTireSmoke(car, pose, speedMag, isNight);
     this.emitWallScrapeSparks(car, pose);
@@ -438,6 +494,7 @@ export class RaceParticleSystem {
     this.emitPuddleAndPadVfx(car, pose, speedMag);
     this.emitCollisionSparks(car, pose);
     this.emitBoostAndDriftSparks(car, pose);
+    this.emitDamageAndRepairVfx(car, pose);
   }
 
   private stepSmokePool(dt: number): void {

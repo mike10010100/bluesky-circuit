@@ -1,4 +1,5 @@
 import { AI_PERSONALITY_LIST, computeAiInput } from './ai';
+import { applyRemoteBumpDamage } from './damage';
 import { detCos, detHypot2, detSin } from './detMath';
 import { quantizeDriverInput, type QuantizedInputTick } from './inputQuant';
 import type { RemoteCarInterpolator } from '../net/remoteInterpolator';
@@ -104,6 +105,8 @@ export interface RaceConfig {
   }>;
   /** When true in Online P2P, remote human cars pass through without laggy bumper collisions (slipstream stays active!) */
   noRemoteContact?: boolean;
+  /** Enable nose-biased arcade chassis damage + glowing F-Zero/Daytona Pit Repair Strip (always false in Time Attack). */
+  damageEnabled?: boolean;
   /** Unlimited hot-lapping Time Attack mode (laps never force race finish; every lap triggers PB/Ghost check) */
   timeAttack?: boolean;
   /** Optional cached TrackSpline to avoid rebuilding spline tables during replay verification */
@@ -355,6 +358,10 @@ function buildGridCarState(params: {
     wallScraping: 0,
     collisionImpulse: 0,
     spinFactor: 0,
+    health: 1.0,
+    damageCooldown: 0,
+    inPitRepair: false,
+    pitRepairFlash: 0,
 
     padBoostTimer: 0,
     airTime: 0,
@@ -587,6 +594,13 @@ export class RaceSimulation {
     p.speed = detHypot2(p.vLong, p.vLat);
     p.yawVel = Math.max(-9.5, Math.min(9.5, p.yawVel + clampedYaw));
     p.collisionImpulse = Math.max(p.collisionImpulse, clampedHit);
+    applyRemoteBumpDamage(
+      p,
+      clampedVa,
+      clampedVr,
+      clampedHit,
+      Boolean(this.config.damageEnabled && !this.config.timeAttack),
+    );
     return true;
   }
 
@@ -711,6 +725,7 @@ export class RaceSimulation {
 
     this.raceTimeSec += FIXED_DT;
     const effectiveLaps = this.config.timeAttack ? 9999 : this.config.laps;
+    const damageEnabled = Boolean(this.config.damageEnabled && !this.config.timeAttack);
 
     for (let i = 0; i < this.cars.length; i++) {
       const car = this.cars[i];
@@ -732,6 +747,7 @@ export class RaceSimulation {
           this.config.difficulty,
           FIXED_DT,
           this.raceTimeSec,
+          damageEnabled,
         );
       }
       if (this.config.timeAttack && car.isPlayer) {
@@ -747,11 +763,14 @@ export class RaceSimulation {
         this.raceTimeSec,
         effectiveLaps,
         car.isPlayer ? manualTransmission : false,
+        false,
+        damageEnabled,
       );
     }
 
     resolveCarInteractions(this.cars, this.spline, FIXED_DT, {
       noRemoteContact: this.config.noRemoteContact,
+      damageEnabled,
       onRemoteBump,
     });
     this.updateStandings();

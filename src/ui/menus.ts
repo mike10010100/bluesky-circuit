@@ -69,6 +69,7 @@ export interface MenuState {
   p2pAiCount: number;
   p2pLaps: number;
   p2pNoContact: boolean;
+  p2pDamageEnabled: boolean;
   p2pVisibility: LobbyVisibility;
   p2pRegion: string;
   p2pPublicLobbies: DiscoveredLobby[];
@@ -89,6 +90,7 @@ export interface MenuCallbacks {
   onChangeP2PAi: (count: number) => void;
   onChangeP2PLaps: (laps: number) => void;
   onChangeP2PNoContact: (noContact: boolean) => void;
+  onChangeP2PDamage: (damageEnabled: boolean) => void;
   onChangeP2PVisibility: (visibility: LobbyVisibility) => void;
   onChangeP2PRegion: (region: string) => void;
   onQuickPlayP2P: () => void;
@@ -154,9 +156,21 @@ function renderDifficultySelect(difficulty: Difficulty): string {
   `;
 }
 
+function renderDamageSelect(damageEnabled: boolean): string {
+  return `
+    <label for="menu-damage">
+      <span>DAMAGE</span>
+      <select id="menu-damage" name="damageEnabled" data-damage>
+        <option value="on" ${damageEnabled ? 'selected' : ''}>PIT REPAIR (ON)</option>
+        <option value="off" ${!damageEnabled ? 'selected' : ''}>OFF (ARCADE)</option>
+      </select>
+    </label>
+  `;
+}
+
 function renderQuickRaceConfig(settings: GameSettings): string {
   return `
-    <div class="quick-config">
+    <div class="quick-config two-col">
       ${renderRaceCcSelect(settings.raceCc)}
       ${renderDifficultySelect(settings.difficulty)}
       <label for="menu-grid-size">
@@ -168,6 +182,7 @@ function renderQuickRaceConfig(settings: GameSettings): string {
           <option value="29" ${settings.aiCount === 29 ? 'selected' : ''}>30 CARS</option>
         </select>
       </label>
+      ${renderDamageSelect(settings.damageEnabled)}
     </div>
   `;
 }
@@ -191,9 +206,10 @@ function renderChampionshipConfig(
         <strong>${escapeHtml(activeCup.name)} · ${cupTracksCount} ROUNDS</strong>
         ${statusPill}
       </div>
-      <div class="quick-config two-col">
+      <div class="quick-config">
         ${renderRaceCcSelect(settings.raceCc)}
         ${renderDifficultySelect(settings.difficulty)}
+        ${renderDamageSelect(settings.damageEnabled)}
       </div>
     </div>
   `;
@@ -241,7 +257,7 @@ function renderTimeAttackConfig(
 function renderSplitScreenConfig(settings: GameSettings, splitAiCount: number): string {
   return `
     <div class="mode-compact-block">
-      <div class="quick-config">
+      <div class="quick-config two-col">
         ${renderRaceCcSelect(settings.raceCc)}
         <label for="menu-split-layout">
           <span>SPLIT LAYOUT</span>
@@ -259,6 +275,7 @@ function renderSplitScreenConfig(settings: GameSettings, splitAiCount: number): 
             <option value="20" ${splitAiCount === 20 ? 'selected' : ''}>+20 AI CARS</option>
           </select>
         </label>
+        ${renderDamageSelect(settings.damageEnabled)}
       </div>
       <div class="split-controls-hint">
         P1: <kbd>WASD</kbd>+Space · P2: <kbd>Arrows</kbd>+RShift · + Multi-Gamepad
@@ -276,6 +293,7 @@ function renderSkyMatchLobbyRow(lobby: DiscoveredLobby, tracks: TrackDefinition[
   const ccLabel = RACE_CC_META[sanitizeRaceCc(meta.raceCc)].shortLabel;
   const laps = typeof meta.laps === 'number' ? `${Math.round(meta.laps)}L` : '3L';
   const contactTag = meta.noContact ? 'GHOST' : 'CONTACT';
+  const dmgTag = meta.damageEnabled === false ? 'NO-DMG' : 'PIT-DMG';
   const visTag = rec.visibility.toUpperCase();
   const isFull = rec.playerCount >= rec.maxPlayers;
   const followPill = lobby.isFollowedHost ? '<span class="p2p-followed-pill">FOLLOWING</span>' : '';
@@ -289,7 +307,7 @@ function renderSkyMatchLobbyRow(lobby: DiscoveredLobby, tracks: TrackDefinition[
           <span class="p2p-vis-pill">${escapeHtml((rec.region ?? 'global').toUpperCase())}</span>
         </div>
         <div class="p2p-browser-meta">
-          ${escapeHtml(trackName)} · ${ccLabel} · ${laps} · ${contactTag} · ${rec.playerCount}/${rec.maxPlayers}
+          ${escapeHtml(trackName)} · ${ccLabel} · ${laps} · ${contactTag} · ${dmgTag} · ${rec.playerCount}/${rec.maxPlayers}
         </div>
       </div>
       <button type="button" class="btn btn-sm btn-primary" data-p2p-join-room="${escapeAttr(lobby.uri)}" ${isFull ? 'disabled' : ''}>
@@ -334,6 +352,7 @@ function renderP2PModeConfig(state: MenuState): string {
     p2pLaps,
     p2pAiCount,
     p2pNoContact,
+    p2pDamageEnabled,
     p2pVisibility,
     p2pRegion,
     p2pPublicLobbies,
@@ -375,6 +394,13 @@ function renderP2PModeConfig(state: MenuState): string {
           <select id="menu-p2p-contact" name="p2pContact" data-p2p-contact>
             <option value="contact" ${!p2pNoContact ? 'selected' : ''}>FULL CONTACT</option>
             <option value="ghost" ${p2pNoContact ? 'selected' : ''}>GHOST</option>
+          </select>
+        </label>
+        <label for="menu-p2p-damage">
+          <span>DAMAGE</span>
+          <select id="menu-p2p-damage" name="p2pDamage" data-p2p-damage>
+            <option value="on" ${p2pDamageEnabled ? 'selected' : ''}>PIT REPAIR (ON)</option>
+            <option value="off" ${!p2pDamageEnabled ? 'selected' : ''}>OFF (ARCADE)</option>
           </select>
         </label>
         <label for="menu-p2p-vis">
@@ -770,6 +796,11 @@ function bindDockEvents(
   container.querySelector<HTMLSelectElement>('[data-grid]')?.addEventListener('change', (e) => {
     callbacks.onUpdateSettings({ aiCount: Number((e.target as HTMLSelectElement).value) });
   });
+  container.querySelector<HTMLSelectElement>('[data-damage]')?.addEventListener('change', (e) => {
+    callbacks.onUpdateSettings({
+      damageEnabled: (e.target as HTMLSelectElement).value === 'on',
+    });
+  });
   container.querySelector<HTMLSelectElement>('[data-cam]')?.addEventListener('change', (e) => {
     callbacks.onUpdateSettings({ cameraMode: (e.target as HTMLSelectElement).value as CameraMode });
   });
@@ -817,6 +848,11 @@ function bindP2PDockControls(container: HTMLElement, callbacks: MenuCallbacks): 
     .querySelector<HTMLSelectElement>('[data-p2p-contact]')
     ?.addEventListener('change', (e) => {
       callbacks.onChangeP2PNoContact((e.target as HTMLSelectElement).value === 'ghost');
+    });
+  container
+    .querySelector<HTMLSelectElement>('[data-p2p-damage]')
+    ?.addEventListener('change', (e) => {
+      callbacks.onChangeP2PDamage((e.target as HTMLSelectElement).value === 'on');
     });
   container
     .querySelector<HTMLSelectElement>('[data-p2p-visibility]')

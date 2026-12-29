@@ -624,6 +624,7 @@ interface P2PLobbyCallbacks {
   ) => Promise<{ ok: boolean; message: string; bskyUrl?: string }>;
   onChangeLocalCar: (carId: string) => void;
   onChangeNoContact: (noContact: boolean) => void;
+  onChangeDamageEnabled?: (damageEnabled: boolean) => void;
   onToggleReady: () => void;
   onStartLiveRace: () => void;
   onLeaveLobby: () => Promise<void>;
@@ -643,6 +644,11 @@ function bindP2PLobbyEvents(
     .querySelector<HTMLButtonElement>('[data-p2p-toggle-contact]')
     ?.addEventListener('click', () => {
       callbacks.onChangeNoContact(!snapshot.config.noContact);
+    });
+  body
+    .querySelector<HTMLButtonElement>('[data-p2p-toggle-damage]')
+    ?.addEventListener('click', () => {
+      callbacks.onChangeDamageEnabled?.(!snapshot.config.damageEnabled);
     });
   body.querySelector<HTMLButtonElement>('[data-p2p-gen-offer]')?.addEventListener('click', () => {
     void callbacks.onCreateManualSlot();
@@ -733,6 +739,7 @@ export function renderP2PLobbyDialog(
   const statusKind = snapshot.iceWarning ? 'err' : connectedOthers > 0 ? 'ok' : 'info';
   const aiMeta = snapshot.config.aiCount > 0 ? `+${snapshot.config.aiCount} AI` : 'HUMANS ONLY';
   const contactMeta = snapshot.config.noContact ? 'GHOST (NO CONTACT)' : 'FULL CONTACT';
+  const damageMeta = snapshot.config.damageEnabled ? 'PIT DAMAGE ON' : 'DAMAGE OFF';
   const primaryFooterBtn = isHost
     ? `<button type="button" class="btn btn-primary" data-p2p-start-race ${connectedOthers === 0 ? 'disabled' : ''}>
         ${connectedOthers > 0 ? `START LIVE RACE (${connectedOthers + 1} DRIVERS)` : 'WAITING FOR AN OPPONENT TO CONNECT...'}
@@ -749,11 +756,14 @@ export function renderP2PLobbyDialog(
         <span class="pill ${connectedOthers > 0 ? 'pill-live' : ''}">${connectedOthers > 0 ? `SKYMATCH LIVE · ${snapshot.averageRttMs || 1}ms RTT` : 'AWAITING PEERS'}</span>
       </div>
       <div class="p2p-room-meta">
-        <span>${escapeHtml(track.name)} · ${RACE_CC_META[sanitizeRaceCc(snapshot.config.raceCc)].shortLabel} · ${snapshot.config.laps} LAPS · ${aiMeta} · ${contactMeta}</span>
+        <span>${escapeHtml(track.name)} · ${RACE_CC_META[sanitizeRaceCc(snapshot.config.raceCc)].shortLabel} · ${snapshot.config.laps} LAPS · ${aiMeta} · ${contactMeta} · ${damageMeta}</span>
         ${
           isHost
             ? `<button type="button" class="hud-chip-btn" data-p2p-toggle-contact>
                 MODE: ${contactMeta}
+              </button>
+              <button type="button" class="hud-chip-btn" data-p2p-toggle-damage>
+                ${damageMeta}
               </button>`
             : ''
         }
@@ -1057,6 +1067,9 @@ function bindSettingsFormEvents(
   body.querySelector<HTMLInputElement>('#set-manual')!.addEventListener('change', (e) => {
     onChange({ manualTransmission: (e.target as HTMLInputElement).checked });
   });
+  body.querySelector<HTMLInputElement>('#set-damage')!.addEventListener('change', (e) => {
+    onChange({ damageEnabled: (e.target as HTMLInputElement).checked });
+  });
   body.querySelector<HTMLSelectElement>('#set-unit')!.addEventListener('change', (e) => {
     onChange({ speedUnit: (e.target as HTMLSelectElement).value as 'kmh' | 'mph' });
   });
@@ -1149,6 +1162,7 @@ export function renderSettingsForm(
       ['cockpit', 'Cockpit'],
     ])}
     ${renderSettingCheckboxRow('set-manual', 'Manual Gears (Q / E or L1 / R1)', settings.manualTransmission)}
+    ${renderSettingCheckboxRow('set-damage', 'Arcade Damage & Pit Repair Strip', settings.damageEnabled)}
     ${renderSettingSelectRow('set-unit', 'Speed Units', settings.speedUnit, [
       ['kmh', 'KM/H'],
       ['mph', 'MPH'],

@@ -136,6 +136,10 @@ function makeCarState(overrides: Partial<CarState> = {}): CarState {
     wallScraping: 0,
     collisionImpulse: 0,
     spinFactor: 0,
+    health: 1,
+    damageCooldown: 0,
+    inPitRepair: false,
+    pitRepairFlash: 0,
     padBoostTimer: 0,
     airTime: 0,
     inTunnel: 0,
@@ -200,6 +204,7 @@ function makeSettings(overrides: Partial<GameSettings> = {}): GameSettings {
     atprotoRelayUrl: 'https://relay1.us-east.bsky.network',
     refereeUrl: '',
     autoPublishLaps: false,
+    damageEnabled: true,
     ...overrides,
   };
 }
@@ -2449,5 +2454,36 @@ describe('src/input/gamepadNav — Card-aware spatial nav, Edit Mode & stick sna
     expect(currentFocus).toBe(btnLeft);
 
     nav.destroy();
+  });
+
+  it('produces bilateral repair hum and emerald DualSense lightbar while in Pit Repair Strip', () => {
+    const settings = makeSettings({ hapticsEnabled: true, hapticsIntensity: 1.0 });
+    const mem = createHapticSlotMemory();
+    const repairingCar = makeCarState({
+      speed: 45,
+      inPitRepair: true,
+      health: 0.55,
+      pitRepairFlash: 0,
+    });
+    const frame = computeCarHaptics(repairingCar, mem, settings, 1200, false);
+    expect(frame.strong).toBeGreaterThan(0.12);
+    expect(frame.weak).toBeGreaterThan(0.15);
+
+    const leds = computeDualSenseTelemetryLeds(repairingCar, { phase: 'racing' }, 1200, false);
+    expect(leds.rgb[0]).toBe(0);
+    expect(leds.rgb[1]).toBe(255);
+    expect(leds.rgb[2]).toBeGreaterThanOrEqual(110);
+    expect(leds.playerMask).toBe(0x1f);
+
+    const completedCar = makeCarState({
+      speed: 55,
+      inPitRepair: false,
+      health: 1,
+      pitRepairFlash: 0.9,
+    });
+    const completeFrame = computeCarHaptics(completedCar, mem, settings, 1250, false);
+    expect(completeFrame.highPriority).toBe(true);
+    expect(completeFrame.strong).toBeGreaterThan(0.35);
+    expect(completeFrame.weak).toBeGreaterThan(0.4);
   });
 });

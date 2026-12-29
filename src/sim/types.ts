@@ -350,6 +350,10 @@ export interface CarState {
   wallScraping: number; // 0..1 intensity for sparks & audio
   collisionImpulse: number; // transient hit impulse for audio/shake
   spinFactor: number; // 0..1 real physical traction loss during high-angle spinouts (>38 deg slip)
+  health: number; // 0..1 chassis structural integrity (1.0 = 100%, restored in Pit Repair Strip)
+  damageCooldown: number; // brief post-hit cooldown (s) preventing multi-frame damage stacking
+  inPitRepair: boolean; // true while driving inside the glowing F-Zero/Daytona Pit Repair Strip
+  pitRepairFlash: number; // 0..1 celebration flash timer when restored to 100%
 
   // Stunt & Chaos track runtime state (zero-overhead / inactive on classic tracks)
   padBoostTimer: number; // seconds of super boost-pad burst remaining
@@ -402,6 +406,7 @@ export interface GameSettings {
   manualTransmission: boolean;
   difficulty: Difficulty;
   raceCc: RaceCc; // 100 | 150 | 200 | 300 race-wide speed class (applies to every car on the grid!)
+  damageEnabled: boolean; // Nose-biased arcade damage + glowing F-Zero/Daytona Pit Repair Strip (OFF in Time Attack)
   aiCount: number;
   lapsOverride: number; // 0 = use track default
   sfxVolume: number; // 0..1

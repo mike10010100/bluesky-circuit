@@ -33,6 +33,7 @@ export interface AppRuntimeState {
   p2pAiCount: number;
   p2pLaps: number;
   p2pNoContact: boolean;
+  p2pDamageEnabled: boolean;
   p2pVisibility: LobbyVisibility;
   p2pRegion: string;
   p2pPublicLobbies: DiscoveredLobby[];
@@ -51,6 +52,7 @@ export interface AppRuntimeState {
 }
 
 export function createInitialAppState(): AppRuntimeState {
+  const settings = loadSettings();
   return {
     mode: 'menu',
     gameMode: 'quick-race',
@@ -67,6 +69,7 @@ export function createInitialAppState(): AppRuntimeState {
     p2pAiCount: 8,
     p2pLaps: 3,
     p2pNoContact: false,
+    p2pDamageEnabled: settings.damageEnabled,
     p2pVisibility: 'public',
     p2pRegion: 'global',
     p2pPublicLobbies: [],
@@ -78,7 +81,7 @@ export function createInitialAppState(): AppRuntimeState {
     latestGhostCode: null,
     statusBanner: null,
     lastPublishNotice: null,
-    settings: loadSettings(),
+    settings,
     saveData: loadSaveData(ALL_TRACKS, PROGRESS_CARS),
     bestRecords: loadLocalBestRecords(),
     vrSupported: false,

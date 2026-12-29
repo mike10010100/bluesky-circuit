@@ -647,6 +647,10 @@ class BlueSkyCircuitApp {
     if ('aspectPreset' in patch) this.applyAspectPreset();
     if ('touchControls' in patch) this.syncTouchControlsVisibility();
     if ('raceCc' in patch) this.p2pCtrl?.updateConfigIfHost({ raceCc: this.state.settings.raceCc });
+    if ('damageEnabled' in patch) {
+      this.state.p2pDamageEnabled = this.state.settings.damageEnabled;
+      this.p2pCtrl?.updateConfigIfHost({ damageEnabled: this.state.settings.damageEnabled });
+    }
     if (this.state.mode === 'menu') this.refreshMenu();
   }
 
@@ -771,6 +775,7 @@ class BlueSkyCircuitApp {
         difficulty: state.settings.difficulty,
         raceCc: state.settings.raceCc,
         noContact: state.p2pNoContact,
+        damageEnabled: state.p2pDamageEnabled,
         visibility: state.p2pVisibility,
         region: state.p2pRegion,
       });
@@ -802,6 +807,7 @@ class BlueSkyCircuitApp {
         p2pAiCount: state.p2pAiCount,
         p2pLaps: state.p2pLaps,
         p2pNoContact: state.p2pNoContact,
+        p2pDamageEnabled: state.p2pDamageEnabled,
         p2pVisibility: state.p2pVisibility,
         p2pRegion: state.p2pRegion,
         p2pPublicLobbies: state.p2pPublicLobbies,
@@ -858,6 +864,11 @@ class BlueSkyCircuitApp {
         onChangeP2PNoContact: (noContact) => {
           state.p2pNoContact = noContact;
           this.p2pCtrl?.updateConfigIfHost({ noContact });
+          this.refreshMenu();
+        },
+        onChangeP2PDamage: (damageEnabled) => {
+          state.p2pDamageEnabled = damageEnabled;
+          this.p2pCtrl?.updateConfigIfHost({ damageEnabled });
           this.refreshMenu();
         },
         onChangeP2PVisibility: (visibility) => {
@@ -982,6 +993,7 @@ class BlueSkyCircuitApp {
       rngSeed: payload.rngSeed,
       onlinePeers,
       noRemoteContact: payload.noContact,
+      damageEnabled: payload.damageEnabled,
       timeAttack: false,
     });
     // Sync countdown length with host RTT compensation

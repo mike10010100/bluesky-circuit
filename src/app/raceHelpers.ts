@@ -121,6 +121,7 @@ export function buildRaceLaunchSetup(params: {
     manualTransmission: settings.manualTransmission,
     playerName: driverHandle,
     timeAttack: isTA,
+    damageEnabled: !isTA && settings.damageEnabled,
   });
 
   return { track, car, humanSpecs, isSplit, isTA, driverHandle, sim };
@@ -578,6 +579,9 @@ function buildSimDebugFields(
       d: 0,
       totalCars: 0,
       raceCc: defaultCc,
+      damageEnabled: false,
+      playerHealth: 1,
+      inPitRepair: false,
       p2pRemoteProgress: [] as number[],
     };
   }
@@ -594,6 +598,9 @@ function buildSimDebugFields(
     d: Number(p.d.toFixed(2)),
     totalCars: sim.cars.length,
     raceCc: sim.raceCc,
+    damageEnabled: Boolean(sim.config.damageEnabled && !sim.config.timeAttack),
+    playerHealth: Number(p.health.toFixed(3)),
+    inPitRepair: p.inPitRepair,
     p2pRemoteProgress: sim.cars
       .filter((c) => c.isRemoteHuman)
       .map((c) => Number(c.totalProgress.toFixed(1))),
