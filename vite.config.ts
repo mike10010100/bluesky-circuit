@@ -2,6 +2,9 @@ import { defineConfig } from 'vite';
 
 export default defineConfig({
   base: './',
+  resolve: {
+    alias: [{ find: /^zod$/, replacement: 'zod/v3' }],
+  },
   server: {
     host: true,
     port: 5173,
