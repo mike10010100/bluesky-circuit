@@ -42,7 +42,8 @@ export type GameMode =
   'quick-race' | 'championship' | 'time-attack' | 'split-screen' | 'online-p2p';
 export type SplitScreenLayout = '2p-horizontal' | '2p-vertical' | '4p-quad';
 export type ParMedal = 'none' | 'bronze' | 'silver' | 'gold';
-export type GhostTargetKind = 'gold' | 'silver' | 'bronze' | 'pb' | 'custom' | 'none';
+export type GhostTargetKind =
+  'gold' | 'silver' | 'bronze' | 'pb' | 'custom' | 'rival-pack' | 'none';
 
 export interface Vec3 {
   x: number;
@@ -512,4 +513,7 @@ export interface SaveProgressData {
   cupResults: Record<string, ChampionshipCupResult>;
   totalRacesCompleted: number;
   totalWins: number;
+  dailyStreak?: number;
+  bestDailyStreak?: number;
+  lastDailyDateUtc?: string;
 }

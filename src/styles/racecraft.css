@@ -80,6 +80,56 @@
   box-shadow: 0 0 18px rgba(255, 212, 59, 0.35);
 }
 
+.hud-sector-popup {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 14px;
+  border-radius: 999px;
+  font-family: monospace;
+  font-weight: 900;
+  font-size: 0.92rem;
+  letter-spacing: 0.04em;
+  border: 2px solid #7dd3fc;
+  background: rgba(6, 16, 38, 0.9);
+  color: #e0f2fe;
+  pointer-events: none;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+.hud-sector-popup[data-status='purple'] {
+  border-color: #c084fc;
+  color: #f3e8ff;
+  box-shadow: 0 0 20px rgba(192, 132, 252, 0.55);
+}
+
+.hud-sector-popup[data-status='green'] {
+  border-color: #34d399;
+  color: #d1fae5;
+  box-shadow: 0 0 16px rgba(52, 211, 153, 0.45);
+}
+
+.hud-sector-popup[data-status='red'] {
+  border-color: #fb7185;
+  color: #ffe4e6;
+}
+
+.p2p-series-share-status {
+  margin-top: 6px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-align: center;
+  color: #7dd3fc;
+}
+
+.p2p-series-share-status[data-state='err'] {
+  color: #fda4af;
+}
+
+.p2p-series-share-status a {
+  color: #34d399;
+  text-decoration: underline;
+}
+
 .hud-radar-wrap {
   width: 76px;
   height: 76px;

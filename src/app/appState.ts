@@ -11,6 +11,7 @@ import type {
   SaveProgressData,
   TrackSurfaceKind,
 } from '../sim/types';
+import type { RivalCrownAlert } from '../storage/atprotoLeaderboard';
 import { loadSaveData } from '../storage/saveData';
 import { loadLocalBestRecords, loadSettings } from '../storage/settings';
 import type { LeaderboardScope } from '../ui/menus';
@@ -48,6 +49,7 @@ export interface AppRuntimeState {
   settings: GameSettings;
   saveData: SaveProgressData;
   bestRecords: Record<string, LapRecord>;
+  rivalAlerts: RivalCrownAlert[];
   vrSupported: boolean;
 }
 
@@ -84,6 +86,7 @@ export function createInitialAppState(): AppRuntimeState {
     settings,
     saveData: loadSaveData(ALL_TRACKS, PROGRESS_CARS),
     bestRecords: loadLocalBestRecords(),
+    rivalAlerts: [],
     vrSupported: false,
   };
 }

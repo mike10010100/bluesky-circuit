@@ -17,7 +17,6 @@ import {
   type GameMode,
   type GameSettings,
   type GhostReplayData,
-  type GhostTargetKind,
   type LapRecord,
   type ParMedal,
   type RaceCc,
@@ -27,7 +26,7 @@ import {
 import type { AtprotoSessionInfo } from '../storage/atprotoAuth';
 import type { AtprotoLeaderboardProvider, AtprotoSyncStatus } from '../storage/atprotoLeaderboard';
 import type { DailyChallengeInfo } from '../storage/drandDaily';
-import { decodeGhostCode, encodeGhostCode, synthesizeParGhost } from '../storage/ghostCodec';
+import { decodeGhostCode, encodeGhostCode } from '../storage/ghostCodec';
 import {
   startRefereeSession,
   submitRefereeVerification,
@@ -149,40 +148,6 @@ export async function resolveTimeAttackAnchor(params: {
   });
   if (!challenge) return { refereeSession: null, anchor: '' };
   return { refereeSession: challenge, anchor: challenge.anchor };
-}
-
-export async function resolveTimeAttackGhost(params: {
-  gameMode: GameMode;
-  ghostTarget: GhostTargetKind;
-  importedGhost: GhostReplayData | null;
-  sim: RaceSimulation;
-  leaderboard: AtprotoLeaderboardProvider;
-}): Promise<GhostReplayData | null> {
-  const { gameMode, ghostTarget, importedGhost, sim, leaderboard } = params;
-  if (gameMode !== 'time-attack' || ghostTarget === 'none') return null;
-  const trackId = sim.config.track.id;
-
-  if (ghostTarget === 'custom' && importedGhost && importedGhost.trackId === trackId) {
-    return importedGhost;
-  }
-
-  if (ghostTarget === 'pb') {
-    const best = await leaderboard.fetchPersonalBest(trackId);
-    if (best?.ghostCode) {
-      try {
-        return await decodeGhostCode(best.ghostCode);
-      } catch {
-        // Fall through to silver par ghost if stored code invalid
-      }
-    }
-    return synthesizeParGhost(sim.spline, 'silver', sim.playerCar.spec.id);
-  }
-
-  if (ghostTarget === 'gold' || ghostTarget === 'silver' || ghostTarget === 'bronze') {
-    return synthesizeParGhost(sim.spline, ghostTarget, sim.playerCar.spec.id);
-  }
-
-  return null;
 }
 
 interface ProofAttestationResult {

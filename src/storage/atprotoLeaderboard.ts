@@ -91,6 +91,69 @@ export interface ClientAtprotoOptions extends AtprotoEndpoints {
   trustedRefereeUrl?: string;
 }
 
+export interface RivalCrownAlert {
+  trackId: string;
+  trackName: string;
+  rivalHandle: string;
+  rivalAvatar?: string;
+  rivalLapMs: number;
+  myLapMs: number;
+  gapMs: number;
+  record: LapRecord;
+}
+
+/**
+ * Pure detector finding up to 3 tracks where a followed Bluesky rival holds a faster lap
+ * than your PB (sorted by smallest reclaimable gap first).
+ */
+export function findRivalCrownAlerts(params: {
+  myDid?: string;
+  followDids: ReadonlySet<string>;
+  localPbs: Record<string, LapRecord>;
+  allCachedRecords: readonly LapRecord[];
+  trackNames: ReadonlyMap<string, string>;
+}): RivalCrownAlert[] {
+  const { myDid, followDids, localPbs, allCachedRecords, trackNames } = params;
+  const myBestByTrack = new Map<string, number>();
+  for (const [tid, rec] of Object.entries(localPbs)) {
+    myBestByTrack.set(tid, rec.lapMs);
+  }
+  const rivalBestByTrack = new Map<string, LapRecord>();
+
+  for (const rec of allCachedRecords) {
+    if (myDid && rec.did === myDid) {
+      const prevMy = myBestByTrack.get(rec.trackId);
+      if (prevMy === undefined || rec.lapMs < prevMy) {
+        myBestByTrack.set(rec.trackId, rec.lapMs);
+      }
+      continue;
+    }
+    if (!rec.did || !followDids.has(rec.did)) continue;
+    const prevRival = rivalBestByTrack.get(rec.trackId);
+    if (!prevRival || rec.lapMs < prevRival.lapMs) {
+      rivalBestByTrack.set(rec.trackId, rec);
+    }
+  }
+
+  const alerts: RivalCrownAlert[] = [];
+  for (const [trackId, rival] of rivalBestByTrack.entries()) {
+    const myLapMs = myBestByTrack.get(trackId);
+    if (myLapMs === undefined || rival.lapMs >= myLapMs) continue;
+    alerts.push({
+      trackId,
+      trackName: trackNames.get(trackId) ?? trackId,
+      rivalHandle: rival.handle,
+      rivalAvatar: rival.avatar,
+      rivalLapMs: rival.lapMs,
+      myLapMs,
+      gapMs: myLapMs - rival.lapMs,
+      record: rival,
+    });
+  }
+  alerts.sort((a, b) => a.gapMs - b.gapMs);
+  return alerts.slice(0, 3);
+}
+
 /**
  * 100% Pure Client-Side Serverless ATProto Global LeaderboardProvider:
  * - ZERO backend server required (deploys as pure static HTML/JS/CSS anywhere!)
@@ -636,11 +699,21 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
 
   async fetchCachedTrackLeaderboard(
     trackId: string,
-    opts?: { limit?: number; followingOnly?: boolean; uniqueDrivers?: boolean },
+    opts?: {
+      limit?: number;
+      followingOnly?: boolean;
+      uniqueDrivers?: boolean;
+      anchorPrefix?: string;
+    },
   ): Promise<LapRecord[]> {
     const limit = opts?.limit ?? 50;
     const uniqueDrivers = opts?.uniqueDrivers ?? true;
     let rows = await this.getCachedRecordsForTrack(trackId);
+
+    if (opts?.anchorPrefix) {
+      const prefix = opts.anchorPrefix;
+      rows = rows.filter((r) => Boolean(r.anchor && r.anchor.startsWith(prefix)));
+    }
 
     if (opts?.followingOnly) {
       const follows = await this.getFollowDidSet();
@@ -682,6 +755,24 @@ export class AtprotoLeaderboardProvider implements LeaderboardProvider {
     const cached = await this.fetchCachedTrackLeaderboard(trackId, { limit });
     if (cached.length > 0) return cached;
     return this.local.fetchTopRuns(trackId, limit);
+  }
+
+  async getRivalCrownAlerts(
+    localPbs: Record<string, LapRecord>,
+    trackNames: ReadonlyMap<string, string>,
+  ): Promise<RivalCrownAlert[]> {
+    const session = this.auth.getSession();
+    if (!session) return [];
+    const followDids = await this.getFollowDidSet();
+    if (followDids.size <= 1) return [];
+    const allCachedRecords = Array.from(this.memRecords.values());
+    return findRivalCrownAlerts({
+      myDid: session.did,
+      followDids,
+      localPbs,
+      allCachedRecords,
+      trackNames,
+    });
   }
 
   async fetchPersonalBest(trackId: string): Promise<LapRecord | null> {

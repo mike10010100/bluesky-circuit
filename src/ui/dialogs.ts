@@ -33,6 +33,7 @@ import {
 } from '../storage/atprotoAuth';
 import type { AtprotoSyncStatus } from '../storage/atprotoLeaderboard';
 import type { CommunityTrackSyncStatus } from '../storage/atprotoTracks';
+import type { DailyChallengeInfo } from '../storage/drandDaily';
 import { CUSTOM_TRACK_CUP_ID } from '../storage/customTracks';
 import { buildAtUriGhostShareUrl, buildGhostShareUrl } from '../storage/ghostCodec';
 import {
@@ -1362,9 +1363,13 @@ export interface GhostDialogCallbacks {
 function buildLeaderboardStatusPill(
   scope: LeaderboardScope,
   syncStatus: AtprotoSyncStatus,
+  dailyChallenge?: DailyChallengeInfo | null,
 ): string {
   if (scope === 'local') {
     return '<span class="pill">LOCAL INDEXEDDB · ATPROTO SCHEMA</span>';
+  }
+  if (scope === 'daily' && dailyChallenge) {
+    return `<span class="pill pill-live">DRAND #${dailyChallenge.round} · ${escapeHtml(dailyChallenge.dateUtc)}</span>`;
   }
   const repoCountLabel =
     syncStatus.discoveredRepos > 0
@@ -1391,6 +1396,9 @@ function buildLeaderboardEmptyMessage(
     return !atprotoSession
       ? 'Sign in with Bluesky above to see laps from drivers you follow (scales O(friends) even at 100k+ global players!).'
       : `None of your Bluesky follows have posted a lap on ${safeName} yet. Post a challenge below to invite them!`;
+  }
+  if (scope === 'daily') {
+    return `No drand-anchored Daily Circuit laps discovered yet on ${safeName}. Click the DAILY button on the menu to set today's benchmark!`;
   }
   if (scope === 'global') {
     return syncStatus.syncing
@@ -1662,6 +1670,7 @@ export function renderGhostLeaderboardDialog(
     atprotoSession: AtprotoSessionInfo | null;
     publishNotice?: { text: string; kind: 'info' | 'ok' | 'err' } | null;
     recordedLocalTrackIds?: string[];
+    dailyChallenge?: DailyChallengeInfo | null;
   },
   callbacks: GhostDialogCallbacks,
 ): void {
@@ -1677,6 +1686,7 @@ export function renderGhostLeaderboardDialog(
     atprotoSession,
     publishNotice,
     recordedLocalTrackIds = [],
+    dailyChallenge,
   } = params;
   const activeTrack = tracks.find((t) => t.id === activeTrackId) ?? tracks[0];
   const carName = (id: string) => cars.find((c) => c.id === id)?.name ?? id;
@@ -1706,7 +1716,7 @@ export function renderGhostLeaderboardDialog(
     })
     .join('');
 
-  const statusPill = buildLeaderboardStatusPill(scope, syncStatus);
+  const statusPill = buildLeaderboardStatusPill(scope, syncStatus, dailyChallenge);
   const syncActionBtn =
     scope !== 'local'
       ? `<button type="button" class="hud-chip-btn" data-sync-more ${syncStatus.syncing ? 'disabled' : ''}>${
@@ -1743,6 +1753,7 @@ export function renderGhostLeaderboardDialog(
     <div class="lb-scope-tabs" role="tablist" aria-label="Leaderboard source">
       <button type="button" class="filter-chip ${scope === 'global' ? 'active' : ''}" data-lb-scope="global">GLOBAL (ATPROTO)</button>
       <button type="button" class="filter-chip ${scope === 'following' ? 'active' : ''}" data-lb-scope="following">FOLLOWING</button>
+      <button type="button" class="filter-chip ${scope === 'daily' ? 'active' : ''}" data-lb-scope="daily">TODAY'S DAILY</button>
       <button type="button" class="filter-chip ${scope === 'local' ? 'active' : ''}" data-lb-scope="local">LOCAL (DEVICE)</button>
       ${authNudge}
     </div>

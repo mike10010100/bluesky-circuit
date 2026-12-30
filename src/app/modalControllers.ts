@@ -16,6 +16,7 @@ import type { AtprotoAuthManager } from '../storage/atprotoAuth';
 import type { AtprotoLeaderboardProvider } from '../storage/atprotoLeaderboard';
 import type { CommunityTrackHub } from '../storage/atprotoTracks';
 import { CUSTOM_TRACK_CUP_ID } from '../storage/customTracks';
+import type { DailyChallengeInfo } from '../storage/drandDaily';
 import { extractGhostTargetFromHash } from '../storage/ghostCodec';
 import type { ControlsDialogTab } from '../ui/controlsDialog';
 import * as dialogs from '../ui/dialogs';
@@ -38,6 +39,7 @@ export interface ModalDialogsHost {
   pauseForGhostDialog: () => void;
   getAllAvailableTracks: () => TrackDefinition[];
   resolveTrackById: (trackId: string) => TrackDefinition;
+  getDailyChallenge: () => DailyChallengeInfo | null;
   refreshMenu: () => void;
   ensureHaptics: () => Promise<GamepadHapticsEngine>;
   openControls: (tab: ControlsDialogTab, returnTo: 'none' | 'pause' | 'settings') => Promise<void>;
@@ -332,7 +334,14 @@ export class ModalDialogsController {
     if (state.leaderboardScope !== 'local') {
       void this.host.leaderboard
         .syncGlobalBatch({ followingOnly: state.leaderboardScope === 'following' })
-        .then(() => {
+        .then(async () => {
+          if (this.host.auth.isSignedIn()) {
+            const names = new Map(ALL_TRACKS.map((t) => [t.id, t.name]));
+            state.rivalAlerts = await this.host.leaderboard
+              .getRivalCrownAlerts(state.bestRecords, names)
+              .catch(() => state.rivalAlerts);
+            if (state.mode === 'menu') this.host.refreshMenu();
+          }
           if (dom.ghostDialog.open) void this.refreshGhost();
         });
     }
@@ -377,10 +386,15 @@ export class ModalDialogsController {
     const [records, recordedLocalTrackIds] = await Promise.all([
       scope === 'local'
         ? this.host.leaderboard.local.fetchTopRuns(trackId, 30)
-        : this.host.leaderboard.fetchCachedTrackLeaderboard(trackId, {
-            limit: 50,
-            followingOnly: scope === 'following',
-          }),
+        : scope === 'daily'
+          ? this.host.leaderboard.fetchCachedTrackLeaderboard(trackId, {
+              limit: 50,
+              anchorPrefix: this.host.getDailyChallenge()?.anchor ?? 'drand:',
+            })
+          : this.host.leaderboard.fetchCachedTrackLeaderboard(trackId, {
+              limit: 50,
+              followingOnly: scope === 'following',
+            }),
       this.host.leaderboard.local.listRecordedTrackIds(),
     ]);
 
@@ -404,10 +418,15 @@ export class ModalDialogsController {
         atprotoSession: this.host.auth.getSession(),
         publishNotice: state.lastPublishNotice,
         recordedLocalTrackIds,
+        dailyChallenge: this.host.getDailyChallenge(),
       },
       {
         onSelectScope: (nextScope) => {
           state.leaderboardScope = nextScope;
+          const dc = this.host.getDailyChallenge();
+          if (nextScope === 'daily' && dc) {
+            state.leaderboardTrackFilter = dc.track.id;
+          }
           void this.refreshGhost();
           if (nextScope !== 'local') {
             void this.host.leaderboard
@@ -455,13 +474,36 @@ export class ModalDialogsController {
         },
         onPostChallenge: async (record, shareUrl) => {
           try {
-            const tr = ALL_TRACKS.find((t) => t.id === record.trackId);
+            const tr = this.host.resolveTrackById(record.trackId);
             const car = ALL_CARS.find((c) => c.id === record.carId);
+            let cardImageBytes: Uint8Array | undefined;
+            try {
+              const { renderGhostChallengeCard } = await import('../ui/shareCards');
+              const badgeText = record.liveAttested
+                ? 'LIVE ★ REFEREE VERIFIED'
+                : record.replayVerified
+                  ? 'SIM ✓ 120 HZ PROOF'
+                  : record.anchor?.startsWith('drand:')
+                    ? 'DRAND DAILY CHALLENGE'
+                    : 'GHOST CHALLENGE';
+              cardImageBytes = await renderGhostChallengeCard({
+                track: tr,
+                car,
+                handle: record.handle,
+                lapMs: record.lapMs,
+                sectorMs: record.sectorMs,
+                badgeText,
+                carThumbDataUrl: car ? this.host.renderer.renderCarThumbnail(car) : undefined,
+              });
+            } catch {
+              // Non-fatal: falls back to static OG banner
+            }
             const posted = await this.host.auth.postChallengeToBluesky({
               trackName: tr?.name ?? record.trackId,
               carName: car?.name ?? record.carId,
               lapTimeStr: formatLapTime(record.lapMs),
               shareUrl,
+              cardImageBytes,
             });
             return { ok: true, message: 'Posted!', bskyUrl: posted.bskyUrl };
           } catch (err) {

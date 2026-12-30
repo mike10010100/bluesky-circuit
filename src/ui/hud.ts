@@ -10,6 +10,7 @@ import type { P2PSeriesEntry } from '../net/protocol';
 import { getPitStripBounds } from '../sim/damage';
 import {
   computeProximityContacts,
+  computeSectorSplitFeedback,
   computeUpcomingRacecraftCue,
   type ProximityRadarState,
   type RacecraftCallout,
@@ -68,6 +69,7 @@ export interface P2PFinishHudState {
   nextTrackName: string;
   seriesRaceCount: number;
   seriesStandings: P2PSeriesEntry[];
+  canPostSeriesToBluesky?: boolean;
   version: number;
 }
 
@@ -83,6 +85,7 @@ export interface HudActions {
   onP2PReturnLobby?: () => void;
   onP2PToggleReady?: () => void;
   onP2PLeaveRoom?: () => void;
+  onP2PPostSeries?: () => Promise<{ ok: boolean; message: string; bskyUrl?: string }>;
   onToggleReplaySpeed?: () => void;
   onRestartReplayInspect?: () => void;
   onExitReplayInspect?: () => void;
@@ -93,6 +96,8 @@ export interface HudUpdateContext {
   playerCameraModes: CameraMode[];
   lookBackActive?: boolean;
   finalLapBannerActive?: boolean;
+  referenceSectorMs?: number[] | null;
+  personalBestSectorMs?: number[] | null;
   ghostLabel: string | null;
   ghostDeltaMs: number | null;
   hasRecordedGhost: boolean;
@@ -154,6 +159,7 @@ export class RaceHud {
   private ghostBtnEl!: HTMLButtonElement;
   private modeBadgeEl!: HTMLElement;
   private calloutEl!: HTMLElement;
+  private sectorPopupEl!: HTMLElement;
   private rearviewBadgeEl!: HTMLElement;
   private lapToastEl!: HTMLElement;
   private centerBannerEl!: HTMLElement;
@@ -187,6 +193,8 @@ export class RaceHud {
   private lastCountdownShown = '';
   private lastChipsHtml = '';
   private lastCalloutKey = '';
+  private lastSectorCount = 0;
+  private sectorPopupUntilMs = 0;
   private lastToastKey = '';
   private lastMinimapDrawMs = 0;
   private lastRadarDrawMs = 0;
@@ -224,6 +232,7 @@ export class RaceHud {
           <div class="hud-mode-badge hidden" data-mode-badge></div>
           <div class="hud-rearview-badge hidden" data-rearview-badge>◄ REAR VIEW ►</div>
           <div class="hud-callout hidden" data-callout aria-hidden="true"></div>
+          <div class="hud-sector-popup hidden" data-sector-popup role="status"></div>
           <div class="hud-lap-toast hidden" role="status" data-lap-toast></div>
           <div class="hud-status-chips" data-status-chips></div>
         </div>
@@ -347,6 +356,7 @@ export class RaceHud {
     this.ghostBtnEl = this.root.querySelector('[data-ghost-btn]')!;
     this.modeBadgeEl = this.root.querySelector('[data-mode-badge]')!;
     this.calloutEl = this.root.querySelector('[data-callout]')!;
+    this.sectorPopupEl = this.root.querySelector('[data-sector-popup]')!;
     this.rearviewBadgeEl = this.root.querySelector('[data-rearview-badge]')!;
     this.lapToastEl = this.root.querySelector('[data-lap-toast]')!;
     this.centerBannerEl = this.root.querySelector('[data-center-banner]')!;
@@ -493,7 +503,10 @@ export class RaceHud {
     this.lastCountdownShown = '';
     this.lastChipsHtml = '';
     this.lastCalloutKey = '';
+    this.lastSectorCount = 0;
+    this.sectorPopupUntilMs = 0;
     this.lastToastKey = '';
+    this.sectorPopupEl.classList.add('hidden');
     this.lastMinimapDrawMs = 0;
     this.lastRadarDrawMs = 0;
     this.lastLitTachSegs = -1;
@@ -1167,6 +1180,33 @@ export class RaceHud {
     }
   }
 
+  private updateSectorSplitPopup(sim: RaceSimulation, ctx: HudUpdateContext): void {
+    const count = sim.playerCar.sectorTimesMs.length;
+    const nowPerf = performance.now();
+    if (count < this.lastSectorCount) {
+      this.lastSectorCount = count;
+    } else if (count > this.lastSectorCount && sim.phase === 'racing') {
+      const idx = count - 1;
+      const fb = computeSectorSplitFeedback(
+        idx,
+        sim.playerCar.sectorTimesMs[idx],
+        ctx.referenceSectorMs,
+        ctx.personalBestSectorMs,
+      );
+      this.lastSectorCount = count;
+      if (fb) {
+        this.sectorPopupEl.textContent = fb.label;
+        this.sectorPopupEl.dataset.status = fb.status;
+        this.sectorPopupEl.classList.remove('hidden');
+        this.sectorPopupUntilMs = nowPerf + 2400;
+      }
+    }
+    if (this.sectorPopupUntilMs > 0 && nowPerf >= this.sectorPopupUntilMs) {
+      this.sectorPopupUntilMs = 0;
+      this.sectorPopupEl.classList.add('hidden');
+    }
+  }
+
   private updateSingleHud(
     sim: RaceSimulation,
     settings: GameSettings,
@@ -1177,6 +1217,7 @@ export class RaceHud {
     this.updateSingleGauges(sim, settings, ctx);
     this.updateSingleOverlayModes(ctx);
     this.updateCornerCalloutHud(sim, settings, ctx);
+    this.updateSectorSplitPopup(sim, ctx);
     this.updateSingleLapToast(ctx);
     this.updateSingleStatusChips(
       sim.playerCar,
@@ -1319,22 +1360,30 @@ export class RaceHud {
   ): string {
     if (pf) {
       const canChain = pf.connectedHumans >= 2;
+      const shareSeriesBtn =
+        pf.canPostSeriesToBluesky && this.actions.onP2PPostSeries
+          ? `<button type="button" class="btn btn-bsky" data-p2p-post-series>POST SERIES CARD</button>`
+          : '';
       if (pf.role === 'host') {
         return `
           <div class="finish-actions finish-actions-p2p">
             <button type="button" class="btn btn-primary" data-p2p-finish-next ${canChain ? '' : 'disabled'}>NEXT: ${escapeHtml(pf.nextTrackName)} →</button>
             <button type="button" class="btn" data-p2p-finish-rematch ${canChain ? '' : 'disabled'}>REMATCH</button>
+            ${shareSeriesBtn}
             <button type="button" class="btn" data-p2p-finish-lobby>ROOM LOBBY</button>
             <button type="button" class="btn btn-danger" data-p2p-finish-leave>LEAVE ROOM</button>
           </div>
+          ${shareSeriesBtn ? '<div class="p2p-series-share-status" role="status" data-p2p-series-status></div>' : ''}
         `;
       }
       return `
         <div class="finish-actions finish-actions-p2p">
           <button type="button" class="btn ${pf.localReady ? 'btn-primary' : ''}" data-p2p-finish-ready>${pf.localReady ? 'READY FOR NEXT ✓' : 'READY UP'}</button>
+          ${shareSeriesBtn}
           <button type="button" class="btn" data-p2p-finish-lobby>ROOM LOBBY</button>
           <button type="button" class="btn btn-danger" data-p2p-finish-leave>LEAVE ROOM</button>
         </div>
+        ${shareSeriesBtn ? '<div class="p2p-series-share-status" role="status" data-p2p-series-status></div>' : ''}
       `;
     }
     const primaryAction =
@@ -1444,5 +1493,22 @@ export class RaceHud {
     this.finishOverlayEl
       .querySelector('[data-p2p-finish-leave]')
       ?.addEventListener('click', () => this.actions.onP2PLeaveRoom?.());
+    const postBtn = this.finishOverlayEl.querySelector<HTMLButtonElement>('[data-p2p-post-series]');
+    postBtn?.addEventListener('click', async () => {
+      const st = this.finishOverlayEl.querySelector<HTMLElement>('[data-p2p-series-status]');
+      if (!this.actions.onP2PPostSeries) return;
+      postBtn.disabled = true;
+      if (st) st.textContent = 'Rendering 1200×630 podium receipt card…';
+      const res = await this.actions.onP2PPostSeries();
+      if (st) {
+        st.dataset.state = res.ok ? 'ok' : 'err';
+        if (res.ok && res.bskyUrl && res.bskyUrl.startsWith('https://bsky.app/')) {
+          st.innerHTML = `Posted! <a href="${escapeAttr(res.bskyUrl)}" target="_blank" rel="noopener noreferrer">View on Bluesky →</a>`;
+        } else {
+          st.textContent = res.message;
+        }
+      }
+      if (!res.ok) postBtn.disabled = false;
+    });
   }
 }

@@ -42,6 +42,24 @@ function resolveGhostSourceLabel(
 
 export async function initAtprotoAndJetstream(ctx: DeepLinkContext): Promise<void> {
   const session = await ctx.auth.init().catch(() => null);
+  const refreshRivalAlerts = async () => {
+    if (!ctx.auth.isSignedIn()) {
+      ctx.state.rivalAlerts = [];
+      return;
+    }
+    const trackNames = new Map(ALL_TRACKS.map((t) => [t.id, t.name]));
+    const next = await ctx.leaderboard
+      .getRivalCrownAlerts(ctx.state.bestRecords, trackNames)
+      .catch(() => []);
+    if (
+      next.length !== ctx.state.rivalAlerts.length ||
+      next[0]?.gapMs !== ctx.state.rivalAlerts[0]?.gapMs
+    ) {
+      ctx.state.rivalAlerts = next;
+      if (ctx.state.mode === 'menu') ctx.refreshMenu();
+    }
+  };
+
   if (session) {
     ctx.state.statusBanner = `SIGNED IN AS @${session.handle} · SOVEREIGN PDS READY`;
     const uri = ctx.state.pendingRaceAtUri ?? readAndClearPendingRaceUri();
@@ -49,6 +67,7 @@ export async function initAtprotoAndJetstream(ctx: DeepLinkContext): Promise<voi
       ctx.state.pendingRaceAtUri = null;
       void ctx.joinP2PInput(uri);
     }
+    void refreshRivalAlerts();
   }
   if (ctx.state.mode === 'menu') ctx.refreshMenu();
 
@@ -67,6 +86,9 @@ export async function initAtprotoAndJetstream(ctx: DeepLinkContext): Promise<voi
       if (ctx.state.mode === 'menu') ctx.refreshMenu();
       if (ctx.ghostDialog.open) void ctx.refreshGhostDialog();
       return;
+    }
+    if (ev.type === 'lap_upsert') {
+      void refreshRivalAlerts();
     }
     const matchesFilter =
       (ev.type === 'lap_upsert' || ev.type === 'lap_delete') &&
