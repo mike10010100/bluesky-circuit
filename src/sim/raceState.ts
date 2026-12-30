@@ -17,10 +17,76 @@ import {
   type CarState,
   type Difficulty,
   type DriverInput,
+  type LaunchGrade,
   type RaceCc,
   type RacePhase,
   type TrackDefinition,
 } from './types';
+
+export const LAUNCH_SWEET_MIN = 0.64;
+export const LAUNCH_SWEET_MAX = 0.84;
+export const LAUNCH_GOOD_MIN = 0.5;
+export const LAUNCH_OVERREV_MIN = 0.91;
+
+export function evaluateCountdownLaunch(rpmRatio: number): LaunchGrade {
+  if (rpmRatio >= LAUNCH_SWEET_MIN && rpmRatio <= LAUNCH_SWEET_MAX) return 'perfect';
+  if (rpmRatio > LAUNCH_OVERREV_MIN) return 'wheelspin';
+  if (rpmRatio >= LAUNCH_GOOD_MIN && rpmRatio <= LAUNCH_OVERREV_MIN) return 'good';
+  return 'none';
+}
+
+const _zeroInput: DriverInput = { throttle: 0, brake: 0, steer: 0, drift: false };
+
+function stepCountdownGridRev(
+  humanCars: CarState[],
+  playerInputs: DriverInput[],
+  timeAttack: boolean,
+  dt: number,
+): void {
+  for (let i = 0; i < humanCars.length; i++) {
+    const p = humanCars[i];
+    const inp = playerInputs[i] ?? _zeroInput;
+    if (timeAttack) {
+      // Bit-exact legacy Time Attack countdown RPM curve (SIM_VERSION 0.6.0 parity)
+      const revTarget = 1800 + inp.throttle * (p.spec.maxRpm * 0.72);
+      p.rpm += (revTarget - p.rpm) * Math.min(1, dt * 10);
+    } else {
+      const revTarget = 1800 + inp.throttle * (p.spec.maxRpm - 1800);
+      const rate = revTarget >= p.rpm ? 2.6 : 3.2;
+      p.rpm += (revTarget - p.rpm) * Math.min(1, dt * rate);
+    }
+    p.steerVisual += (inp.steer - p.steerVisual) * Math.min(1, dt * 10);
+  }
+}
+
+function applyCountdownLaunchBonuses(humanCars: CarState[], timeAttack: boolean): void {
+  for (let i = 0; i < humanCars.length; i++) {
+    const c = humanCars[i];
+    if (timeAttack) {
+      c.launchGrade = 'none';
+      continue;
+    }
+    const grade = evaluateCountdownLaunch(c.rpm / Math.max(1, c.spec.maxRpm));
+    c.launchGrade = grade;
+    if (grade === 'perfect') {
+      c.vLong = Math.max(c.vLong, 10.5);
+      c.speed = c.vLong;
+      c.boostTimer = Math.max(c.boostTimer, 1.05);
+      c.stuntCallout = 'PERFECT START!';
+      c.stuntCalloutTimer = Math.max(c.stuntCalloutTimer, 1.6);
+    } else if (grade === 'good') {
+      c.vLong = Math.max(c.vLong, 5.5);
+      c.speed = c.vLong;
+      c.boostTimer = Math.max(c.boostTimer, 0.55);
+      c.stuntCallout = 'GOOD START!';
+      c.stuntCalloutTimer = Math.max(c.stuntCalloutTimer, 1.2);
+    } else if (grade === 'wheelspin') {
+      c.tireSlip = Math.max(c.tireSlip, 0.85);
+      c.stuntCallout = 'WHEELSPIN!';
+      c.stuntCalloutTimer = Math.max(c.stuntCalloutTimer, 1.0);
+    }
+  }
+}
 
 function makeRng(seed: number): () => number {
   let a = seed >>> 0;
@@ -377,6 +443,7 @@ function buildGridCarState(params: {
     recoveryTimer: 0,
     stuntCallout: '',
     stuntCalloutTimer: 0,
+    launchGrade: 'none',
 
     lap: 0,
     checkpointMask: 0,
@@ -505,6 +572,8 @@ export class RaceSimulation {
     countdownTick: number | null; // 3, 2, 1, or 0 for GO!
     playerLapCompleted: boolean;
     playerFinished: boolean;
+    playerLaunchGrade: LaunchGrade | null;
+    finalLapTriggered: boolean;
   } {
     const rawArr = Array.isArray(playerInputs) ? playerInputs : [playerInputs];
     // Clone so one-shot shift pulses are consumed on the first 120 Hz substep only
@@ -539,11 +608,22 @@ export class RaceSimulation {
       steps++;
     }
 
+    const playerLapCompleted = this.playerCar.lap > prevPlayerLap && prevPlayerLap >= 1;
+    const playerLaunchGrade: LaunchGrade | null =
+      countdownTick === 0 && !this.config.timeAttack ? this.playerCar.launchGrade : null;
+    const finalLapTriggered =
+      playerLapCompleted &&
+      !this.config.timeAttack &&
+      this.config.laps > 1 &&
+      this.playerCar.lap === this.config.laps;
+
     return {
       steps,
       countdownTick,
-      playerLapCompleted: this.playerCar.lap > prevPlayerLap && prevPlayerLap >= 1,
+      playerLapCompleted,
       playerFinished: !prevPlayerFinished && this.playerCar.finished,
+      playerLaunchGrade,
+      finalLapTriggered,
     };
   }
 
@@ -705,20 +785,15 @@ export class RaceSimulation {
         countdownTick = beat;
       }
 
-      // Allow all human players to rev engines on the starting grid!
-      for (let i = 0; i < this.humanCars.length; i++) {
-        const p = this.humanCars[i];
-        const inp = playerInputs[i] ?? zeroInput;
-        const revTarget = 1800 + inp.throttle * (p.spec.maxRpm * 0.72);
-        p.rpm += (revTarget - p.rpm) * Math.min(1, FIXED_DT * 10);
-        p.steerVisual += (inp.steer - p.steerVisual) * Math.min(1, FIXED_DT * 10);
-      }
+      // Allow all human players to rev engines on the starting grid (timeAttack stays bit-exact 0.6.0)!
+      stepCountdownGridRev(this.humanCars, playerInputs, Boolean(this.config.timeAttack), FIXED_DT);
 
       if (this.countdownSec <= 0) {
         this.phase = 'racing';
         this.countdownSec = 0;
         this.lastCountdownBeat = 0;
         countdownTick = 0; // GO!
+        applyCountdownLaunchBonuses(this.humanCars, Boolean(this.config.timeAttack));
       }
       return countdownTick;
     }

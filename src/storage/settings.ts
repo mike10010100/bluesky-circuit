@@ -23,6 +23,8 @@ export const DEFAULT_SETTINGS: GameSettings = {
   musicVolume: 0.45,
   muted: false,
   cameraShake: true,
+  cornerCallouts: true,
+  proximityRadar: true,
   speedUnit: 'kmh',
   playerTag: 'YOU',
   splitLayout: '2p-horizontal',

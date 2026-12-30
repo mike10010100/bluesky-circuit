@@ -1200,6 +1200,12 @@ function bindSettingsFormEvents(
   body.querySelector<HTMLInputElement>('#set-shake')!.addEventListener('change', (e) => {
     onChange({ cameraShake: (e.target as HTMLInputElement).checked });
   });
+  body.querySelector<HTMLInputElement>('#set-corner-callouts')!.addEventListener('change', (e) => {
+    onChange({ cornerCallouts: (e.target as HTMLInputElement).checked });
+  });
+  body.querySelector<HTMLInputElement>('#set-prox-radar')!.addEventListener('change', (e) => {
+    onChange({ proximityRadar: (e.target as HTMLInputElement).checked });
+  });
   body.querySelector<HTMLInputElement>('#set-haptics')!.addEventListener('change', (e) => {
     onChange({ hapticsEnabled: (e.target as HTMLInputElement).checked });
   });
@@ -1292,6 +1298,8 @@ export function renderSettingsForm(
       ['mph', 'MPH'],
     ])}
     ${renderSettingCheckboxRow('set-shake', 'Camera Shake', settings.cameraShake)}
+    ${renderSettingCheckboxRow('set-corner-callouts', 'Corner & Hazard Callouts (Sega Rally HUD)', settings.cornerCallouts)}
+    ${renderSettingCheckboxRow('set-prox-radar', 'Blind-Spot Proximity Radar', settings.proximityRadar)}
     ${renderSettingCheckboxRow('set-haptics', 'Controller Haptics (DualSense / Gamepad)', settings.hapticsEnabled)}
     <div class="setting-row">
       <label for="set-haptics-str">Controller Rumble Strength (<span data-haptics-pct>${hapticPct}%</span>)</label>

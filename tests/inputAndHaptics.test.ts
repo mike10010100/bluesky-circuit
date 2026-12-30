@@ -154,6 +154,7 @@ function makeCarState(overrides: Partial<CarState> = {}): CarState {
     recoveryTimer: 0,
     stuntCallout: '',
     stuntCalloutTimer: 0,
+    launchGrade: 'none',
     lap: 1,
     checkpointMask: 0,
     totalProgress: 100,
@@ -193,6 +194,8 @@ function makeSettings(overrides: Partial<GameSettings> = {}): GameSettings {
     musicVolume: 0.6,
     muted: false,
     cameraShake: true,
+    cornerCallouts: true,
+    proximityRadar: true,
     speedUnit: 'kmh',
     playerTag: 'RACER',
     splitLayout: '2p-horizontal',
@@ -443,6 +446,31 @@ describe('src/input/bindings — Defaults, presets, persistence, formatting & ga
     expect(rightHanded.autoAccelerate).toBe(false);
     expect(rightHanded.gamepad.steerLeft).toEqual([{ kind: 'axis', index: 2, dir: -1 }]);
     expect(rightHanded.gamepad.steerRight).toEqual([{ kind: 'axis', index: 2, dir: 1 }]);
+    expect(def.keyboard.lookBack).toEqual(['KeyB', 'KeyV']);
+    expect(def.gamepad.lookBack.length).toBe(2);
+    expect(leftHanded.gamepad.lookBack).toContainEqual({ kind: 'button', index: 13 });
+    expect(rightHanded.gamepad.lookBack).toEqual([{ kind: 'button', index: 13 }]);
+    // Backward-compatible merge when saved JSON predates lookBack
+    const legacyJson = JSON.stringify({
+      version: 1,
+      keyboard: { throttle: ['KeyW'] },
+      gamepad: { throttle: [{ kind: 'button', index: 7 }] },
+    });
+    const prevStorage = globalThis.localStorage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: () => legacyJson,
+        setItem: () => {},
+        removeItem: () => {},
+      },
+    });
+    try {
+      const merged = createDefaultBindings();
+      expect(merged.keyboard.lookBack).toEqual(['KeyB', 'KeyV']);
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: prevStorage });
+    }
 
     const backToArcade = applyGamepadPreset(leftHanded, 'arcade-triggers');
     expect(backToArcade.autoAccelerate).toBe(false);

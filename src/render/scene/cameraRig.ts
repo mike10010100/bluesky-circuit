@@ -186,6 +186,52 @@ export class RaceCameraRig {
     extra.smoothAirLag = 0;
   }
 
+  private applyLookBackFirstPerson(
+    slot: PlayerCameraRigState,
+    extra: CameraExtraState,
+    shakeX: number,
+    shakeY: number,
+  ): void {
+    const cam = slot.camera;
+    const eye = this.tmpEye
+      .copy(this.tmpPos)
+      .addScaledVector(this.tmpUp, 1.28)
+      .addScaledVector(this.tmpFwd, -0.35)
+      .addScaledVector(this.tmpRight, shakeX * 0.35)
+      .addScaledVector(this.tmpUp, shakeY * 0.35);
+    const look = this.tmpLook
+      .copy(eye)
+      .addScaledVector(this.tmpFwd, -36)
+      .addScaledVector(this.tmpUp, -1.2);
+    cam.position.copy(eye);
+    cam.up.copy(this.tmpUp);
+    cam.lookAt(look);
+    slot.camInitialized = false;
+    extra.smoothRoll = 0;
+    extra.smoothAirLag = 0;
+  }
+
+  private applyLookBackChase(
+    slot: PlayerCameraRigState,
+    targets: ChaseTargets,
+    shakeX: number,
+    shakeY: number,
+  ): void {
+    const cam = slot.camera;
+    cam.position
+      .copy(this.tmpPos)
+      .addScaledVector(slot.camSmoothFwd, slot.camSmoothBackDist * 0.85)
+      .addScaledVector(this.tmpUp, targets.height * 0.92)
+      .addScaledVector(this.tmpRight, shakeX)
+      .addScaledVector(this.tmpUp, shakeY);
+    cam.up.copy(slot.camSmoothUp);
+    cam.lookAt(
+      this.tmpPos.x - slot.camSmoothFwd.x * 16 + this.tmpUp.x * 1.1,
+      this.tmpPos.y - slot.camSmoothFwd.y * 16 + this.tmpUp.y * 1.1,
+      this.tmpPos.z - slot.camSmoothFwd.z * 16 + this.tmpUp.z * 1.1,
+    );
+  }
+
   private advanceChaseSmoothing(
     slot: PlayerCameraRigState,
     extra: CameraExtraState,
@@ -236,6 +282,7 @@ export class RaceCameraRig {
     timeSec: number,
     allowShake: boolean,
     reducedMotion: boolean,
+    lookBack = false,
   ): void {
     const slot = this.slots[slotIndex];
     const extra = this.extraSlots[slotIndex];
@@ -251,13 +298,22 @@ export class RaceCameraRig {
     const { shakeX, shakeY } = computeCameraShake(car, timeSec, allowShake);
 
     if (mode === 'cockpit' || mode === 'hood') {
-      this.applyFirstPerson(slot, extra, mode, shakeX, shakeY);
+      if (lookBack) {
+        this.applyLookBackFirstPerson(slot, extra, shakeX, shakeY);
+      } else {
+        this.applyFirstPerson(slot, extra, mode, shakeX, shakeY);
+      }
       return;
     }
 
     const targets = computeChaseTargets(car, this.tmpUp.y, mode, reducedMotion);
     const onSteepBank = car.onLoop || this.tmpUp.y < 0.55;
     this.advanceChaseSmoothing(slot, extra, targets, onSteepBank, dt);
+
+    if (lookBack) {
+      this.applyLookBackChase(slot, targets, shakeX, shakeY);
+      return;
+    }
 
     this.tmpCamRight.crossVectors(slot.camSmoothFwd, slot.camSmoothUp).normalize();
     this.tmpRolledUp

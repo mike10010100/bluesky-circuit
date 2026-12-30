@@ -121,6 +121,8 @@ class BlueSkyCircuitApp {
     this.state.settings.cameraMode,
     this.state.settings.cameraMode,
   ];
+  private playerLookBack: boolean[] = [false, false, false, false];
+  private finalLapBannerUntilMs = 0;
   private championship: ChampionshipSession | null = null;
   private finishUnlocks?: FinishUnlocksState;
   private finishHandled = false;
@@ -1017,6 +1019,8 @@ class BlueSkyCircuitApp {
 
     this.sim = nextSim;
     this.playerCameraModes.fill(this.state.settings.cameraMode);
+    this.playerLookBack.fill(false);
+    this.finalLapBannerUntilMs = 0;
     this.isNewBestLap = false;
     this.finishUnlocks = undefined;
     this.activeGhost = null;
@@ -1126,6 +1130,8 @@ class BlueSkyCircuitApp {
     this.activeRefereeSession = anchorInfo.refereeSession;
     this.activeRunAnchor = anchorInfo.anchor;
     this.playerCameraModes.fill(state.settings.cameraMode);
+    this.playerLookBack.fill(false);
+    this.finalLapBannerUntilMs = 0;
     this.isNewBestLap = false;
     this.finishUnlocks = undefined;
     this.activeGhostDeltaMs = null;
@@ -1389,6 +1395,8 @@ class BlueSkyCircuitApp {
       this.isNewBestLap = false;
       this.finishHandled = false;
       this.lapToast = null;
+      this.playerLookBack.fill(false);
+      this.finalLapBannerUntilMs = 0;
       this.state.paused = false;
       this.state.mode = 'race';
       this.raceReady = true;
@@ -1541,6 +1549,9 @@ class BlueSkyCircuitApp {
     if (saved.isNewBest) {
       this.isNewBestLap = true;
       this.state.bestRecords = loadLocalBestRecords();
+      if (sim.config.timeAttack) {
+        this.subsystems.sound?.playNewRecordStinger();
+      }
     }
   }
 
@@ -1555,6 +1566,23 @@ class BlueSkyCircuitApp {
         isGo ? 180 : 65,
         this.state.settings,
       );
+      if (isGo && res.playerLaunchGrade && res.playerLaunchGrade !== 'none') {
+        this.subsystems.sound?.playPerfectStartStinger(res.playerLaunchGrade);
+        if (res.playerLaunchGrade === 'perfect' || res.playerLaunchGrade === 'good') {
+          this.subsystems.haptics?.pulseEvent(
+            0,
+            res.playerLaunchGrade === 'perfect' ? 0.78 : 0.48,
+            0.65,
+            220,
+            this.state.settings,
+          );
+        }
+      }
+    }
+    if (res.finalLapTriggered) {
+      this.finalLapBannerUntilMs = performance.now() + 2100;
+      this.subsystems.sound?.playFinalLapStinger();
+      this.subsystems.haptics?.pulseEvent(0, 0.55, 0.5, 220, this.state.settings);
     }
     if (res.playerLapCompleted || res.playerFinished) {
       this.subsystems.sound?.playLapChime(res.playerFinished);
@@ -1576,6 +1604,9 @@ class BlueSkyCircuitApp {
       sim.humanCars.length,
       this.subsystems.touchControls?.readState(),
     );
+    for (let i = 0; i < this.playerLookBack.length; i++) {
+      this.playerLookBack[i] = Boolean(driverInputs[i]?.lookBack);
+    }
     const recorder = this.ghostRecorder;
     const proofRecorder = this.inputProofRecorder;
     const playerRef = sim.playerCar;
@@ -1627,6 +1658,8 @@ class BlueSkyCircuitApp {
     this.subsystems.hud.update(sim, this.state.settings, {
       isNewBestLap: this.isNewBestLap,
       playerCameraModes: this.playerCameraModes,
+      lookBackActive: !this.replayInspect && this.playerLookBack[0],
+      finalLapBannerActive: nowMs < this.finalLapBannerUntilMs,
       ghostLabel: this.activeGhost?.handle ?? null,
       ghostDeltaMs: this.activeGhostDeltaMs,
       hasRecordedGhost: this.state.latestGhostCode !== null,
@@ -1664,7 +1697,7 @@ class BlueSkyCircuitApp {
       }
     }
 
-    this.subsystems.sound?.updateVehicle(sim.playerCar, this.state.paused);
+    this.subsystems.sound?.updateVehicle(sim.playerCar, this.state.paused, { sim });
     this.subsystems.haptics?.update(
       sim.humanCars,
       this.state.settings,
@@ -1676,6 +1709,7 @@ class BlueSkyCircuitApp {
     );
     this.renderer.renderRace(sim, this.state.paused ? 0 : dt, nowMs, this.state.settings, {
       playerCameraModes: this.playerCameraModes,
+      playerLookBack: this.replayInspect ? undefined : this.playerLookBack,
       activeGhost: this.activeGhost,
       ghostDeltaMs: this.activeGhostDeltaMs,
     });

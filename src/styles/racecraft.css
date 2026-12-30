@@ -1,0 +1,233 @@
+/* Lazy-loaded Racecraft HUD styles (imported only by src/ui/hud.ts to keep entry CSS lean) */
+
+.hud-callout {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 2px solid rgba(56, 189, 248, 0.72);
+  background: rgba(6, 16, 38, 0.84);
+  backdrop-filter: blur(8px);
+  color: #f8fafc;
+  font-style: italic;
+  font-weight: 900;
+  font-size: 0.92rem;
+  letter-spacing: 0.05em;
+  pointer-events: none;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+}
+
+.hud-callout-arrows {
+  font-style: normal;
+  font-size: 1.05rem;
+  letter-spacing: -0.08em;
+}
+
+.hud-callout-dist {
+  font-variant-numeric: tabular-nums;
+  font-style: normal;
+  font-size: 0.74rem;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #e2e8f0;
+}
+
+.hud-callout[data-severity='gentle'] {
+  border-color: rgba(0, 229, 255, 0.75);
+  color: #cffafe;
+}
+
+.hud-callout[data-severity='sharp'] {
+  border-color: rgba(251, 191, 36, 0.88);
+  background: rgba(34, 20, 6, 0.86);
+  color: #fef08a;
+}
+
+.hud-callout[data-severity='hairpin'] {
+  border-color: rgba(255, 77, 90, 0.95);
+  background: rgba(48, 8, 16, 0.9);
+  color: #ffd6da;
+  animation: racecraft-pulse 0.45s ease-in-out infinite alternate;
+}
+
+.hud-callout[data-severity='hazard'] {
+  border-color: rgba(255, 146, 43, 0.95);
+  background: rgba(44, 18, 4, 0.88);
+  color: #ffedd5;
+}
+
+.hud-callout[data-severity='pit'] {
+  border-color: rgba(0, 255, 153, 0.92);
+  background: rgba(4, 34, 24, 0.9);
+  color: #a7f3d0;
+}
+
+.hud-rearview-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 14px;
+  border-radius: 999px;
+  border: 2px solid #ffd43b;
+  background: rgba(8, 22, 48, 0.88);
+  color: #fde68a;
+  font-weight: 900;
+  font-size: 0.78rem;
+  letter-spacing: 0.1em;
+  pointer-events: none;
+  box-shadow: 0 0 18px rgba(255, 212, 59, 0.35);
+}
+
+.hud-radar-wrap {
+  width: 76px;
+  height: 76px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(148, 163, 184, 0.36);
+  background: radial-gradient(circle, rgba(8, 24, 52, 0.78) 0%, rgba(4, 11, 26, 0.9) 100%);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(0.92);
+  transition:
+    opacity 0.18s ease,
+    transform 0.18s ease;
+  align-self: flex-end;
+}
+
+.hud-radar-wrap[data-active='1'] {
+  opacity: 0.94;
+  transform: scale(1);
+}
+
+.hud-radar {
+  display: block;
+  width: 76px;
+  height: 76px;
+}
+
+.hud-prox-edge {
+  position: absolute;
+  top: 30%;
+  height: 40%;
+  width: 16px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.1s linear;
+}
+
+.hud-prox-edge.left {
+  left: 0;
+  background: radial-gradient(
+    ellipse at left center,
+    rgba(255, 166, 0, 0.95) 0%,
+    rgba(255, 60, 0, 0.55) 45%,
+    transparent 78%
+  );
+}
+
+.hud-prox-edge.right {
+  right: 0;
+  background: radial-gradient(
+    ellipse at right center,
+    rgba(255, 166, 0, 0.95) 0%,
+    rgba(255, 60, 0, 0.55) 45%,
+    transparent 78%
+  );
+}
+
+.hud-prox-edge[data-level='crit'].left {
+  background: radial-gradient(
+    ellipse at left center,
+    rgba(255, 42, 68, 0.98) 0%,
+    rgba(255, 30, 60, 0.65) 52%,
+    transparent 80%
+  );
+}
+
+.hud-prox-edge[data-level='crit'].right {
+  background: radial-gradient(
+    ellipse at right center,
+    rgba(255, 42, 68, 0.98) 0%,
+    rgba(255, 30, 60, 0.65) 52%,
+    transparent 80%
+  );
+}
+
+.hud-launch-hint {
+  font-size: 0.66rem;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  text-align: right;
+  color: #7dd3fc;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+  margin-bottom: 3px;
+  pointer-events: none;
+}
+
+.hud-launch-hint[data-state='sweet'] {
+  color: #34d399;
+}
+
+.hud-launch-hint[data-state='over'] {
+  color: #fb7185;
+}
+
+.hud-tach-leds[data-launch='1'] .hud-tach-seg[data-launch-zone='1'] {
+  outline: 1.5px solid rgba(52, 211, 153, 0.82);
+  outline-offset: 0;
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.45);
+}
+
+.hud-tach-leds[data-launch='1'][data-launch-sweet='1'] .hud-tach-seg[data-launch-zone='1'].is-lit {
+  background: #10f99d;
+  box-shadow: 0 0 12px rgba(16, 249, 157, 0.95);
+}
+
+.hud-center-banner.banner-final-lap {
+  color: #ffd43b;
+  text-shadow:
+    0 6px 0 #7c2d12,
+    0 12px 36px rgba(255, 68, 68, 0.65);
+  animation: racecraft-pulse 0.35s ease-in-out infinite alternate;
+}
+
+@keyframes racecraft-pulse {
+  from {
+    transform: scale(1);
+  }
+  to {
+    transform: scale(1.04);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hud-callout[data-severity='hairpin'],
+  .hud-center-banner.banner-final-lap {
+    animation: none;
+  }
+}
+
+@media (pointer: coarse), (max-width: 720px) {
+  .hud-radar-wrap,
+  .hud-launch-hint {
+    display: none !important;
+  }
+
+  .hud-callout {
+    padding: 4px 10px;
+    font-size: 0.74rem;
+    gap: 5px;
+  }
+
+  .hud-callout-dist {
+    font-size: 0.66rem;
+    padding: 1px 5px;
+  }
+
+  .hud-prox-edge {
+    width: 12px;
+  }
+}
