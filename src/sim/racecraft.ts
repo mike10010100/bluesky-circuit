@@ -300,3 +300,53 @@ export function computeProximityContacts(
 
   return { blips: trimmed, leftDanger, rightDanger, rearDanger, active };
 }
+
+export type SectorSplitStatus = 'purple' | 'green' | 'red' | 'neutral';
+
+export interface SectorSplitFeedback {
+  sectorIndex: number; // 0..2
+  label: string; // e.g. "S1 -0.18s" or "S2 +0.09s"
+  status: SectorSplitStatus;
+  deltaMs: number | null;
+}
+
+/**
+ * Pure S1/S2/S3 sector split delta evaluator comparing current checkpoint time against
+ * the active ghost reference and personal best sector splits.
+ */
+export function computeSectorSplitFeedback(
+  sectorIdx: number,
+  currentSectorMs: number,
+  referenceSectorMs: readonly number[] | null | undefined,
+  personalBestSectorMs: readonly number[] | null | undefined,
+): SectorSplitFeedback | null {
+  if (sectorIdx < 0 || sectorIdx > 2 || !Number.isFinite(currentSectorMs) || currentSectorMs <= 0) {
+    return null;
+  }
+  const refMs = referenceSectorMs?.[sectorIdx];
+  const pbMs = personalBestSectorMs?.[sectorIdx];
+  const hasRef = typeof refMs === 'number' && Number.isFinite(refMs) && refMs > 0;
+  const hasPb = typeof pbMs === 'number' && Number.isFinite(pbMs) && pbMs > 0;
+  const sTag = `S${sectorIdx + 1}`;
+
+  if (!hasRef && !hasPb) {
+    return {
+      sectorIndex: sectorIdx,
+      label: `${sTag} ${(currentSectorMs / 1000).toFixed(2)}s`,
+      status: 'neutral',
+      deltaMs: null,
+    };
+  }
+
+  const compareMs = hasRef ? refMs : pbMs!;
+  const deltaMs = Math.round(currentSectorMs - compareMs);
+  const beatsBoth = (!hasRef || currentSectorMs <= refMs) && (!hasPb || currentSectorMs <= pbMs);
+  const status: SectorSplitStatus = beatsBoth ? 'purple' : deltaMs <= 0 ? 'green' : 'red';
+  const sign = deltaMs <= 0 ? '-' : '+';
+  return {
+    sectorIndex: sectorIdx,
+    label: `${sTag} ${sign}${(Math.abs(deltaMs) / 1000).toFixed(2)}s`,
+    status,
+    deltaMs,
+  };
+}

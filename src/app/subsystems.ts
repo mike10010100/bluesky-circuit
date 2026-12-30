@@ -92,6 +92,7 @@ export interface LazySubsystemsHost {
   onP2PReturnLobby: () => void;
   onP2PToggleReady: () => void;
   onP2PLeaveRoom: () => void;
+  onP2PPostSeries: () => Promise<{ ok: boolean; message: string; bskyUrl?: string }>;
   onGamepadNavSuspended: (suspended: boolean) => void;
 }
 
@@ -187,6 +188,7 @@ export class LazySubsystems {
             onP2PReturnLobby: () => this.host.onP2PReturnLobby(),
             onP2PToggleReady: () => this.host.onP2PToggleReady(),
             onP2PLeaveRoom: () => this.host.onP2PLeaveRoom(),
+            onP2PPostSeries: () => this.host.onP2PPostSeries(),
             onToggleReplaySpeed: () => this.host.onToggleReplaySpeed(),
             onRestartReplayInspect: () => this.host.onRestartReplayInspect(),
             onExitReplayInspect: () => this.host.returnToMenu(),
@@ -308,10 +310,21 @@ export class LazySubsystems {
               return { uri: res.uri, track: res.track };
             },
             onPostToBluesky: async (track, shareUrl) => {
+              let cardImageBytes: Uint8Array | undefined;
+              try {
+                const { renderTrackForgeCard } = await import('../ui/shareCards');
+                cardImageBytes = await renderTrackForgeCard({
+                  track,
+                  authorHandle: this.host.auth.getSession()?.handle,
+                });
+              } catch {
+                // Non-fatal: falls back to default OG banner
+              }
               const res = await this.host.auth.postCustomTrackToBluesky({
                 trackName: track.name,
                 tagline: track.tagline,
                 shareUrl,
+                cardImageBytes,
               });
               return { bskyUrl: res.bskyUrl };
             },

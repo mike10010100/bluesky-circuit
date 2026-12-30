@@ -30,6 +30,7 @@ import type {
   TrackDefinition,
 } from '../sim/types';
 import type { AtprotoSessionInfo } from '../storage/atprotoAuth';
+import type { RivalCrownAlert } from '../storage/atprotoLeaderboard';
 import type { DailyChallengeInfo } from '../storage/drandDaily';
 import {
   escapeAttr,
@@ -42,7 +43,7 @@ import {
   sanitizeDataImageUrl,
 } from './format';
 
-export type LeaderboardScope = 'global' | 'following' | 'local';
+export type LeaderboardScope = 'global' | 'following' | 'daily' | 'local';
 
 export interface MenuState {
   activeMode: GameMode;
@@ -76,12 +77,14 @@ export interface MenuState {
   p2pScanning: boolean;
   p2pScanStatus: string | null;
   dailyChallenge: DailyChallengeInfo | null;
+  rivalAlerts?: RivalCrownAlert[];
   statusBanner: string | null;
 }
 
 export interface MenuCallbacks {
   onSelectMode: (mode: GameMode) => void;
   onStartDailyChallenge: () => void;
+  onReclaimRivalCrown?: (record: LapRecord) => void;
   onOpenTrackPicker: () => void;
   onOpenCarPicker: () => void;
   onSelectSplitCar: (slot: number, carId: string) => void;
@@ -237,6 +240,7 @@ function renderTimeAttackConfig(
         <label for="menu-ghost-target">
           <span>RIVAL GHOST</span>
           <select id="menu-ghost-target" name="ghostTarget" data-ghost-target>
+            <option value="rival-pack" ${ghostTarget === 'rival-pack' ? 'selected' : ''}>RIVAL PACK (UP TO 4)</option>
             <option value="gold" ${ghostTarget === 'gold' ? 'selected' : ''}>GOLD PAR (${formatLapTime(activeTrack.parTimesMs.gold)})</option>
             <option value="silver" ${ghostTarget === 'silver' ? 'selected' : ''}>SILVER PAR (${formatLapTime(activeTrack.parTimesMs.silver)})</option>
             <option value="bronze" ${ghostTarget === 'bronze' ? 'selected' : ''}>BRONZE PAR (${formatLapTime(activeTrack.parTimesMs.bronze)})</option>
@@ -633,13 +637,29 @@ function renderDualSenseButton(dualsenseStatus?: DualSenseStatus): string {
   return `<button type="button" class="btn btn-dualsense ${dualsenseStatus.connected ? 'active' : ''}" data-connect-dualsense title="${title}">${label}</button>`;
 }
 
-function renderDailyChallengeChip(dailyChallenge: DailyChallengeInfo | null): string {
+function renderDailyChallengeChip(
+  dailyChallenge: DailyChallengeInfo | null,
+  dailyStreak = 0,
+): string {
   if (!dailyChallenge) return '';
   const badge = dailyChallenge.anchored ? `DRAND #${dailyChallenge.round} ✓` : 'DAILY';
+  const streakPill =
+    dailyStreak > 0 ? `<span class="daily-streak-pill">🔥${dailyStreak}D</span>` : '';
   return `<button type="button" class="daily-chip-btn" data-start-daily title="Play today's drand-anchored Daily Circuit Challenge">
       <span class="daily-badge">${badge}</span>
+      ${streakPill}
       <span class="daily-chip-text">${escapeHtml(dailyChallenge.track.name)} · ${escapeHtml(dailyChallenge.car.name)}</span>
       <span class="daily-chip-go">PLAY →</span>
+    </button>`;
+}
+
+function renderRivalAlertStrip(rivalAlerts?: RivalCrownAlert[]): string {
+  const top = rivalAlerts?.[0];
+  if (!top) return '';
+  const handle = top.rivalHandle.startsWith('@') ? top.rivalHandle : `@${top.rivalHandle}`;
+  return `<button type="button" class="rival-alert-btn" data-reclaim-rival="0" title="Race ${escapeAttr(handle)}'s ghost to reclaim your crown">
+      <span>👑 ${escapeHtml(handle)} took ${escapeHtml(top.trackName)} by -${(top.gapMs / 1000).toFixed(2)}s</span>
+      <strong>RECLAIM →</strong>
     </button>`;
 }
 
@@ -1001,11 +1021,15 @@ export function renderMainMenu(
   `;
   const navHtml = `
     ${renderModeTabsNav(activeMode, p2pSnapshot.role !== 'idle')}
-    ${renderDailyChallengeChip(dailyChallenge)}
+    ${renderDailyChallengeChip(dailyChallenge, saveData.dailyStreak ?? 0)}
   `;
-  const toastHtml = statusBanner
-    ? `<div class="menu-toast" role="status">${escapeHtml(statusBanner)}</div>`
-    : '';
+  const rivalHtml = renderRivalAlertStrip(state.rivalAlerts);
+  const toastHtml = [
+    rivalHtml,
+    statusBanner ? `<div class="menu-toast" role="status">${escapeHtml(statusBanner)}</div>` : '',
+  ]
+    .filter(Boolean)
+    .join('');
   const dockHtml = `
     ${trackHeroHtml}
     ${machineHeroHtml}
@@ -1064,7 +1088,13 @@ export function renderMainMenu(
   }
   if (cache.toastHtml !== toastHtml) {
     const el = shell.querySelector<HTMLElement>('[data-lobby-toast-slot]');
-    if (el) el.innerHTML = toastHtml;
+    if (el) {
+      el.innerHTML = toastHtml;
+      el.querySelector('[data-reclaim-rival]')?.addEventListener('click', () => {
+        const rec = state.rivalAlerts?.[0]?.record;
+        if (rec) callbacks.onReclaimRivalCrown?.(rec);
+      });
+    }
     cache.toastHtml = toastHtml;
   }
   if (cache.dockHtml !== dockHtml) {

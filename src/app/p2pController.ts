@@ -231,8 +231,51 @@ export class P2PController {
       nextTrackName: nextTrack.name,
       seriesRaceCount: this.seriesRaceCount,
       seriesStandings: this.seriesStandings,
+      canPostSeriesToBluesky: this.host.auth.isSignedIn() && this.seriesStandings.length > 0,
       version: this.finishVersion,
     };
+  }
+
+  async postSeriesToBluesky(
+    sim: RaceSimulation | null,
+  ): Promise<{ ok: boolean; message: string; bskyUrl?: string }> {
+    if (!this.p2p?.isActive() || this.seriesStandings.length === 0) {
+      return { ok: false, message: 'Finish a P2P race first to post series standings.' };
+    }
+    if (!this.host.auth.isSignedIn()) {
+      return { ok: false, message: 'Sign in with Bluesky first to post series standings.' };
+    }
+    const snap = this.p2p.getSnapshot();
+    const lastTrack = sim?.config.track ?? this.host.resolveTrackById(snap.config.trackId);
+    const shareUrl = `${window.location.origin}${window.location.pathname}`;
+    let cardImageBytes: Uint8Array | undefined;
+    try {
+      const { renderP2PSeriesPodiumCard } = await import('../ui/shareCards');
+      cardImageBytes = await renderP2PSeriesPodiumCard({
+        roomId: snap.roomId,
+        raceCount: this.seriesRaceCount,
+        lastTrack,
+        standings: this.seriesStandings,
+      });
+    } catch {
+      // Non-fatal: falls back to default OG banner
+    }
+    try {
+      const posted = await this.host.auth.postSeriesPodiumToBluesky({
+        roomId: snap.roomId,
+        raceCount: this.seriesRaceCount,
+        trackName: lastTrack.name,
+        standings: this.seriesStandings,
+        shareUrl,
+        cardImageBytes,
+      });
+      return { ok: true, message: 'Posted!', bskyUrl: posted.bskyUrl };
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : 'Failed posting series podium',
+      };
+    }
   }
 
   startRematchSameTrack(): void {

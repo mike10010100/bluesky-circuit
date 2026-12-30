@@ -63,11 +63,19 @@ function createResilientWebGLRenderer(canvas: HTMLCanvasElement): {
   }
 }
 
-function getGhostAccentHex(handle: string): string {
+function resolveGhostAccentHex(handle: string, explicitAccent?: string): string {
+  if (explicitAccent) return explicitAccent;
   if (handle === 'GOLD PAR') return '#ffd43b';
   if (handle === 'SILVER PAR') return '#cbd5e1';
   if (handle === 'BRONZE PAR') return '#fb923c';
+  if (handle === 'PB' || handle === 'YOU (PB)') return '#34d399';
   return '#00f5ff';
+}
+
+interface GhostRigEntry {
+  key: string;
+  ghost: GhostReplayData;
+  rig: GhostVisualRig;
 }
 
 export class ArcadeRenderer {
@@ -104,8 +112,7 @@ export class ArcadeRenderer {
   private currentTrackScene: BuiltTrackScene | null = null;
   private activeRaceIsNight = false;
   private carRigs: CarVisualRig[] = [];
-  private ghostRig: GhostVisualRig | null = null;
-  private ghostRigKey = '';
+  private ghostRigs: GhostRigEntry[] = [];
 
   private reducedMotion = false;
   private lastLogicalW = 1280;
@@ -350,20 +357,58 @@ export class ArcadeRenderer {
     }
   }
 
+  setGhostCars(
+    entries: ReadonlyArray<{
+      ghost: GhostReplayData;
+      archetype?: ChassisArchetype;
+      accentHex?: string;
+    }>,
+  ): void {
+    const capped = entries.slice(0, 4);
+    const nextKeys = capped.map((e) => {
+      const arch = e.archetype ?? 'formula';
+      const acc = resolveGhostAccentHex(e.ghost.handle, e.accentHex);
+      return `${e.ghost.handle}:${e.ghost.lapMs}:${arch}:${acc}`;
+    });
+    const unchanged =
+      nextKeys.length === this.ghostRigs.length &&
+      nextKeys.every((k, i) => k === this.ghostRigs[i].key);
+    if (unchanged) {
+      for (let i = 0; i < capped.length; i++) {
+        this.ghostRigs[i].ghost = capped[i].ghost;
+      }
+      return;
+    }
+
+    const reusable = new Map<string, GhostRigEntry>();
+    for (const old of this.ghostRigs) reusable.set(old.key, old);
+
+    const nextRigs: GhostRigEntry[] = [];
+    for (let i = 0; i < capped.length; i++) {
+      const key = nextKeys[i];
+      const existing = reusable.get(key);
+      if (existing) {
+        existing.ghost = capped[i].ghost;
+        reusable.delete(key);
+        nextRigs.push(existing);
+      } else {
+        const arch = capped[i].archetype ?? 'formula';
+        const acc = resolveGhostAccentHex(capped[i].ghost.handle, capped[i].accentHex);
+        const rig = buildGhostCarRig(arch, capped[i].ghost.handle, acc);
+        this.raceScene.add(rig.root);
+        nextRigs.push({ key, ghost: capped[i].ghost, rig });
+      }
+    }
+
+    for (const stale of reusable.values()) {
+      this.raceScene.remove(stale.rig.root);
+      stale.rig.dispose();
+    }
+    this.ghostRigs = nextRigs;
+  }
+
   setGhostCar(ghost: GhostReplayData | null, archetype: ChassisArchetype = 'formula'): void {
-    const key = ghost ? `${ghost.handle}:${ghost.lapMs}:${archetype}` : '';
-    if (key === this.ghostRigKey) return;
-    this.ghostRigKey = key;
-    if (this.ghostRig) {
-      this.raceScene.remove(this.ghostRig.root);
-      this.ghostRig.dispose();
-      this.ghostRig = null;
-    }
-    if (ghost) {
-      const accent = getGhostAccentHex(ghost.handle);
-      this.ghostRig = buildGhostCarRig(archetype, ghost.handle, accent);
-      this.raceScene.add(this.ghostRig.root);
-    }
+    this.setGhostCars(ghost ? [{ ghost, archetype }] : []);
   }
 
   private clearRaceScene(): void {
@@ -376,12 +421,11 @@ export class ArcadeRenderer {
       this.raceScene.remove(rig.root);
     }
     this.carRigs = [];
-    if (this.ghostRig) {
-      this.raceScene.remove(this.ghostRig.root);
-      this.ghostRig.dispose();
-      this.ghostRig = null;
-      this.ghostRigKey = '';
+    for (const entry of this.ghostRigs) {
+      this.raceScene.remove(entry.rig.root);
+      entry.rig.dispose();
     }
+    this.ghostRigs = [];
     this.particles.dispose(this.raceScene);
     this.skidmarks.dispose(this.raceScene);
     this.ribbons.dispose(this.raceScene);
@@ -501,18 +545,22 @@ export class ArcadeRenderer {
     this.ribbons.flush();
   }
 
-  private syncTimeAttackGhost(sim: RaceSimulation, activeGhost: GhostReplayData | null): void {
-    if (!this.ghostRig || !activeGhost) return;
+  private syncTimeAttackGhosts(sim: RaceSimulation, fallbackGhost: GhostReplayData | null): void {
+    if (this.ghostRigs.length === 0) return;
     const player = sim.playerCar;
     const ghostVisible = sim.phase !== 'countdown' && player.lap >= 1;
-    this.ghostRig.root.visible = ghostVisible;
-    if (!ghostVisible) return;
-    const ghostElapsedMs = Math.max(
-      0,
-      (sim.raceTimeSec + sim.accumulator - player.lapStartTime) * 1000,
-    );
-    const gPose = sampleGhostAtTime(activeGhost, sim.spline, ghostElapsedMs);
-    updateGhostVisualRig(this.ghostRig, gPose);
+    const ghostElapsedMs = ghostVisible
+      ? Math.max(0, (sim.raceTimeSec + sim.accumulator - player.lapStartTime) * 1000)
+      : 0;
+    for (let i = 0; i < this.ghostRigs.length; i++) {
+      const entry = this.ghostRigs[i];
+      entry.rig.root.visible = ghostVisible;
+      if (!ghostVisible) continue;
+      const gData = entry.ghost ?? fallbackGhost;
+      if (!gData) continue;
+      const gPose = sampleGhostAtTime(gData, sim.spline, ghostElapsedMs);
+      updateGhostVisualRig(entry.rig, gPose);
+    }
   }
 
   private applySplitCockpitVisibility(
@@ -652,7 +700,7 @@ export class ArcadeRenderer {
 
     const humanPoses = sim.humanCars.map((hc) => sim.getInterpolatedPose(hc));
     this.syncRaceCarsAndVfx(sim, dt, nowMs, t, settings, humanPoses, cameraModes, inVR, isNight);
-    this.syncTimeAttackGhost(sim, extras?.activeGhost ?? null);
+    this.syncTimeAttackGhosts(sim, extras?.activeGhost ?? null);
     this.particles.step(dt);
 
     if (inVR) {

@@ -595,20 +595,57 @@ export class AtprotoAuthManager extends SkyGameAtprotoClient {
     return { uri: out.uri, cid: out.cid, record };
   }
 
+  private async buildDynamicEmbedCard(params: {
+    uri: string;
+    title: string;
+    description: string;
+    cardImageBytes?: Uint8Array;
+  }): Promise<Record<string, unknown>> {
+    if (
+      params.cardImageBytes &&
+      params.cardImageBytes.byteLength > 0 &&
+      params.cardImageBytes.byteLength < 950_000
+    ) {
+      try {
+        const thumb = await this.uploadImageBlob(params.cardImageBytes, 'image/jpeg');
+        if (thumb) {
+          return {
+            $type: 'app.bsky.embed.external',
+            external: {
+              uri: params.uri,
+              title: params.title,
+              description: params.description,
+              thumb,
+            },
+          };
+        }
+      } catch {
+        // Fall through to default OG banner embed card
+      }
+    }
+    return this.buildExternalEmbedCard({
+      uri: params.uri,
+      title: params.title,
+      description: params.description,
+    });
+  }
+
   async postChallengeToBluesky(params: {
     trackName: string;
     carName: string;
     lapTimeStr: string;
     shareUrl: string;
+    cardImageBytes?: Uint8Array;
   }): Promise<{ uri: string; cid: string; bskyUrl: string }> {
     const info: AtprotoSessionInfo | null = this.sessionInfo;
     if (!info) throw new Error('Sign in with Bluesky first to post directly');
 
     const { text, facets } = buildBlueskyChallengePost(params);
-    const embed = await this.buildExternalEmbedCard({
+    const embed = await this.buildDynamicEmbedCard({
       uri: params.shareUrl,
       title: `BLUE SKY CIRCUIT · Beat ${params.lapTimeStr} on ${params.trackName}!`,
       description: `Race @${info.handle}'s 20 Hz ghost in the ${params.carName} — instant browser-based 90s arcade racing on ATProto.`,
+      cardImageBytes: params.cardImageBytes,
     });
     return this.createBlueskyFeedPost({
       info,
@@ -623,15 +660,17 @@ export class AtprotoAuthManager extends SkyGameAtprotoClient {
     trackName: string;
     laps: number;
     inviteUrl: string;
+    cardImageBytes?: Uint8Array;
   }): Promise<{ uri: string; cid: string; bskyUrl: string }> {
     const info = this.sessionInfo;
     if (!info) throw new Error('Sign in with Bluesky first to post a live race invite');
 
     const { text, facets } = buildBlueskyRaceInvitePost(params);
-    const embed = await this.buildExternalEmbedCard({
+    const embed = await this.buildDynamicEmbedCard({
       uri: params.inviteUrl,
       title: `LIVE P2P RACE · ${params.trackName} (${params.laps} Laps)`,
       description: `Click to join @${info.handle}'s live browser-to-browser WebRTC grid on Blue Sky Circuit — zero install, zero server!`,
+      cardImageBytes: params.cardImageBytes,
     });
     return this.createBlueskyFeedPost({
       info,
@@ -639,6 +678,40 @@ export class AtprotoAuthManager extends SkyGameAtprotoClient {
       facets,
       embed,
       errorLabel: 'posting live race invite',
+    });
+  }
+
+  async postSeriesPodiumToBluesky(params: {
+    roomId: string;
+    raceCount: number;
+    trackName: string;
+    standings: ReadonlyArray<{ handle: string; points: number; wins: number }>;
+    shareUrl: string;
+    cardImageBytes?: Uint8Array;
+  }): Promise<{ uri: string; cid: string; bskyUrl: string }> {
+    const info = this.sessionInfo;
+    if (!info) throw new Error('Sign in with Bluesky first to post series results');
+
+    const podiumLines = params.standings
+      .slice(0, 3)
+      .map((s, idx) => `${idx + 1}. ${s.handle} (${s.points} pts, ${s.wins}W)`)
+      .join(' · ');
+    const { text, facets } = buildBlueskyLinkPost(
+      `🏁 Room ${params.roomId} P2P Series (${params.raceCount} races) finished on ${params.trackName}!\n${podiumLines}\nRace us live:\n`,
+      params.shareUrl,
+    );
+    const embed = await this.buildDynamicEmbedCard({
+      uri: params.shareUrl,
+      title: `P2P SERIES PODIUM · Room ${params.roomId} (${params.raceCount} Races)`,
+      description: `${podiumLines} — Zero-server WebRTC arcade racing on Blue Sky Circuit!`,
+      cardImageBytes: params.cardImageBytes,
+    });
+    return this.createBlueskyFeedPost({
+      info,
+      text,
+      facets,
+      embed,
+      errorLabel: 'posting P2P series podium to Bluesky',
     });
   }
 
@@ -696,6 +769,7 @@ export class AtprotoAuthManager extends SkyGameAtprotoClient {
     trackName: string;
     tagline: string;
     shareUrl: string;
+    cardImageBytes?: Uint8Array;
   }): Promise<{ uri: string; cid: string; bskyUrl: string }> {
     const info = this.sessionInfo;
     if (!info) throw new Error('Sign in with Bluesky first to share your track');
@@ -713,10 +787,11 @@ export class AtprotoAuthManager extends SkyGameAtprotoClient {
         features: [{ $type: 'app.bsky.richtext.facet#link', uri: params.shareUrl }],
       },
     ];
-    const embed = await this.buildExternalEmbedCard({
+    const embed = await this.buildDynamicEmbedCard({
       uri: params.shareUrl,
       title: `TRACK FORGE · ${params.trackName} by @${info.handle}`,
       description: `${params.tagline} — Click to race this custom stunt track right in your browser on Blue Sky Circuit!`,
+      cardImageBytes: params.cardImageBytes,
     });
 
     return this.createBlueskyFeedPost({

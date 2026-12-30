@@ -98,6 +98,13 @@ export function deserializeSaveData(
       totalRacesCompleted:
         typeof parsed.totalRacesCompleted === 'number' ? parsed.totalRacesCompleted : 0,
       totalWins: typeof parsed.totalWins === 'number' ? parsed.totalWins : 0,
+      ...(typeof parsed.dailyStreak === 'number' ? { dailyStreak: parsed.dailyStreak } : {}),
+      ...(typeof parsed.bestDailyStreak === 'number'
+        ? { bestDailyStreak: parsed.bestDailyStreak }
+        : {}),
+      ...(typeof parsed.lastDailyDateUtc === 'string'
+        ? { lastDailyDateUtc: parsed.lastDailyDateUtc }
+        : {}),
     };
   } catch {
     return defaults;
@@ -121,6 +128,33 @@ export function persistSaveData(data: SaveProgressData): void {
   } catch {
     // Ignore storage quota / private-mode issues
   }
+}
+
+function parseUtcDayNumber(dateUtc: string): number | null {
+  const m = dateUtc.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  return Math.floor(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / 86_400_000);
+}
+
+/**
+ * Pure daily-challenge streak tracker using strict UTC YYYY-MM-DD day arithmetic.
+ */
+export function recordDailyCompletion(prev: SaveProgressData, dateUtc: string): SaveProgressData {
+  const todayNum = parseUtcDayNumber(dateUtc);
+  if (todayNum === null) return prev;
+  const lastStr = prev.lastDailyDateUtc;
+  const lastNum = lastStr ? parseUtcDayNumber(lastStr) : null;
+  if (lastNum === todayNum) return prev;
+
+  const curStreak = prev.dailyStreak ?? 0;
+  const nextStreak = lastNum !== null && todayNum - lastNum === 1 ? curStreak + 1 : 1;
+  const nextBest = Math.max(prev.bestDailyStreak ?? 0, nextStreak);
+  return {
+    ...prev,
+    dailyStreak: nextStreak,
+    bestDailyStreak: nextBest,
+    lastDailyDateUtc: dateUtc,
+  };
 }
 
 /**
