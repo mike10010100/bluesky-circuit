@@ -1,3 +1,4 @@
+import '../styles/racecraft.css';
 import {
   formatGamepadBindingShort,
   formatKeyCode,
@@ -7,7 +8,18 @@ import {
 import { computeSplitViewports } from '../render/splitScreen';
 import type { P2PSeriesEntry } from '../net/protocol';
 import { getPitStripBounds } from '../sim/damage';
-import { RaceSimulation } from '../sim/raceState';
+import {
+  computeProximityContacts,
+  computeUpcomingRacecraftCue,
+  type ProximityRadarState,
+  type RacecraftCallout,
+} from '../sim/racecraft';
+import {
+  LAUNCH_OVERREV_MIN,
+  LAUNCH_SWEET_MAX,
+  LAUNCH_SWEET_MIN,
+  RaceSimulation,
+} from '../sim/raceState';
 import { getActiveSurfaceAtS, RACE_CC_META } from '../sim/surface';
 import type { ActiveSurfaceKind, CameraMode, GameSettings, ParMedal } from '../sim/types';
 import type { ChampionshipSession } from '../storage/saveData';
@@ -79,6 +91,8 @@ export interface HudActions {
 export interface HudUpdateContext {
   isNewBestLap: boolean;
   playerCameraModes: CameraMode[];
+  lookBackActive?: boolean;
+  finalLapBannerActive?: boolean;
   ghostLabel: string | null;
   ghostDeltaMs: number | null;
   hasRecordedGhost: boolean;
@@ -139,11 +153,19 @@ export class RaceHud {
   private camBtnEl!: HTMLButtonElement;
   private ghostBtnEl!: HTMLButtonElement;
   private modeBadgeEl!: HTMLElement;
+  private calloutEl!: HTMLElement;
+  private rearviewBadgeEl!: HTMLElement;
   private lapToastEl!: HTMLElement;
   private centerBannerEl!: HTMLElement;
   private statusChipsEl!: HTMLElement;
   private finishOverlayEl!: HTMLElement;
   private hintsEl!: HTMLElement;
+  private launchHintEl!: HTMLElement;
+  private radarWrapEl!: HTMLElement;
+  private radarCanvas!: HTMLCanvasElement;
+  private radarCtx!: CanvasRenderingContext2D;
+  private proxLeftEl!: HTMLElement;
+  private proxRightEl!: HTMLElement;
   private proofCamEl!: HTMLElement;
   private proofCamMetaEl!: HTMLElement;
   private proofCamHashEl!: HTMLElement;
@@ -164,10 +186,13 @@ export class RaceHud {
 
   private lastCountdownShown = '';
   private lastChipsHtml = '';
+  private lastCalloutKey = '';
   private lastToastKey = '';
   private lastMinimapDrawMs = 0;
+  private lastRadarDrawMs = 0;
   private lastLitTachSegs = -1;
   private lastRedlineShift = false;
+  private lastLaunchMode = '';
   private lastFinishRenderKey = '';
 
   constructor(root: HTMLElement, actions: HudActions) {
@@ -197,6 +222,8 @@ export class RaceHud {
 
         <div class="hud-top-center">
           <div class="hud-mode-badge hidden" data-mode-badge></div>
+          <div class="hud-rearview-badge hidden" data-rearview-badge>◄ REAR VIEW ►</div>
+          <div class="hud-callout hidden" data-callout aria-hidden="true"></div>
           <div class="hud-lap-toast hidden" role="status" data-lap-toast></div>
           <div class="hud-status-chips" data-status-chips></div>
         </div>
@@ -208,7 +235,13 @@ export class RaceHud {
             <button type="button" class="hud-chip-btn" data-pause-btn title="Pause (Esc / P)">PAUSE</button>
           </div>
           <canvas class="hud-minimap" width="148" height="148" aria-label="Track minimap"></canvas>
+          <div class="hud-radar-wrap" data-radar-wrap data-active="0">
+            <canvas class="hud-radar" width="76" height="76" aria-hidden="true"></canvas>
+          </div>
         </div>
+
+        <div class="hud-prox-edge left" data-prox-left aria-hidden="true"></div>
+        <div class="hud-prox-edge right" data-prox-right aria-hidden="true"></div>
 
         <div class="hud-bottom-left" data-hints>
           <span><kbd>W</kbd>/<kbd>↑</kbd> GAS</span>
@@ -248,11 +281,13 @@ export class RaceHud {
         </div>
 
         <div class="hud-bottom-right">
+          <div class="hud-launch-hint hidden" data-launch-hint>REV INTO GREEN FOR BOOST</div>
           <div class="hud-tach-wrap">
             <div class="hud-tach-leds" data-tach>
               ${Array.from({ length: 16 }, (_, idx) => {
                 const band = idx >= 13 ? 'red' : idx >= 10 ? 'gold' : idx >= 5 ? 'cyan' : 'green';
-                return `<i class="hud-tach-seg" data-band="${band}"></i>`;
+                const launchZone = idx >= 10 && idx <= 13 ? ' data-launch-zone="1"' : '';
+                return `<i class="hud-tach-seg" data-band="${band}"${launchZone}></i>`;
               }).join('')}
             </div>
           </div>
@@ -311,11 +346,19 @@ export class RaceHud {
     this.camBtnEl = this.root.querySelector('[data-cam-btn]')!;
     this.ghostBtnEl = this.root.querySelector('[data-ghost-btn]')!;
     this.modeBadgeEl = this.root.querySelector('[data-mode-badge]')!;
+    this.calloutEl = this.root.querySelector('[data-callout]')!;
+    this.rearviewBadgeEl = this.root.querySelector('[data-rearview-badge]')!;
     this.lapToastEl = this.root.querySelector('[data-lap-toast]')!;
     this.centerBannerEl = this.root.querySelector('[data-center-banner]')!;
     this.statusChipsEl = this.root.querySelector('[data-status-chips]')!;
     this.finishOverlayEl = this.root.querySelector('[data-finish]')!;
     this.hintsEl = this.root.querySelector('[data-hints]')!;
+    this.launchHintEl = this.root.querySelector('[data-launch-hint]')!;
+    this.radarWrapEl = this.root.querySelector('[data-radar-wrap]')!;
+    this.radarCanvas = this.root.querySelector('.hud-radar')!;
+    this.radarCtx = this.radarCanvas.getContext('2d')!;
+    this.proxLeftEl = this.root.querySelector('[data-prox-left]')!;
+    this.proxRightEl = this.root.querySelector('[data-prox-right]')!;
     this.proofCamEl = this.root.querySelector('[data-proof-cam]')!;
     this.proofCamMetaEl = this.root.querySelector('[data-pc-meta]')!;
     this.proofCamHashEl = this.root.querySelector('[data-pc-hash]')!;
@@ -449,11 +492,22 @@ export class RaceHud {
     this.lastFinishRenderKey = '';
     this.lastCountdownShown = '';
     this.lastChipsHtml = '';
+    this.lastCalloutKey = '';
     this.lastToastKey = '';
     this.lastMinimapDrawMs = 0;
+    this.lastRadarDrawMs = 0;
     this.lastLitTachSegs = -1;
     this.lastRedlineShift = false;
+    this.lastLaunchMode = '';
     this.tachBarEl.dataset.redline = '0';
+    this.tachBarEl.dataset.launch = '0';
+    this.tachBarEl.dataset.launchSweet = '0';
+    this.launchHintEl.classList.add('hidden');
+    this.calloutEl.classList.add('hidden');
+    this.rearviewBadgeEl.classList.add('hidden');
+    this.radarWrapEl.dataset.active = '0';
+    this.proxLeftEl.style.opacity = '0';
+    this.proxRightEl.style.opacity = '0';
     this.gearEl.dataset.shift = '0';
     this.statusChipsEl.innerHTML = '';
     this.lapToastEl.classList.add('hidden');
@@ -685,6 +739,9 @@ export class RaceHud {
     } else if (sim.raceTimeSec < 1.1) {
       bannerText = 'GO!';
       bannerClass = 'banner-go';
+    } else if (ctx.finalLapBannerActive && sim.phase === 'racing') {
+      bannerText = 'FINAL LAP!';
+      bannerClass = 'banner-final-lap';
     }
 
     if (bannerText !== this.lastCountdownShown) {
@@ -868,6 +925,7 @@ export class RaceHud {
 
     const rpmRatio = Math.max(0, Math.min(1, p.rpm / p.spec.maxRpm));
     this.updateTachometerLeds(rpmRatio);
+    this.updateLaunchZoneHud(sim, rpmRatio);
     this.updateSingleHealthBar(sim);
 
     const driftPct =
@@ -973,14 +1031,152 @@ export class RaceHud {
     }
   }
 
+  private updateLaunchZoneHud(sim: RaceSimulation, rpmRatio: number): void {
+    const active = sim.phase === 'countdown' && !sim.config.timeAttack;
+    if (!active) {
+      if (this.lastLaunchMode !== 'off') {
+        this.lastLaunchMode = 'off';
+        this.tachBarEl.dataset.launch = '0';
+        this.tachBarEl.dataset.launchSweet = '0';
+        this.launchHintEl.classList.add('hidden');
+      }
+      return;
+    }
+    const sweet = rpmRatio >= LAUNCH_SWEET_MIN && rpmRatio <= LAUNCH_SWEET_MAX;
+    const over = rpmRatio > LAUNCH_OVERREV_MIN;
+    const mode = sweet ? 'sweet' : over ? 'over' : 'idle';
+    if (mode === this.lastLaunchMode) return;
+    this.lastLaunchMode = mode;
+    this.tachBarEl.dataset.launch = '1';
+    this.tachBarEl.dataset.launchSweet = sweet ? '1' : '0';
+    this.launchHintEl.classList.remove('hidden');
+    this.launchHintEl.dataset.state = mode;
+    this.launchHintEl.textContent = sweet
+      ? 'SWEET SPOT LOCKED!'
+      : over
+        ? 'OVER-REV! EASE GAS'
+        : 'REV INTO GREEN FOR BOOST';
+  }
+
+  private renderCalloutElement(cue: RacecraftCallout | null): void {
+    const key = cue ? `${cue.kind}:${cue.severity}:${cue.label}:${cue.distanceM}` : '';
+    if (key === this.lastCalloutKey) return;
+    this.lastCalloutKey = key;
+    if (!cue) {
+      this.calloutEl.classList.add('hidden');
+      return;
+    }
+    this.calloutEl.dataset.severity = cue.severity;
+    this.calloutEl.innerHTML = `<span class="hud-callout-arrows">${escapeHtml(cue.arrows)}</span><span>${escapeHtml(cue.label)}</span><span class="hud-callout-dist">${cue.distanceM}M</span>`;
+    this.calloutEl.classList.remove('hidden');
+  }
+
+  private updateCornerCalloutHud(
+    sim: RaceSimulation,
+    settings: GameSettings,
+    ctx: HudUpdateContext,
+  ): void {
+    const hide =
+      !settings.cornerCallouts ||
+      sim.phase !== 'racing' ||
+      Boolean(ctx.replayInspect) ||
+      Boolean(ctx.lookBackActive);
+    if (hide) {
+      this.renderCalloutElement(null);
+      return;
+    }
+    const cue = computeUpcomingRacecraftCue(
+      sim.spline,
+      sim.playerCar,
+      sim.raceTimeSec,
+      Boolean(sim.config.damageEnabled && !sim.config.timeAttack),
+    );
+    this.renderCalloutElement(cue);
+  }
+
+  private drawProximityRadar(radar: ProximityRadarState): void {
+    const ctx = this.radarCtx;
+    const size = this.radarCanvas.width;
+    const mid = size * 0.5;
+    const maxR = 22;
+    const scale = (mid - 6) / maxR;
+    ctx.clearRect(0, 0, size, size);
+
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(mid, mid, 10 * scale, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(mid, mid, 19 * scale, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Player chevron centered
+    ctx.fillStyle = '#ffd43b';
+    ctx.beginPath();
+    ctx.moveTo(mid, mid - 5);
+    ctx.lineTo(mid - 3.5, mid + 4);
+    ctx.lineTo(mid + 3.5, mid + 4);
+    ctx.closePath();
+    ctx.fill();
+
+    for (let i = 0; i < radar.blips.length; i++) {
+      const b = radar.blips[i];
+      const bx = mid + b.relRightM * scale;
+      const by = mid - b.relForwardM * scale;
+      ctx.fillStyle = b.isHuman
+        ? '#00f5ff'
+        : b.danger >= 0.65
+          ? '#ff3b4e'
+          : b.danger >= 0.3
+            ? '#ffb020'
+            : '#f8fafc';
+      ctx.beginPath();
+      ctx.arc(bx, by, b.isHuman ? 4.2 : 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  private updateProximityRadarHud(
+    sim: RaceSimulation,
+    settings: GameSettings,
+    ctx: HudUpdateContext,
+    nowPerf: number,
+  ): void {
+    const show =
+      settings.proximityRadar &&
+      sim.cars.length > 1 &&
+      sim.phase === 'racing' &&
+      !ctx.replayInspect;
+    if (!show) {
+      this.radarWrapEl.dataset.active = '0';
+      this.proxLeftEl.style.opacity = '0';
+      this.proxRightEl.style.opacity = '0';
+      return;
+    }
+    if (nowPerf - this.lastRadarDrawMs <= 38) return;
+    this.lastRadarDrawMs = nowPerf;
+    const radar = computeProximityContacts(sim.playerCar, sim.cars, sim.spline, 22);
+    this.radarWrapEl.dataset.active = radar.active ? '1' : '0';
+    this.proxLeftEl.style.opacity = radar.leftDanger > 0.08 ? radar.leftDanger.toFixed(2) : '0';
+    this.proxRightEl.style.opacity = radar.rightDanger > 0.08 ? radar.rightDanger.toFixed(2) : '0';
+    this.proxLeftEl.dataset.level = radar.leftDanger >= 0.65 ? 'crit' : 'warn';
+    this.proxRightEl.dataset.level = radar.rightDanger >= 0.65 ? 'crit' : 'warn';
+    if (radar.active) {
+      this.drawProximityRadar(radar);
+    }
+  }
+
   private updateSingleHud(
     sim: RaceSimulation,
     settings: GameSettings,
     ctx: HudUpdateContext,
   ): void {
+    this.rearviewBadgeEl.classList.toggle('hidden', !ctx.lookBackActive);
     this.updateSingleTimingAndGhost(sim, ctx);
     this.updateSingleGauges(sim, settings, ctx);
     this.updateSingleOverlayModes(ctx);
+    this.updateCornerCalloutHud(sim, settings, ctx);
     this.updateSingleLapToast(ctx);
     this.updateSingleStatusChips(
       sim.playerCar,
@@ -988,6 +1184,7 @@ export class RaceHud {
     );
 
     const nowPerf = performance.now();
+    this.updateProximityRadarHud(sim, settings, ctx, nowPerf);
     if (nowPerf - this.lastMinimapDrawMs > 38) {
       this.lastMinimapDrawMs = nowPerf;
       this.drawMinimap(sim);

@@ -105,6 +105,12 @@ function setStuntCallout(car: CarState, text: string, durationSec: number): void
   car.stuntCalloutTimer = Math.max(car.stuntCalloutTimer, durationSec);
 }
 
+function tickCalloutTimer(car: CarState, dt: number): void {
+  if (car.stuntCalloutTimer <= 0) return;
+  car.stuntCalloutTimer = Math.max(0, car.stuntCalloutTimer - dt);
+  if (car.stuntCalloutTimer <= 0) car.stuntCallout = '';
+}
+
 function applyStuntBoostPads(
   car: CarState,
   boostPads: NonNullable<TrackStuntFeatures['boostPads']>,
@@ -1107,6 +1113,8 @@ export function stepCarPhysics(
 
   if (hasStunt) {
     evaluateStuntPreStep(car, spline, sample, stuntFeatures, sFrac, dt, raceTimeSec);
+  } else {
+    tickCalloutTimer(car, dt);
   }
 
   // Slipstream & drift boost bonuses

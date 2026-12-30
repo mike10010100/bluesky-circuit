@@ -534,6 +534,7 @@ export class ArcadeRenderer {
     sim: RaceSimulation,
     humanPoses: RacePose[],
     cameraModes: CameraMode[],
+    playerLookBack: boolean[] | undefined,
     settings: GameSettings,
     dt: number,
     t: number,
@@ -558,6 +559,7 @@ export class ArcadeRenderer {
       t,
       settings.cameraShake && !this.reducedMotion,
       this.reducedMotion,
+      Boolean(playerLookBack?.[vp.slot]),
     );
 
     if (humanCount > 1) {
@@ -585,6 +587,7 @@ export class ArcadeRenderer {
     sim: RaceSimulation,
     humanPoses: RacePose[],
     cameraModes: CameraMode[],
+    playerLookBack: boolean[] | undefined,
     settings: GameSettings,
     dt: number,
     t: number,
@@ -604,7 +607,16 @@ export class ArcadeRenderer {
     this.renderer.clear(true, true, true);
 
     for (let v = 0; v < viewports.length; v++) {
-      this.renderSplitViewport(viewports[v], sim, humanPoses, cameraModes, settings, dt, t);
+      this.renderSplitViewport(
+        viewports[v],
+        sim,
+        humanPoses,
+        cameraModes,
+        playerLookBack,
+        settings,
+        dt,
+        t,
+      );
     }
 
     this.renderer.setScissorTest(false);
@@ -624,6 +636,7 @@ export class ArcadeRenderer {
     settings: GameSettings,
     extras?: {
       playerCameraModes?: CameraMode[];
+      playerLookBack?: boolean[];
       activeGhost?: GhostReplayData | null;
       ghostDeltaMs?: number | null;
     },
@@ -661,6 +674,15 @@ export class ArcadeRenderer {
       return;
     }
 
-    this.renderRaceViewportsAndPost(sim, humanPoses, cameraModes, settings, dt, t, isNight);
+    this.renderRaceViewportsAndPost(
+      sim,
+      humanPoses,
+      cameraModes,
+      extras?.playerLookBack,
+      settings,
+      dt,
+      t,
+      isNight,
+    );
   }
 }

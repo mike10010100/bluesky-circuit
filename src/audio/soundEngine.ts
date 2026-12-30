@@ -1,4 +1,7 @@
-import type { CarState, EngineTimbre, GameSettings, TrackThemeId } from '../sim/types';
+import type { RaceSimulation } from '../sim/raceState';
+import type { CarState, EngineTimbre, GameSettings, LaunchGrade, TrackThemeId } from '../sim/types';
+import { getMusicBarData, MUSIC_BASE_BPM, MUSIC_FINAL_LAP_BPM } from './musicTracks';
+import { computePackVoiceTargets, SpatialPackAudioPool } from './packAudio';
 
 /**
  * Rich procedural Web Audio motorsport synthesizer & 90s Sega-style arcade synth-fusion soundtrack.
@@ -14,6 +17,10 @@ export class ArcadeSoundEngine {
   private masterGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
+  private musicFilter: BiquadFilterNode | null = null;
+  private musicTunnelSend: GainNode | null = null;
+  private packPool: SpatialPackAudioPool | null = null;
+  private isMuted = false;
 
   // Multi-layer motorsport engine nodes
   private subOsc: OscillatorNode | null = null;
@@ -37,6 +44,8 @@ export class ArcadeSoundEngine {
   private running = false;
   private musicTimer: number | null = null;
   private musicStep = 0;
+  private nextNoteTime = 0;
+  private musicFinalLap = false;
   private activeTheme: TrackThemeId = 'coastal';
   private activeTimbre: EngineTimbre = 'v10';
   private lastGear = 1;
@@ -69,7 +78,11 @@ export class ArcadeSoundEngine {
 
       this.musicGain = this.ctx.createGain();
       this.musicGain.gain.value = 0.35;
-      this.musicGain.connect(this.masterGain);
+      this.musicFilter = this.ctx.createBiquadFilter();
+      this.musicFilter.type = 'lowpass';
+      this.musicFilter.frequency.value = 18000;
+      this.musicFilter.Q.value = 0.7;
+      this.musicGain.connect(this.musicFilter).connect(this.masterGain);
 
       this.setupNoiseAndVehicleNodes();
     }
@@ -169,6 +182,12 @@ export class ArcadeSoundEngine {
     tunnelFilter.connect(tunnelFeedback).connect(tunnelDelayA);
     tunnelFilter.connect(this.tunnelWetGain).connect(this.sfxGain);
 
+    this.musicTunnelSend = this.ctx.createGain();
+    this.musicTunnelSend.gain.value = 0;
+    this.musicGain?.connect(this.musicTunnelSend).connect(tunnelDelayA);
+
+    this.packPool = new SpatialPackAudioPool(this.ctx, this.sfxGain, 3);
+
     // Turbo spool whine
     this.turboOsc = this.ctx.createOscillator();
     this.turboOsc.type = 'sine';
@@ -217,6 +236,7 @@ export class ArcadeSoundEngine {
   }
 
   applySettings(settings: GameSettings): void {
+    this.isMuted = settings.muted;
     if (!this.ctx || !this.masterGain || !this.sfxGain || !this.musicGain) return;
     const now = this.ctx.currentTime;
     this.masterGain.gain.setTargetAtTime(settings.muted ? 0 : 0.88, now, 0.03);
@@ -229,15 +249,18 @@ export class ArcadeSoundEngine {
     this.activeTimbre = timbre;
     this.activeTheme = theme;
     this.running = true;
+    this.musicFinalLap = false;
     this.lastGear = 1;
     this.shiftCutUntil = 0;
     this.lastBoostActive = false;
+    this.packPool?.resetTracker();
     this.applySettings(settings);
     this.startMusicLoop();
   }
 
   stopRaceAudio(): void {
     this.running = false;
+    this.musicFinalLap = false;
     this.stopMusicLoop();
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
@@ -247,20 +270,23 @@ export class ArcadeSoundEngine {
     this.screechGain?.gain.setTargetAtTime(0, now, 0.05);
     this.windGain?.gain.setTargetAtTime(0, now, 0.05);
     this.scrapeGain?.gain.setTargetAtTime(0, now, 0.05);
+    this.packPool?.silence(now);
   }
 
-  updateVehicle(car: CarState, isPaused: boolean): void {
+  updateVehicle(car: CarState, isPaused: boolean, packCtx?: { sim: RaceSimulation }): void {
     if (!this.ctx || !this.running) return;
     const now = this.ctx.currentTime;
 
     if (isPaused) {
       this.engineGain?.gain.setTargetAtTime(0, now, 0.04);
       this.tunnelWetGain?.gain.setTargetAtTime(0, now, 0.04);
+      this.musicTunnelSend?.gain.setTargetAtTime(0, now, 0.04);
       this.turboGain?.gain.setTargetAtTime(0, now, 0.04);
       this.intakeGain?.gain.setTargetAtTime(0, now, 0.04);
       this.screechGain?.gain.setTargetAtTime(0, now, 0.04);
       this.windGain?.gain.setTargetAtTime(0, now, 0.04);
       this.scrapeGain?.gain.setTargetAtTime(0, now, 0.04);
+      this.packPool?.silence(now);
       return;
     }
 
@@ -329,7 +355,41 @@ export class ArcadeSoundEngine {
     this.engineGain?.gain.setTargetAtTime(engineVol, now, 0.018);
 
     // Live tunnel acoustic reverb swells dramatically inside Underwater Glass, Neon & Rock tunnels!
-    this.tunnelWetGain?.gain.setTargetAtTime((car.inTunnel ?? 0) * 0.68, now, 0.05);
+    const tunnelAmt = car.inTunnel ?? 0;
+    this.tunnelWetGain?.gain.setTargetAtTime(tunnelAmt * 0.68, now, 0.05);
+    this.musicFilter?.frequency.setTargetAtTime(18000 - tunnelAmt * 16100, now, 0.08);
+    this.musicTunnelSend?.gain.setTargetAtTime(tunnelAmt * 0.22, now, 0.08);
+
+    // Update spatialized 3-voice rival pack Doppler engines + Final Lap adaptive tempo flag
+    if (packCtx && this.packPool) {
+      const sim = packCtx.sim;
+      this.musicFinalLap =
+        !sim.config.timeAttack &&
+        sim.config.laps > 1 &&
+        car.lap >= sim.config.laps &&
+        sim.phase === 'racing';
+      const targets = computePackVoiceTargets(
+        car,
+        sim.cars,
+        sim.spline,
+        sim.phase,
+        sim.countdownSec,
+        3,
+      );
+      this.packPool.update(targets, now, this.isMuted);
+      if (sim.phase === 'racing') {
+        const whoosh = this.packPool.detectOvertakeWhoosh(
+          car,
+          sim.cars,
+          sim.spline,
+          sim.raceTimeSec,
+        );
+        if (whoosh) this.playOvertakeWhoosh(whoosh.pan);
+      }
+    } else {
+      this.musicFinalLap = false;
+      this.packPool?.silence(now);
+    }
 
     // Throttle-coupled intake/exhaust air roar (gives physical breath & weight to the engine)
     this.intakeFilter?.frequency.setTargetAtTime(360 + rpmNorm * 1200, now, 0.03);
@@ -433,6 +493,103 @@ export class ArcadeSoundEngine {
       osc.start(t0);
       osc.stop(t0 + 0.3);
     });
+  }
+
+  playPerfectStartStinger(grade: LaunchGrade): void {
+    if (!this.ctx || !this.sfxGain || grade === 'none') return;
+    const now = this.ctx.currentTime;
+    if (grade === 'wheelspin') {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(760, now);
+      osc.frequency.exponentialRampToValueAtTime(280, now + 0.22);
+      g.gain.setValueAtTime(0.14, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      osc.connect(g).connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.25);
+      return;
+    }
+    const notes =
+      grade === 'perfect' ? [440, 554.37, 659.25, 880, 1318.5] : [523.25, 659.25, 783.99];
+    const step = grade === 'perfect' ? 0.045 : 0.065;
+    notes.forEach((freq, idx) => {
+      const osc = this.ctx!.createOscillator();
+      const g = this.ctx!.createGain();
+      osc.type = grade === 'perfect' ? 'sawtooth' : 'triangle';
+      const filt = this.ctx!.createBiquadFilter();
+      filt.type = 'lowpass';
+      filt.frequency.value = grade === 'perfect' ? 3200 : 2200;
+      const t0 = now + idx * step;
+      osc.frequency.setValueAtTime(freq, t0);
+      g.gain.setValueAtTime(grade === 'perfect' ? 0.16 : 0.14, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.28);
+      osc.connect(filt).connect(g).connect(this.sfxGain!);
+      osc.start(t0);
+      osc.stop(t0 + 0.3);
+    });
+  }
+
+  playFinalLapStinger(): void {
+    if (!this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    const fanfare = [587.33, 739.99, 880, 1174.66];
+    fanfare.forEach((freq, idx) => {
+      const osc = this.ctx!.createOscillator();
+      const g = this.ctx!.createGain();
+      osc.type = 'sawtooth';
+      const filt = this.ctx!.createBiquadFilter();
+      filt.type = 'lowpass';
+      filt.frequency.setValueAtTime(3400, now);
+      const t0 = now + idx * 0.075;
+      const dur = idx === fanfare.length - 1 ? 0.42 : 0.18;
+      osc.frequency.setValueAtTime(freq, t0);
+      g.gain.setValueAtTime(0.18, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+      osc.connect(filt).connect(g).connect(this.sfxGain!);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.02);
+    });
+  }
+
+  playNewRecordStinger(): void {
+    if (!this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((freq, idx) => {
+      const osc = this.ctx!.createOscillator();
+      const g = this.ctx!.createGain();
+      osc.type = 'triangle';
+      const t0 = now + idx * 0.06;
+      osc.frequency.setValueAtTime(freq, t0);
+      g.gain.setValueAtTime(0.18, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.34);
+      osc.connect(g).connect(this.sfxGain!);
+      osc.start(t0);
+      osc.stop(t0 + 0.36);
+    });
+  }
+
+  playOvertakeWhoosh(pan: number): void {
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filt = this.ctx.createBiquadFilter();
+    filt.type = 'bandpass';
+    filt.frequency.setValueAtTime(380, now);
+    filt.frequency.exponentialRampToValueAtTime(1600, now + 0.08);
+    filt.frequency.exponentialRampToValueAtTime(420, now + 0.22);
+    filt.Q.value = 1.8;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.14, now + 0.06);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.23);
+    const panner = this.ctx.createStereoPanner();
+    panner.pan.value = Math.max(-0.95, Math.min(0.95, pan));
+    src.connect(filt).connect(g).connect(panner).connect(this.sfxGain);
+    src.start(now);
+    src.stop(now + 0.25);
   }
 
   private playPitRepairPulse(health: number): void {
@@ -738,214 +895,102 @@ export class ArcadeSoundEngine {
     }
   }
 
+  private scheduleMusicStep(now: number, stepIdx: number): void {
+    if (!this.ctx || !this.musicGain) return;
+    const stepInBar = stepIdx % 16;
+    const bar = Math.floor(stepIdx / 16) % 16;
+    const barData = getMusicBarData(this.activeTheme, bar, stepInBar);
+    const transpose = this.musicFinalLap ? barData.finalLapTranspose : 1.0;
+    const bassPattern = [1, 0, 1, 2, 0, 1, 2, 1, 1, 0, 2, 1, 0, 1, 1.5, 2];
+
+    // 1. Punchy arcade drum kit: Kick, Snare, Crisp 16th Hi-hats (double-time energy on Chorus/Final Lap!)
+    if (stepInBar % 4 === 0 || stepInBar === 14) {
+      const kOsc = this.ctx.createOscillator();
+      const kGain = this.ctx.createGain();
+      kOsc.type = 'sine';
+      kOsc.frequency.setValueAtTime(145, now);
+      kOsc.frequency.exponentialRampToValueAtTime(42, now + 0.085);
+      kGain.gain.setValueAtTime(stepInBar === 14 ? 0.18 : 0.28, now);
+      kGain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+      kOsc.connect(kGain).connect(this.musicGain);
+      kOsc.start(now);
+      kOsc.stop(now + 0.11);
+    }
+    if (stepInBar === 4 || stepInBar === 12 || (barData.isTurnaroundBeat && stepInBar % 2 === 0)) {
+      this.playDrumSnare(now);
+    }
+    if (this.musicFinalLap || barData.isChorus || stepInBar % 2 === 0 || stepInBar === 15) {
+      this.playHiHat(now, stepInBar === 2 || stepInBar === 10);
+    }
+
+    // 2. Syncopated octave FM slap-bassline
+    const bMult = bassPattern[stepInBar];
+    if (bMult > 0) {
+      const bOsc = this.ctx.createOscillator();
+      const bFilt = this.ctx.createBiquadFilter();
+      const bGain = this.ctx.createGain();
+      bOsc.type = 'sawtooth';
+      bOsc.frequency.setValueAtTime(barData.bassRoot * bMult * transpose, now);
+      bFilt.type = 'lowpass';
+      bFilt.frequency.setValueAtTime(barData.isChorus ? 1680 : 1400, now);
+      bFilt.frequency.exponentialRampToValueAtTime(260, now + 0.09);
+      bGain.gain.setValueAtTime(0.18, now);
+      bGain.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
+      bOsc.connect(bFilt).connect(bGain).connect(this.musicGain);
+      bOsc.start(now);
+      bOsc.stop(now + 0.1);
+    }
+
+    // 3. Bright 90s polyphonic synth-brass chord stabs (adds octave shimmer on Final Lap!)
+    if (stepInBar === 0 || stepInBar === 6 || stepInBar === 10) {
+      const freqs = barData.chord.map((f) => f * transpose);
+      if (this.musicFinalLap) freqs.push(freqs[0] * 2);
+      this.playBrassStab(now, freqs, stepInBar === 0 ? 0.28 : 0.16);
+    }
+
+    // 4. Detuned dual-osc arcade lead melody (with bar-7 / bar-15 turnaround arpeggios)
+    const leadFreq = barData.leadStepNote * transpose;
+    if (leadFreq > 0) {
+      const lFilt = this.ctx.createBiquadFilter();
+      lFilt.type = 'lowpass';
+      lFilt.frequency.setValueAtTime(barData.isChorus || this.musicFinalLap ? 3900 : 3200, now);
+      const lGain = this.ctx.createGain();
+      lGain.gain.setValueAtTime(0.001, now);
+      lGain.gain.linearRampToValueAtTime(barData.isChorus ? 0.085 : 0.075, now + 0.012);
+      lGain.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
+      lFilt.connect(lGain).connect(this.musicGain);
+
+      for (const detune of [-5, 5]) {
+        const osc = this.ctx.createOscillator();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(leadFreq, now);
+        osc.detune.setValueAtTime(detune, now);
+        osc.connect(lFilt);
+        osc.start(now);
+        osc.stop(now + 0.21);
+      }
+    }
+  }
+
   private startMusicLoop(): void {
     this.stopMusicLoop();
     this.musicStep = 0;
+    this.nextNoteTime = this.ctx ? this.ctx.currentTime + 0.04 : 0;
 
-    // 148 BPM energetic 90s Sega arcade synth-fusion groove (drums + slap-bass + brass chords + lead)
-    const stepMs = (60 / 148 / 4) * 1000;
-
-    // 4-bar progressions per theme (roots in Hz + chord triads + catchy syncopated melody)
-    const themes: Record<
-      TrackThemeId,
-      {
-        chords: number[][];
-        bassRoots: number[];
-        lead: number[];
-      }
-    > = {
-      coastal: {
-        // Uplifting OutRun / Sega Blue-Sky Major 7th fusion (Fmaj7 - G6 - Em7 - Am7)
-        chords: [
-          [349.23, 440.0, 523.25, 659.25],
-          [392.0, 493.88, 587.33, 659.25],
-          [329.63, 392.0, 493.88, 587.33],
-          [220.0, 329.63, 392.0, 523.25],
-        ],
-        bassRoots: [87.31, 98.0, 82.41, 110.0],
-        lead: [
-          659.25, 0, 783.99, 880, 0, 783.99, 659.25, 0, 587.33, 659.25, 783.99, 0, 880, 0, 1046.5,
-          0,
-        ],
-      },
-      alpine: {
-        // Heroic driving D-major / B-minor arcade anthem
-        chords: [
-          [293.66, 369.99, 440.0, 587.33],
-          [246.94, 369.99, 440.0, 493.88],
-          [392.0, 493.88, 587.33, 739.99],
-          [440.0, 554.37, 659.25, 783.99],
-        ],
-        bassRoots: [73.42, 61.74, 98.0, 110.0],
-        lead: [
-          587.33, 0, 739.99, 880, 739.99, 0, 659.25, 587.33, 493.88, 0, 587.33, 739.99, 880, 0,
-          987.77, 880,
-        ],
-      },
-      neotokyo: {
-        // Electric midnight eurobeat / Wangan synthwave (Em - C - D - Bm)
-        chords: [
-          [329.63, 392.0, 493.88],
-          [261.63, 329.63, 392.0],
-          [293.66, 369.99, 440.0],
-          [246.94, 293.66, 369.99],
-        ],
-        bassRoots: [82.41, 65.41, 73.42, 61.74],
-        lead: [
-          659.25, 659.25, 0, 783.99, 987.77, 0, 880, 783.99, 659.25, 0, 587.33, 659.25, 739.99, 0,
-          987.77, 0,
-        ],
-      },
-      europe: {
-        // Golden-hour Mediterranean Grand Prix fusion (Cmaj7 - Am7 - Dm7 - G7)
-        chords: [
-          [261.63, 329.63, 392.0, 493.88],
-          [220.0, 261.63, 329.63, 392.0],
-          [293.66, 349.23, 440.0, 523.25],
-          [392.0, 493.88, 587.33, 698.46],
-        ],
-        bassRoots: [65.41, 110.0, 73.42, 98.0],
-        lead: [
-          523.25, 0, 659.25, 783.99, 0, 880, 783.99, 659.25, 587.33, 0, 698.46, 880, 783.99, 0,
-          987.77, 783.99,
-        ],
-      },
-      americana: {
-        // High-energy Daytona-style sunlit speedway rock (G - F - C - D)
-        chords: [
-          [392.0, 493.88, 587.33],
-          [349.23, 440.0, 523.25],
-          [261.63, 329.63, 392.0],
-          [293.66, 369.99, 440.0],
-        ],
-        bassRoots: [98.0, 87.31, 65.41, 73.42],
-        lead: [
-          783.99, 0, 783.99, 880, 698.46, 0, 659.25, 587.33, 523.25, 659.25, 783.99, 0, 880, 0,
-          987.77, 0,
-        ],
-      },
-      outback: {
-        // Fiery desert sunset synth-rock groove (Dm - Bb - C - A7)
-        chords: [
-          [293.66, 349.23, 440.0],
-          [233.08, 293.66, 349.23],
-          [261.63, 329.63, 392.0],
-          [220.0, 277.18, 329.63, 392.0],
-        ],
-        bassRoots: [73.42, 58.27, 65.41, 55.0],
-        lead: [
-          587.33, 659.25, 698.46, 0, 880, 0, 698.46, 659.25, 587.33, 0, 523.25, 587.33, 659.25, 0,
-          880, 0,
-        ],
-      },
-      frost: {
-        // Crystalline Aurora Borealis arctic synth-fusion (F#m - D - A - E)
-        chords: [
-          [369.99, 440.0, 554.37],
-          [293.66, 369.99, 440.0],
-          [220.0, 277.18, 329.63, 440.0],
-          [329.63, 415.3, 493.88],
-        ],
-        bassRoots: [92.5, 73.42, 110.0, 82.41],
-        lead: [
-          739.99, 0, 880, 1108.73, 0, 987.77, 880, 739.99, 659.25, 0, 739.99, 880, 987.77, 0,
-          1108.73, 0,
-        ],
-      },
-      fantasy: {
-        // Euphoric cyber-skyway arcade finale (B - G#m - E - F#)
-        chords: [
-          [246.94, 311.13, 369.99, 493.88],
-          [207.65, 246.94, 311.13, 415.3],
-          [329.63, 415.3, 493.88, 659.25],
-          [369.99, 466.16, 554.37, 739.99],
-        ],
-        bassRoots: [61.74, 103.83, 82.41, 92.5],
-        lead: [
-          987.77, 0, 1108.73, 1244.51, 0, 1108.73, 987.77, 830.61, 659.25, 739.99, 830.61, 987.77,
-          1108.73, 0, 1479.98, 0,
-        ],
-      },
-    };
-
-    const bassPattern = [1, 0, 1, 2, 0, 1, 2, 1, 1, 0, 2, 1, 0, 1, 1.5, 2];
-
+    // Sample-accurate Web Audio lookahead scheduler (zero setInterval tempo jitter!)
     this.musicTimer = window.setInterval(() => {
       if (!this.ctx || !this.musicGain || !this.running || this.ctx.state !== 'running') return;
-      const now = this.ctx.currentTime;
-      const stepInBar = this.musicStep % 16;
-      const bar = Math.floor(this.musicStep / 16) % 4;
-      this.musicStep++;
-
-      const song = themes[this.activeTheme];
-
-      // 1. Punchy arcade drum kit: Kick (0, 4, 8, 12 + syncopated 14), Snare (4, 12), Crisp 16th Hi-hats
-      if (stepInBar % 4 === 0 || stepInBar === 14) {
-        const kOsc = this.ctx.createOscillator();
-        const kGain = this.ctx.createGain();
-        kOsc.type = 'sine';
-        kOsc.frequency.setValueAtTime(145, now);
-        kOsc.frequency.exponentialRampToValueAtTime(42, now + 0.085);
-        kGain.gain.setValueAtTime(stepInBar === 14 ? 0.18 : 0.28, now);
-        kGain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
-        kOsc.connect(kGain).connect(this.musicGain);
-        kOsc.start(now);
-        kOsc.stop(now + 0.11);
+      const bpm = this.musicFinalLap ? MUSIC_FINAL_LAP_BPM : MUSIC_BASE_BPM;
+      const stepSec = 60 / bpm / 4;
+      if (this.nextNoteTime < this.ctx.currentTime - 0.15) {
+        this.nextNoteTime = this.ctx.currentTime + 0.02;
       }
-      if (stepInBar === 4 || stepInBar === 12) {
-        this.playDrumSnare(now);
+      while (this.nextNoteTime < this.ctx.currentTime + 0.12) {
+        this.scheduleMusicStep(this.nextNoteTime, this.musicStep);
+        this.musicStep++;
+        this.nextNoteTime += stepSec;
       }
-      if (stepInBar % 2 === 0 || stepInBar === 15) {
-        this.playHiHat(now, stepInBar === 2 || stepInBar === 10);
-      }
-
-      // 2. Syncopated octave FM slap-bassline
-      const bMult = bassPattern[stepInBar];
-      if (bMult > 0) {
-        const bFreq = song.bassRoots[bar] * bMult;
-        const bOsc = this.ctx.createOscillator();
-        const bFilt = this.ctx.createBiquadFilter();
-        const bGain = this.ctx.createGain();
-        bOsc.type = 'sawtooth';
-        bOsc.frequency.setValueAtTime(bFreq, now);
-        bFilt.type = 'lowpass';
-        bFilt.frequency.setValueAtTime(1400, now);
-        bFilt.frequency.exponentialRampToValueAtTime(260, now + 0.09);
-        bGain.gain.setValueAtTime(0.18, now);
-        bGain.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
-        bOsc.connect(bFilt).connect(bGain).connect(this.musicGain);
-        bOsc.start(now);
-        bOsc.stop(now + 0.1);
-      }
-
-      // 3. Bright 90s polyphonic synth-brass chord stabs on syncopated beats (0, 6, 10)
-      if (stepInBar === 0 || stepInBar === 6 || stepInBar === 10) {
-        this.playBrassStab(now, song.chords[bar], stepInBar === 0 ? 0.28 : 0.16);
-      }
-
-      // 4. Detuned dual-osc arcade lead melody
-      const leadFreq = song.lead[stepInBar];
-      if (leadFreq > 0) {
-        const lFilt = this.ctx.createBiquadFilter();
-        lFilt.type = 'lowpass';
-        lFilt.frequency.setValueAtTime(3200, now);
-        const lGain = this.ctx.createGain();
-        lGain.gain.setValueAtTime(0.001, now);
-        lGain.gain.linearRampToValueAtTime(0.075, now + 0.012);
-        lGain.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
-        lFilt.connect(lGain).connect(this.musicGain);
-
-        for (const detune of [-5, 5]) {
-          const osc = this.ctx.createOscillator();
-          osc.type = 'sawtooth';
-          osc.frequency.setValueAtTime(leadFreq, now);
-          osc.detune.setValueAtTime(detune, now);
-          osc.connect(lFilt);
-          osc.start(now);
-          osc.stop(now + 0.21);
-        }
-      }
-    }, stepMs);
+    }, 35);
   }
 
   private stopMusicLoop(): void {

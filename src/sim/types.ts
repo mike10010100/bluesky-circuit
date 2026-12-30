@@ -272,6 +272,7 @@ export interface DriverInput {
   drift: boolean;
   shiftUp?: boolean;
   shiftDown?: boolean;
+  lookBack?: boolean;
 }
 
 export interface CarState {
@@ -370,6 +371,7 @@ export interface CarState {
   recoveryTimer: number; // >0 while recovery drone resets car after falling into chasm gap
   stuntCallout: string; // active arcade HUD stunt banner text
   stuntCalloutTimer: number; // remaining seconds to display stuntCallout
+  launchGrade: LaunchGrade; // countdown start launch grade (always 'none' in Time Attack)
 
   // Race timing & progress
   lap: number; // 1-indexed current lap (0 before start line)
@@ -398,6 +400,7 @@ export interface CarState {
 }
 
 export type RacePhase = 'countdown' | 'racing' | 'finished';
+export type LaunchGrade = 'none' | 'good' | 'perfect' | 'wheelspin';
 
 export interface GameSettings {
   cameraMode: CameraMode;
@@ -413,6 +416,8 @@ export interface GameSettings {
   musicVolume: number; // 0..1
   muted: boolean;
   cameraShake: boolean;
+  cornerCallouts: boolean;
+  proximityRadar: boolean;
   speedUnit: 'kmh' | 'mph';
   playerTag: string;
   splitLayout: SplitScreenLayout;

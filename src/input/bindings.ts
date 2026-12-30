@@ -29,6 +29,7 @@ export type GameAction =
   | 'shiftUp'
   | 'shiftDown'
   | 'camera'
+  | 'lookBack'
   | 'pause'
   | 'restart';
 
@@ -74,6 +75,11 @@ export const GAME_ACTIONS: ReadonlyArray<{
     desc: 'Previous gear when Manual Gears is enabled',
   },
   { id: 'camera', label: 'CYCLE CAMERA', desc: 'Switch Chase Far / Close / Hood / Cockpit' },
+  {
+    id: 'lookBack',
+    label: 'LOOK BACK',
+    desc: 'Hold to glance behind your car at rivals & PIT threats',
+  },
   { id: 'pause', label: 'PAUSE / UNPAUSE', desc: 'Open or resume the Pause menu anytime' },
   { id: 'restart', label: 'QUICK RESTART', desc: 'Instant restart from standing grid' },
 ];
@@ -103,6 +109,7 @@ export function createDefaultBindings(): ControlBindings {
       shiftUp: ['KeyE'],
       shiftDown: ['KeyQ'],
       camera: ['KeyC'],
+      lookBack: ['KeyB', 'KeyV'],
       pause: ['Escape', 'KeyP'],
       restart: ['KeyR'],
     },
@@ -128,6 +135,10 @@ export function createDefaultBindings(): ControlBindings {
       shiftUp: [{ kind: 'button', index: 5 }], // R1 / RB
       shiftDown: [{ kind: 'button', index: 4 }], // L1 / LB
       camera: [{ kind: 'button', index: 3 }], // Triangle / Y
+      lookBack: [
+        { kind: 'button', index: 11 }, // R3 click
+        { kind: 'axis', index: 3, dir: 1 }, // Right Stick Down
+      ],
       pause: [
         { kind: 'button', index: 9 }, // Options / Start
         { kind: 'button', index: 17 }, // PS5 DualSense Touchpad Click
@@ -247,6 +258,10 @@ export function applyGamepadPreset(
       ],
       drift: [{ kind: 'button', index: 4 }],
       camera: [{ kind: 'button', index: 10 }],
+      lookBack: [
+        { kind: 'button', index: 11 },
+        { kind: 'button', index: 13 },
+      ],
       pause: [
         { kind: 'button', index: 17 },
         { kind: 'button', index: 8 },
@@ -271,6 +286,7 @@ export function applyGamepadPreset(
       { kind: 'button', index: 1 },
     ],
     camera: [{ kind: 'button', index: 3 }],
+    lookBack: [{ kind: 'button', index: 13 }],
     shiftUp: [{ kind: 'button', index: 11 }],
     shiftDown: [{ kind: 'button', index: 2 }],
     pause: [
@@ -302,6 +318,7 @@ export function applyKeyboardPreset(
         shiftUp: ['KeyE'],
         shiftDown: ['KeyQ'],
         camera: ['KeyC'],
+        lookBack: ['KeyF', 'KeyB'],
         pause: ['Escape', 'Tab'],
         restart: ['KeyR'],
       },
@@ -318,6 +335,7 @@ export function applyKeyboardPreset(
       shiftUp: ['BracketRight', 'PageUp'],
       shiftDown: ['BracketLeft', 'PageDown'],
       camera: ['Enter', 'Slash'],
+      lookBack: ['Period', 'KeyB'],
       pause: ['Escape', 'KeyP'],
       restart: ['Backspace'],
     },

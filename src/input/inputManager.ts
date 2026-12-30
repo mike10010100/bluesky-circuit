@@ -228,7 +228,14 @@ export class InputManager {
   private readSlotKeyboardInput(
     slot: number,
     isSplit: boolean,
-  ): { throttle: number; brake: number; left: number; right: number; drift: boolean } {
+  ): {
+    throttle: number;
+    brake: number;
+    left: number;
+    right: number;
+    drift: boolean;
+    lookBack: boolean;
+  } {
     if (slot === 0) {
       return {
         throttle: Number(this.isAnyKeyDown('throttle', isSplit)),
@@ -236,11 +243,12 @@ export class InputManager {
         left: Number(this.isAnyKeyDown('steerLeft', isSplit)),
         right: Number(this.isAnyKeyDown('steerRight', isSplit)),
         drift: this.isAnyKeyDown('drift', isSplit),
+        lookBack: this.isAnyKeyDown('lookBack', isSplit),
       };
     }
     const slotMap = SPLIT_SLOT_KEYS[slot];
     if (!slotMap) {
-      return { throttle: 0, brake: 0, left: 0, right: 0, drift: false };
+      return { throttle: 0, brake: 0, left: 0, right: 0, drift: false, lookBack: false };
     }
     return {
       throttle: Number(this.keys.has(slotMap.throttle)),
@@ -248,6 +256,7 @@ export class InputManager {
       left: Number(this.keys.has(slotMap.left)),
       right: Number(this.keys.has(slotMap.right)),
       drift: slotMap.drift.some((code) => this.keys.has(code)),
+      lookBack: false,
     };
   }
 
@@ -275,6 +284,9 @@ export class InputManager {
 
     if (!inGuard && isGamepadActionPressed(pad, b.gamepad.drift, dz)) {
       state.drift = true;
+    }
+    if (!inGuard && isGamepadActionPressed(pad, b.gamepad.lookBack, dz)) {
+      state.lookBack = true;
     }
 
     const prev = this.prevActionState[slot] ?? {};
@@ -352,6 +364,7 @@ export class InputManager {
         drift: kb.drift,
         shiftUp: this.shiftUpPending[slot],
         shiftDown: this.shiftDownPending[slot],
+        lookBack: kb.lookBack,
       };
       this.shiftUpPending[slot] = false;
       this.shiftDownPending[slot] = false;
