@@ -872,7 +872,7 @@ export class RaceHud {
       } else {
         this.finishOverlayEl.classList.remove('hidden');
       }
-    } else if (!this.finishOverlayEl.classList.contains('hidden')) {
+    } else if (this.lastFinishRenderKey && !this.finishOverlayEl.classList.contains('hidden')) {
       this.finishOverlayEl.classList.add('hidden');
     }
   }

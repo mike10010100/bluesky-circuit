@@ -140,6 +140,10 @@
   padding: 0 4px;
 }
 
+.viewport-frame:has(.hud-spectate-bar:not(.hidden)) .touch-controls {
+  display: none !important;
+}
+
 .p2p-vote-box {
   margin: 10px 0 6px;
   padding: 10px 12px;

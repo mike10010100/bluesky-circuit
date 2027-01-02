@@ -719,7 +719,7 @@ class BlueSkyCircuitApp {
   }
 
   private willNeedTouchControls(sim: RaceSimulation | null, isReplayInspect: boolean): boolean {
-    if (this.inXR || this.finishHandled || isReplayInspect) return false;
+    if (this.inXR || this.finishHandled || isReplayInspect || this.spectateActive) return false;
     if (sim && (sim.humanCars.length > 1 || sim.phase === 'finished')) return false;
     if (this.state.settings.touchControls === 'on') return true;
     if (this.state.settings.touchControls === 'off') return false;
@@ -1274,12 +1274,14 @@ class BlueSkyCircuitApp {
     if (!active || !this.sim) {
       this.spectateActive = false;
       this.spectateCarIndex = null;
+      this.syncTouchControlsVisibility();
       return;
     }
     const candidates = this.getSpectatableCars(this.sim);
     if (candidates.length === 0) {
       this.spectateActive = false;
       this.spectateCarIndex = null;
+      this.syncTouchControlsVisibility();
       return;
     }
     this.spectateActive = true;
@@ -1289,6 +1291,7 @@ class BlueSkyCircuitApp {
     ) {
       this.spectateCarIndex = candidates[0].index;
     }
+    this.syncTouchControlsVisibility();
   }
 
   private cycleSpectateTarget(delta: number): void {
