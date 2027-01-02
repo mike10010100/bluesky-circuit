@@ -4,7 +4,7 @@ import {
   readJsonBounded,
   stripTrailingSlashes,
 } from '@mike10010100/skygame-atproto/primitives';
-import { ATPROTO_PROFILE_NSID, sanitizeRacerProfile, type RacerProfile } from './racerProfile';
+import { ATPROTO_PROFILE_NSID, sanitizeDriverProfile, type DriverProfile } from './racerProfile';
 
 export interface LiveryPreset {
   id: string;
@@ -73,7 +73,7 @@ export const LIVERY_PRESETS: readonly LiveryPreset[] = [
   },
 ];
 
-export function mergeRacerProfiles(local: RacerProfile, remote: RacerProfile): RacerProfile {
+export function mergeDriverProfiles(local: DriverProfile, remote: DriverProfile): DriverProfile {
   const localTs = local.updatedAt ? Date.parse(local.updatedAt) : 0;
   const remoteTs = remote.updatedAt ? Date.parse(remote.updatedAt) : 0;
   const remoteWins = remoteTs >= localTs && remoteTs > 0;
@@ -81,7 +81,7 @@ export function mergeRacerProfiles(local: RacerProfile, remote: RacerProfile): R
   const secondary = remoteWins ? local : remote;
   return {
     version: 1,
-    raceNumber: primary.raceNumber,
+    carNumber: primary.carNumber,
     tagline: primary.tagline || secondary.tagline,
     ...(primary.favoriteCarId || secondary.favoriteCarId
       ? { favoriteCarId: primary.favoriteCarId ?? secondary.favoriteCarId }
@@ -98,10 +98,10 @@ export function mergeRacerProfiles(local: RacerProfile, remote: RacerProfile): R
  * Fetch a driver's sovereign `com.mike10010100.blueskycircuit.profile` via `listRecords?limit=1`
  * (returns HTTP 200 `{ records: [] }` with zero 404 console noise when no profile exists yet).
  */
-export async function fetchRacerProfileByDid(
+export async function fetchDriverProfileByDid(
   did: string,
   endpoints?: AtprotoEndpoints,
-): Promise<RacerProfile | null> {
+): Promise<DriverProfile | null> {
   if (!did.startsWith('did:')) return null;
   try {
     const pdsUrl = endpoints?.pdsOverrideUrl
@@ -123,7 +123,7 @@ export async function fetchRacerProfileByDid(
       'PDS profile response exceeded safety cap',
     );
     const val = body.records?.[0]?.value;
-    return val && typeof val === 'object' ? sanitizeRacerProfile(val) : null;
+    return val && typeof val === 'object' ? sanitizeDriverProfile(val) : null;
   } catch {
     return null;
   }

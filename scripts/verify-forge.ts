@@ -11,7 +11,7 @@ import { RaceSimulation } from '../src/sim/raceState';
 import { FIXED_DT, type GhostReplayData } from '../src/sim/types';
 import { AtprotoAuthManager, fetchAtUriCustomTrack } from '../src/storage/atprotoAuth';
 import { ATPROTO_PROFILE_NSID } from '../src/storage/racerProfile';
-import { fetchRacerProfileByDid, LIVERY_PRESETS } from '../src/storage/racerProfileSync';
+import { fetchDriverProfileByDid, LIVERY_PRESETS } from '../src/storage/racerProfileSync';
 import { CommunityTrackHub } from '../src/storage/atprotoTracks';
 import {
   ATPROTO_TRACK_NSID,
@@ -359,9 +359,9 @@ async function run(): Promise<void> {
 
     // 5. Sovereign ATProto Racer Profile & Custom Livery PDS round-trip (`com.mike10010100.blueskycircuit.profile/self`)
     const preset = LIVERY_PRESETS[2];
-    const savedProfile = await auth.saveRacerProfile({
+    const savedProfile = await auth.saveDriverProfile({
       version: 1,
-      raceNumber: 94,
+      carNumber: 94,
       tagline: 'Neo-Tokyo Works',
       favoriteCarId: 'vectra-f94',
       customLiveries: {
@@ -369,7 +369,7 @@ async function run(): Promise<void> {
           primary: preset.primary,
           secondary: preset.secondary,
           accent: preset.accent,
-          raceNumber: 94,
+          carNumber: 94,
         },
       },
       updatedAt: new Date().toISOString(),
@@ -378,9 +378,9 @@ async function run(): Promise<void> {
       savedProfile.uri === `at://${creatorDid}/${ATPROTO_PROFILE_NSID}/self`,
       `Unexpected profile URI: ${savedProfile.uri}`,
     );
-    const loadedProfile = await fetchRacerProfileByDid(creatorDid, endpoints);
+    const loadedProfile = await fetchDriverProfileByDid(creatorDid, endpoints);
     assert(loadedProfile !== null, 'Failed fetching racer profile back from PDS');
-    assert(loadedProfile!.raceNumber === 94, `Expected raceNumber 94, got ${loadedProfile!.raceNumber}`);
+    assert(loadedProfile!.carNumber === 94, `Expected carNumber 94, got ${loadedProfile!.carNumber}`);
     assert(loadedProfile!.tagline === 'Neo-Tokyo Works', `Unexpected tagline: ${loadedProfile!.tagline}`);
     assert(
       loadedProfile!.customLiveries['vectra-f94']?.primary === preset.primary,

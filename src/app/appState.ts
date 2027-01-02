@@ -15,7 +15,7 @@ import type {
   TrackSurfaceKind,
 } from '../sim/types';
 import type { RivalCrownAlert } from '../storage/atprotoLeaderboard';
-import { loadLocalRacerProfile, type RacerProfile } from '../storage/racerProfile';
+import { loadLocalDriverProfile, type DriverProfile } from '../storage/racerProfile';
 import { loadSaveData } from '../storage/saveData';
 import { loadLocalBestRecords, loadSettings } from '../storage/settings';
 import type { LeaderboardScope } from '../ui/menus';
@@ -53,7 +53,7 @@ export interface AppRuntimeState {
   statusBanner: string | null;
   lastPublishNotice: { text: string; kind: 'info' | 'ok' | 'err' } | null;
   settings: GameSettings;
-  racerProfile: RacerProfile;
+  racerProfile: DriverProfile;
   saveData: SaveProgressData;
   bestRecords: Record<string, LapRecord>;
   rivalAlerts: RivalCrownAlert[];
@@ -94,7 +94,7 @@ export function createInitialAppState(): AppRuntimeState {
     statusBanner: null,
     lastPublishNotice: null,
     settings,
-    racerProfile: loadLocalRacerProfile(),
+    racerProfile: loadLocalDriverProfile(),
     saveData: loadSaveData(ALL_TRACKS, PROGRESS_CARS),
     bestRecords: loadLocalBestRecords(),
     rivalAlerts: [],

@@ -40,7 +40,7 @@ import { buildAtUriGhostShareUrl, buildGhostShareUrl } from '../storage/ghostCod
 import {
   getEffectiveLiveryForCar,
   type CarLiveryOverride,
-  type RacerProfile,
+  type DriverProfile,
 } from '../storage/racerProfile';
 import { LIVERY_PRESETS } from '../storage/racerProfileSync';
 import { computeTrackChaosRating } from '../storage/trackChaos';
@@ -475,7 +475,7 @@ function renderCarPickerCard(
 
 function renderGarageLiveryBooth(params: {
   selectedCar: CarSpec;
-  racerProfile?: RacerProfile;
+  racerProfile?: DriverProfile;
   atprotoSignedIn?: boolean;
   liveryBoothOpen?: boolean;
   liveryStatus?: { text: string; kind: 'info' | 'ok' | 'err' } | null;
@@ -483,7 +483,7 @@ function renderGarageLiveryBooth(params: {
   const { selectedCar, racerProfile, atprotoSignedIn, liveryBoothOpen, liveryStatus } = params;
   if (!racerProfile) return '';
   const eff = getEffectiveLiveryForCar(selectedCar, racerProfile);
-  const raceNum = eff.raceNumber ?? racerProfile.raceNumber;
+  const carNum = eff.carNumber ?? racerProfile.carNumber;
   const hasCustom = Boolean(racerProfile.customLiveries[selectedCar.id]);
   const presetsHtml = LIVERY_PRESETS.map(
     (p) => `
@@ -500,7 +500,7 @@ function renderGarageLiveryBooth(params: {
     <details class="livery-studio" data-livery-studio ${liveryBoothOpen ? 'open' : ''}>
       <summary class="livery-studio-summary">
         <span class="livery-summary-left">
-          <span>🎨 PAINT BOOTH &amp; PROFILE · ${escapeHtml(selectedCar.name)} #${raceNum}</span>
+          <span>🎨 PAINT BOOTH &amp; PROFILE · ${escapeHtml(selectedCar.name)} #${carNum}</span>
           <span class="livery-swatches-mini">
             <i style="background:${eff.primary}"></i>
             <i style="background:${eff.secondary}"></i>
@@ -515,7 +515,7 @@ function renderGarageLiveryBooth(params: {
           <label class="livery-color-field">PRIMARY <input type="color" value="${escapeAttr(eff.primary)}" data-livery-primary aria-label="Primary paint color" /></label>
           <label class="livery-color-field">TRIM <input type="color" value="${escapeAttr(eff.secondary)}" data-livery-secondary aria-label="Secondary trim color" /></label>
           <label class="livery-color-field">ACCENT <input type="color" value="${escapeAttr(eff.accent)}" data-livery-accent aria-label="Accent color" /></label>
-          <label class="livery-color-field">NO. # <input type="number" class="livery-num-input" min="0" max="999" value="${raceNum}" data-livery-number aria-label="Racing number" /></label>
+          <label class="livery-color-field">NO. # <input type="number" class="livery-num-input" min="0" max="999" value="${carNum}" data-livery-number aria-label="Racing number" /></label>
           <input type="text" class="livery-tagline-input" maxlength="48" placeholder="Team name or racing motto (synced to PDS)…" value="${escapeAttr(racerProfile.tagline)}" data-livery-tagline aria-label="Racer motto or team tagline" />
         </div>
         <div class="livery-presets">${presetsHtml}</div>
@@ -536,12 +536,12 @@ function renderGarageLiveryBooth(params: {
 function bindGarageLiveryBooth(
   body: HTMLElement,
   selectedCar: CarSpec,
-  racerProfile: RacerProfile | undefined,
+  racerProfile: DriverProfile | undefined,
   callbacks: {
     onToggleLiveryBooth?: (open: boolean) => void;
     onUpdateCarLivery?: (carId: string, livery: CarLiveryOverride) => void;
     onResetCarLivery?: (carId: string) => void;
-    onUpdateProfileMeta?: (patch: { raceNumber?: number; tagline?: string }) => void;
+    onUpdateProfileMeta?: (patch: { carNumber?: number; tagline?: string }) => void;
     onSyncProfileToPds?: () => Promise<{ ok: boolean; message: string }>;
   },
 ): void {
@@ -559,9 +559,8 @@ function bindGarageLiveryBooth(
     accent:
       body.querySelector<HTMLInputElement>('[data-livery-accent]')?.value ??
       selectedCar.accentColor,
-    raceNumber: Number(
-      body.querySelector<HTMLInputElement>('[data-livery-number]')?.value ??
-        racerProfile.raceNumber,
+    carNumber: Number(
+      body.querySelector<HTMLInputElement>('[data-livery-number]')?.value ?? racerProfile.carNumber,
     ),
   });
   for (const sel of ['[data-livery-primary]', '[data-livery-secondary]', '[data-livery-accent]']) {
@@ -571,7 +570,7 @@ function bindGarageLiveryBooth(
   }
   body.querySelector<HTMLInputElement>('[data-livery-number]')?.addEventListener('change', (e) => {
     const num = Number((e.target as HTMLInputElement).value);
-    callbacks.onUpdateProfileMeta?.({ raceNumber: num });
+    callbacks.onUpdateProfileMeta?.({ carNumber: num });
   });
   body.querySelector<HTMLInputElement>('[data-livery-tagline]')?.addEventListener('change', (e) => {
     callbacks.onUpdateProfileMeta?.({ tagline: (e.target as HTMLInputElement).value });
@@ -584,7 +583,7 @@ function bindGarageLiveryBooth(
         primary: preset.primary,
         secondary: preset.secondary,
         accent: preset.accent,
-        raceNumber: racerProfile.raceNumber,
+        carNumber: racerProfile.carNumber,
       });
     });
   });
@@ -621,7 +620,7 @@ export function renderCarPickerDialog(
     activeTrack: TrackDefinition;
     speedUnit: 'kmh' | 'mph';
     saveData: SaveProgressData;
-    racerProfile?: RacerProfile;
+    racerProfile?: DriverProfile;
     atprotoSignedIn?: boolean;
     liveryBoothOpen?: boolean;
     liveryStatus?: { text: string; kind: 'info' | 'ok' | 'err' } | null;
@@ -634,7 +633,7 @@ export function renderCarPickerDialog(
     onToggleLiveryBooth?: (open: boolean) => void;
     onUpdateCarLivery?: (carId: string, livery: CarLiveryOverride) => void;
     onResetCarLivery?: (carId: string) => void;
-    onUpdateProfileMeta?: (patch: { raceNumber?: number; tagline?: string }) => void;
+    onUpdateProfileMeta?: (patch: { carNumber?: number; tagline?: string }) => void;
     onSyncProfileToPds?: () => Promise<{ ok: boolean; message: string }>;
   },
 ): void {

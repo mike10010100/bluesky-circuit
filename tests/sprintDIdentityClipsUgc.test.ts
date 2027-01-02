@@ -12,17 +12,17 @@ import {
   applyLiveryToCarSpec,
   ATPROTO_PROFILE_NSID,
   buildCarRigVisualKey,
-  createDefaultRacerProfile,
+  createDefaultDriverProfile,
   getEffectiveLiveryForCar,
   sanitizeCarLiveryOverride,
+  sanitizeCarNumber,
+  sanitizeDriverMotto,
+  sanitizeDriverProfile,
   sanitizeHexColor,
-  sanitizeRaceNumber,
-  sanitizeRacerProfile,
-  sanitizeRacerTagline,
   toAtprotoProfileRecord,
-  type RacerProfile,
+  type DriverProfile,
 } from '../src/storage/racerProfile';
-import { LIVERY_PRESETS, mergeRacerProfiles } from '../src/storage/racerProfileSync';
+import { LIVERY_PRESETS, mergeDriverProfiles } from '../src/storage/racerProfileSync';
 import { computeTrackChaosRating } from '../src/storage/trackChaos';
 import { TRACK_FORGE_TEMPLATES } from '../src/storage/trackForgeTemplates';
 
@@ -32,19 +32,19 @@ describe('Sprint D: Custom Liveries & Sovereign ATProto Racer Profile', () => {
     expect(sanitizeHexColor('javascript:alert(1)', '#112233')).toBe('#112233');
     expect(sanitizeHexColor('#fff', '#112233')).toBe('#112233');
 
-    expect(sanitizeRaceNumber(42)).toBe(42);
-    expect(sanitizeRaceNumber(1234)).toBe(999);
-    expect(sanitizeRaceNumber(-5)).toBe(0);
-    expect(sanitizeRaceNumber('not-a-num', 88)).toBe(88);
+    expect(sanitizeCarNumber(42)).toBe(42);
+    expect(sanitizeCarNumber(1234)).toBe(999);
+    expect(sanitizeCarNumber(-5)).toBe(0);
+    expect(sanitizeCarNumber('not-a-num', 88)).toBe(88);
 
-    expect(sanitizeRacerTagline('  Drift\x00\x07  Kings  \n 94  ')).toBe('Drift Kings 94');
-    expect(sanitizeRacerTagline('A'.repeat(100)).length).toBe(48);
+    expect(sanitizeDriverMotto('  Drift\x00\x07  Kings  \n 94  ')).toBe('Drift Kings 94');
+    expect(sanitizeDriverMotto('A'.repeat(100)).length).toBe(48);
 
     expect(sanitizeCarLiveryOverride({ p: '#ff0055', s: '#ffffff', a: '#00e5ff', n: 27 })).toEqual({
       primary: '#ff0055',
       secondary: '#ffffff',
       accent: '#00e5ff',
-      raceNumber: 27,
+      carNumber: 27,
     });
     expect(
       sanitizeCarLiveryOverride({ primary: 'bad', secondary: '#ffffff', accent: '#000000' }),
@@ -54,13 +54,13 @@ describe('Sprint D: Custom Liveries & Sovereign ATProto Racer Profile', () => {
   it('caps profile liveries, strips unsafe keys, and emits valid ATProto profile records', () => {
     const rawLiveries: Record<string, unknown> = {
       '../bad': { primary: '#111111', secondary: '#222222', accent: '#333333' },
-      'vectra-f94': { primary: '#00a8ff', secondary: '#f8fafc', accent: '#ffd43b', raceNumber: 94 },
+      'vectra-f94': { primary: '#00a8ff', secondary: '#f8fafc', accent: '#ffd43b', carNumber: 94 },
     };
     for (let i = 0; i < 30; i++) {
       rawLiveries[`car-${i}`] = { primary: '#112233', secondary: '#445566', accent: '#778899' };
     }
-    const clean = sanitizeRacerProfile({
-      raceNumber: 94,
+    const clean = sanitizeDriverProfile({
+      carNumber: 94,
       tagline: 'Blue Sky Works Team',
       favoriteCarId: 'vectra-f94',
       customLiveries: rawLiveries,
@@ -73,7 +73,7 @@ describe('Sprint D: Custom Liveries & Sovereign ATProto Racer Profile', () => {
     const record = toAtprotoProfileRecord(clean);
     expect(record.$type).toBe(ATPROTO_PROFILE_NSID);
     expect(record.version).toBe(1);
-    expect(record.raceNumber).toBe(94);
+    expect(record.carNumber).toBe(94);
     expect(record.tagline).toBe('Blue Sky Works Team');
   });
 
@@ -81,16 +81,16 @@ describe('Sprint D: Custom Liveries & Sovereign ATProto Racer Profile', () => {
     expect(SIM_VERSION).toBe('0.6.0');
     const base = PROGRESS_CARS[0];
     const preset = LIVERY_PRESETS[1];
-    const profile: RacerProfile = {
-      ...createDefaultRacerProfile(),
-      raceNumber: 77,
+    const profile: DriverProfile = {
+      ...createDefaultDriverProfile(),
+      carNumber: 77,
       updatedAt: '2027-01-02T14:00:00.000Z',
       customLiveries: {
         [base.id]: {
           primary: preset.primary,
           secondary: preset.secondary,
           accent: preset.accent,
-          raceNumber: 77,
+          carNumber: 77,
         },
       },
     };
@@ -110,26 +110,26 @@ describe('Sprint D: Custom Liveries & Sovereign ATProto Racer Profile', () => {
   });
 
   it('merges local and remote PDS profiles keeping newest timestamp and disjoint liveries', () => {
-    const local: RacerProfile = {
+    const local: DriverProfile = {
       version: 1,
-      raceNumber: 12,
+      carNumber: 12,
       tagline: 'Old Local',
       customLiveries: {
         'corsa-stratos': { primary: '#111111', secondary: '#222222', accent: '#333333' },
       },
       updatedAt: '2027-01-01T10:00:00.000Z',
     };
-    const remote: RacerProfile = {
+    const remote: DriverProfile = {
       version: 1,
-      raceNumber: 99,
+      carNumber: 99,
       tagline: 'New PDS Team',
       customLiveries: {
         'vectra-f94': { primary: '#aa0000', secondary: '#ffffff', accent: '#ffcc00' },
       },
       updatedAt: '2027-01-02T10:00:00.000Z',
     };
-    const merged = mergeRacerProfiles(local, remote);
-    expect(merged.raceNumber).toBe(99);
+    const merged = mergeDriverProfiles(local, remote);
+    expect(merged.carNumber).toBe(99);
     expect(merged.tagline).toBe('New PDS Team');
     expect(merged.customLiveries['vectra-f94']?.primary).toBe('#aa0000');
     expect(merged.customLiveries['corsa-stratos']?.primary).toBe('#111111');

@@ -4,7 +4,7 @@ import type { AtprotoLeaderboardProvider } from '../storage/atprotoLeaderboard';
 import type { CommunityTrackHub } from '../storage/atprotoTracks';
 import { CUSTOM_TRACK_CUP_ID, extractTrackTargetFromHash } from '../storage/customTracks';
 import { extractGhostTargetFromHash } from '../storage/ghostCodec';
-import { saveLocalRacerProfile } from '../storage/racerProfile';
+import { saveLocalDriverProfile } from '../storage/racerProfile';
 import { formatLapTime } from '../ui/format';
 import type { AppRuntimeState } from './appState';
 
@@ -80,13 +80,13 @@ export async function initAtprotoAndJetstream(ctx: DeepLinkContext): Promise<voi
     }
     void refreshRivalAlertsForCtx(ctx);
     void import('../storage/racerProfileSync')
-      .then(async ({ fetchRacerProfileByDid, mergeRacerProfiles }) => {
-        const remote = await fetchRacerProfileByDid(session.did, {
+      .then(async ({ fetchDriverProfileByDid, mergeDriverProfiles }) => {
+        const remote = await fetchDriverProfileByDid(session.did, {
           pdsOverrideUrl: session.pdsUrl,
         });
         if (!remote) return;
-        ctx.state.racerProfile = mergeRacerProfiles(ctx.state.racerProfile, remote);
-        saveLocalRacerProfile(ctx.state.racerProfile);
+        ctx.state.racerProfile = mergeDriverProfiles(ctx.state.racerProfile, remote);
+        saveLocalDriverProfile(ctx.state.racerProfile);
         if (ctx.state.mode === 'menu') ctx.refreshMenu();
       })
       .catch(() => {});

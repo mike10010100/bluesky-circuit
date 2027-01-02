@@ -25,7 +25,7 @@ import {
   ATPROTO_PROFILE_NSID,
   ATPROTO_PROFILE_RKEY,
   toAtprotoProfileRecord,
-  type RacerProfile,
+  type DriverProfile,
 } from './racerProfile';
 
 export {
@@ -813,7 +813,7 @@ export class AtprotoAuthManager extends SkyGameAtprotoClient {
    * Persist the signed-in driver's sovereign `com.mike10010100.blueskycircuit.profile` (rkey: `self`)
    * with custom car liveries, racing number, and team motto directly to their PDS.
    */
-  async saveRacerProfile(profile: RacerProfile): Promise<{ uri: string; cid: string }> {
+  async saveDriverProfile(profile: DriverProfile): Promise<{ uri: string; cid: string }> {
     if (!this.sessionInfo) {
       throw new Error('Sign in with Bluesky first to sync your racer profile to PDS');
     }

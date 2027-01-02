@@ -2,7 +2,7 @@ import type { CarSpec } from '../sim/types';
 
 export const ATPROTO_PROFILE_NSID = 'com.mike10010100.blueskycircuit.profile';
 export const ATPROTO_PROFILE_RKEY = 'self';
-const LOCAL_PROFILE_KEY = 'bsc_racer_profile_v1';
+const LOCAL_PROFILE_KEY = 'bsc_driver_profile_v1';
 const MAX_LIVERIES = 24;
 const MAX_TAGLINE_LEN = 48;
 
@@ -10,12 +10,12 @@ export interface CarLiveryOverride {
   primary: string;
   secondary: string;
   accent: string;
-  raceNumber?: number;
+  carNumber?: number;
 }
 
-export interface RacerProfile {
+export interface DriverProfile {
   version: 1;
-  raceNumber: number;
+  carNumber: number;
   tagline: string;
   favoriteCarId?: string;
   customLiveries: Record<string, CarLiveryOverride>;
@@ -31,18 +31,18 @@ export function sanitizeHexColor(raw: unknown, fallback: string): string {
   return HEX_COLOR_RE.test(trimmed) ? trimmed.toLowerCase() : fallback;
 }
 
-export function sanitizeRaceNumber(raw: unknown, fallback = 7): number {
+export function sanitizeCarNumber(raw: unknown, fallback = 7): number {
   const n = typeof raw === 'number' ? raw : Number(raw);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(0, Math.min(999, Math.floor(n)));
 }
 
-export function sanitizeRacerTagline(raw: unknown): string {
+export function sanitizeDriverMotto(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   let out = '';
   for (let i = 0; i < raw.length; i++) {
-    const code = raw.charCodeAt(i);
-    if (code >= 0x20 && code !== 0x7f) out += raw[i];
+    const chCode = raw.charCodeAt(i);
+    if (chCode >= 0x20 && chCode !== 0x7f) out += raw[i];
   }
   return out.replace(/\s+/g, ' ').trim().slice(0, MAX_TAGLINE_LEN);
 }
@@ -54,20 +54,20 @@ export function sanitizeCarLiveryOverride(raw: unknown): CarLiveryOverride | nul
   const secondary = sanitizeHexColor(obj.secondary ?? obj.s, '');
   const accent = sanitizeHexColor(obj.accent ?? obj.a, '');
   if (!primary || !secondary || !accent) return null;
-  const numRaw = obj.raceNumber ?? obj.n;
+  const numRaw = obj.carNumber ?? obj.n;
   const hasNum = numRaw !== undefined && numRaw !== null && numRaw !== '';
   return {
     primary,
     secondary,
     accent,
-    ...(hasNum ? { raceNumber: sanitizeRaceNumber(numRaw, 7) } : {}),
+    ...(hasNum ? { carNumber: sanitizeCarNumber(numRaw, 7) } : {}),
   };
 }
 
-export function createDefaultRacerProfile(): RacerProfile {
+export function createDefaultDriverProfile(): DriverProfile {
   return {
     version: 1,
-    raceNumber: 7,
+    carNumber: 7,
     tagline: '',
     customLiveries: {},
     updatedAt: '',
@@ -97,8 +97,8 @@ function sanitizeLiveriesMap(raw: unknown): Record<string, CarLiveryOverride> {
   return customLiveries;
 }
 
-export function sanitizeRacerProfile(raw: unknown): RacerProfile {
-  const base = createDefaultRacerProfile();
+export function sanitizeDriverProfile(raw: unknown): DriverProfile {
+  const base = createDefaultDriverProfile();
   if (!raw || typeof raw !== 'object') return base;
   const obj = raw as Record<string, unknown>;
   const fav =
@@ -107,8 +107,8 @@ export function sanitizeRacerProfile(raw: unknown): RacerProfile {
       : undefined;
   return {
     version: 1,
-    raceNumber: sanitizeRaceNumber(obj.raceNumber, base.raceNumber),
-    tagline: sanitizeRacerTagline(obj.tagline),
+    carNumber: sanitizeCarNumber(obj.carNumber, base.carNumber),
+    tagline: sanitizeDriverMotto(obj.tagline),
     ...(fav ? { favoriteCarId: fav } : {}),
     customLiveries: sanitizeLiveriesMap(obj.customLiveries),
     updatedAt: sanitizeUpdatedAt(obj.updatedAt),
@@ -125,13 +125,13 @@ export function applyDirectLiveryToCarSpec(
     primaryColor: livery.primary,
     secondaryColor: livery.secondary,
     accentColor: livery.accent,
-    number: livery.raceNumber !== undefined ? livery.raceNumber : spec.number,
+    number: livery.carNumber !== undefined ? livery.carNumber : spec.number,
   };
 }
 
 export function applyLiveryToCarSpec(
   spec: CarSpec,
-  profile: RacerProfile | null | undefined,
+  profile: DriverProfile | null | undefined,
 ): CarSpec {
   if (!profile) return spec;
   const custom = profile.customLiveries[spec.id];
@@ -141,13 +141,13 @@ export function applyLiveryToCarSpec(
       primaryColor: custom.primary,
       secondaryColor: custom.secondary,
       accentColor: custom.accent,
-      number: custom.raceNumber !== undefined ? custom.raceNumber : profile.raceNumber,
+      number: custom.carNumber !== undefined ? custom.carNumber : profile.carNumber,
     };
   }
-  if (profile.updatedAt && profile.raceNumber !== spec.number) {
+  if (profile.updatedAt && profile.carNumber !== spec.number) {
     return {
       ...spec,
-      number: profile.raceNumber,
+      number: profile.carNumber,
     };
   }
   return spec;
@@ -155,7 +155,7 @@ export function applyLiveryToCarSpec(
 
 export function getEffectiveLiveryForCar(
   spec: CarSpec,
-  profile: RacerProfile | null | undefined,
+  profile: DriverProfile | null | undefined,
 ): CarLiveryOverride {
   const custom = profile?.customLiveries[spec.id];
   if (custom) {
@@ -163,14 +163,14 @@ export function getEffectiveLiveryForCar(
       primary: custom.primary,
       secondary: custom.secondary,
       accent: custom.accent,
-      raceNumber: custom.raceNumber !== undefined ? custom.raceNumber : profile?.raceNumber,
+      carNumber: custom.carNumber !== undefined ? custom.carNumber : profile?.carNumber,
     };
   }
   return {
     primary: spec.primaryColor,
     secondary: spec.secondaryColor,
     accent: spec.accentColor,
-    raceNumber: profile?.updatedAt ? profile.raceNumber : spec.number,
+    carNumber: profile?.updatedAt ? profile.carNumber : spec.number,
   };
 }
 
@@ -178,13 +178,13 @@ export function buildCarRigVisualKey(spec: CarSpec): string {
   return `${spec.id}:${spec.primaryColor}:${spec.secondaryColor}:${spec.accentColor}:${spec.number}`;
 }
 
-export function toAtprotoProfileRecord(profile: RacerProfile): Record<string, unknown> {
-  const clean = sanitizeRacerProfile(profile);
+export function toAtprotoProfileRecord(profile: DriverProfile): Record<string, unknown> {
+  const clean = sanitizeDriverProfile(profile);
   const updatedAt = clean.updatedAt || new Date().toISOString();
   return {
     $type: ATPROTO_PROFILE_NSID,
     version: 1,
-    raceNumber: clean.raceNumber,
+    carNumber: clean.carNumber,
     tagline: clean.tagline,
     ...(clean.favoriteCarId ? { favoriteCarId: clean.favoriteCarId } : {}),
     customLiveries: clean.customLiveries,
@@ -192,21 +192,21 @@ export function toAtprotoProfileRecord(profile: RacerProfile): Record<string, un
   };
 }
 
-export function loadLocalRacerProfile(): RacerProfile {
+export function loadLocalDriverProfile(): DriverProfile {
   try {
     const raw =
       typeof localStorage !== 'undefined' ? localStorage.getItem(LOCAL_PROFILE_KEY) : null;
-    if (!raw) return createDefaultRacerProfile();
-    return sanitizeRacerProfile(JSON.parse(raw));
+    if (!raw) return createDefaultDriverProfile();
+    return sanitizeDriverProfile(JSON.parse(raw));
   } catch {
-    return createDefaultRacerProfile();
+    return createDefaultDriverProfile();
   }
 }
 
-export function saveLocalRacerProfile(profile: RacerProfile): void {
+export function saveLocalDriverProfile(profile: DriverProfile): void {
   try {
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(sanitizeRacerProfile(profile)));
+      localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(sanitizeDriverProfile(profile)));
     }
   } catch {
     // Ignore storage quota / private-mode issues

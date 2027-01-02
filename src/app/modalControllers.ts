@@ -21,12 +21,12 @@ import { extractGhostTargetFromHash } from '../storage/ghostCodec';
 import {
   applyLiveryToCarSpec,
   sanitizeCarLiveryOverride,
-  sanitizeRaceNumber,
-  sanitizeRacerTagline,
+  sanitizeCarNumber,
+  sanitizeDriverMotto,
   type CarLiveryOverride,
-  type RacerProfile,
+  type DriverProfile,
 } from '../storage/racerProfile';
-import { fetchRacerProfileByDid, mergeRacerProfiles } from '../storage/racerProfileSync';
+import { fetchDriverProfileByDid, mergeDriverProfiles } from '../storage/racerProfileSync';
 import type { ControlsDialogTab } from '../ui/controlsDialog';
 import * as dialogs from '../ui/dialogs';
 import { formatLapTime } from '../ui/format';
@@ -42,7 +42,7 @@ export interface ModalDialogsHost {
   leaderboard: AtprotoLeaderboardProvider;
   trackHub: CommunityTrackHub;
   updateSettings: (patch: Partial<GameSettings>) => void;
-  updateRacerProfile: (next: RacerProfile, invalidatedCarId?: string) => void;
+  updateRacerProfile: (next: DriverProfile, invalidatedCarId?: string) => void;
   getDualSenseStatus: () => DualSenseStatus;
   getPendingLapSave: () => Promise<void> | null;
   getCurrentSimTrackId: () => string | undefined;
@@ -263,7 +263,7 @@ export class ModalDialogsController {
           onUpdateCarLivery: (carId, livery: CarLiveryOverride) => {
             const clean = sanitizeCarLiveryOverride(livery);
             if (!clean) return;
-            const next: RacerProfile = {
+            const next: DriverProfile = {
               ...state.racerProfile,
               favoriteCarId: carId,
               customLiveries: { ...state.racerProfile.customLiveries, [carId]: clean },
@@ -276,7 +276,7 @@ export class ModalDialogsController {
           onResetCarLivery: (carId) => {
             const rest = { ...state.racerProfile.customLiveries };
             delete rest[carId];
-            const next: RacerProfile = {
+            const next: DriverProfile = {
               ...state.racerProfile,
               customLiveries: rest,
               updatedAt: new Date().toISOString(),
@@ -287,21 +287,21 @@ export class ModalDialogsController {
           },
           onUpdateProfileMeta: (patch) => {
             const nextNum =
-              patch.raceNumber !== undefined
-                ? sanitizeRaceNumber(patch.raceNumber, state.racerProfile.raceNumber)
-                : state.racerProfile.raceNumber;
+              patch.carNumber !== undefined
+                ? sanitizeCarNumber(patch.carNumber, state.racerProfile.carNumber)
+                : state.racerProfile.carNumber;
             const nextTag =
               patch.tagline !== undefined
-                ? sanitizeRacerTagline(patch.tagline)
+                ? sanitizeDriverMotto(patch.tagline)
                 : state.racerProfile.tagline;
             const nextLiveries = { ...state.racerProfile.customLiveries };
             const curCustom = nextLiveries[state.selectedCarId];
-            if (curCustom && patch.raceNumber !== undefined) {
-              nextLiveries[state.selectedCarId] = { ...curCustom, raceNumber: nextNum };
+            if (curCustom && patch.carNumber !== undefined) {
+              nextLiveries[state.selectedCarId] = { ...curCustom, carNumber: nextNum };
             }
-            const next: RacerProfile = {
+            const next: DriverProfile = {
               ...state.racerProfile,
-              raceNumber: nextNum,
+              carNumber: nextNum,
               tagline: nextTag,
               customLiveries: nextLiveries,
               updatedAt: new Date().toISOString(),
@@ -309,7 +309,7 @@ export class ModalDialogsController {
             this.liveryStatus = { text: `Profile updated (#${nextNum}).`, kind: 'ok' };
             this.host.updateRacerProfile(
               next,
-              patch.raceNumber !== undefined ? undefined : state.selectedCarId,
+              patch.carNumber !== undefined ? undefined : state.selectedCarId,
             );
             render();
           },
@@ -320,7 +320,7 @@ export class ModalDialogsController {
               return { ok: false, message: 'Sign in with Bluesky first to sync your PDS profile.' };
             }
             try {
-              const out = await this.host.auth.saveRacerProfile(state.racerProfile);
+              const out = await this.host.auth.saveDriverProfile(state.racerProfile);
               const msg = `Synced to PDS (${out.uri.slice(0, 42)}…)!`;
               this.liveryStatus = { text: msg, kind: 'ok' };
               return { ok: true, message: msg };
@@ -357,10 +357,10 @@ export class ModalDialogsController {
           onAppPassSignIn: async (handle, appPass, remember) => {
             const info = await this.host.auth.signInWithAppPassword(handle, appPass, remember);
             state.statusBanner = `SIGNED IN AS @${info.handle} · SOVEREIGN PDS CONNECTED`;
-            void fetchRacerProfileByDid(info.did, { pdsOverrideUrl: info.pdsUrl })
+            void fetchDriverProfileByDid(info.did, { pdsOverrideUrl: info.pdsUrl })
               .then((remote) => {
                 if (!remote) return;
-                this.host.updateRacerProfile(mergeRacerProfiles(state.racerProfile, remote));
+                this.host.updateRacerProfile(mergeDriverProfiles(state.racerProfile, remote));
               })
               .catch(() => {});
             render();

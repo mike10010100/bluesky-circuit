@@ -45,8 +45,8 @@ import { AtprotoAuthManager } from './storage/atprotoAuth';
 import {
   applyDirectLiveryToCarSpec,
   applyLiveryToCarSpec,
-  saveLocalRacerProfile,
-  type RacerProfile,
+  saveLocalDriverProfile,
+  type DriverProfile,
 } from './storage/racerProfile';
 import {
   AtprotoLeaderboardProvider,
@@ -536,9 +536,9 @@ class BlueSkyCircuitApp {
     return applyLiveryToCarSpec(base, this.state.racerProfile);
   }
 
-  private updateRacerProfile(next: RacerProfile, invalidatedCarId?: string): void {
+  private updateRacerProfile(next: DriverProfile, invalidatedCarId?: string): void {
     this.state.racerProfile = next;
-    saveLocalRacerProfile(next);
+    saveLocalDriverProfile(next);
     this.renderer?.invalidateCarThumbnail(invalidatedCarId);
     this.p2pCtrl?.updateLocalCarIfActive(this.state.selectedCarId);
     if (this.state.mode === 'menu') this.refreshMenu();
