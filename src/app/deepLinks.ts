@@ -4,6 +4,7 @@ import type { AtprotoLeaderboardProvider } from '../storage/atprotoLeaderboard';
 import type { CommunityTrackHub } from '../storage/atprotoTracks';
 import { CUSTOM_TRACK_CUP_ID, extractTrackTargetFromHash } from '../storage/customTracks';
 import { extractGhostTargetFromHash } from '../storage/ghostCodec';
+import { saveLocalDriverProfile } from '../storage/racerProfile';
 import { formatLapTime } from '../ui/format';
 import type { AppRuntimeState } from './appState';
 
@@ -78,6 +79,17 @@ export async function initAtprotoAndJetstream(ctx: DeepLinkContext): Promise<voi
       void ctx.joinP2PInput(uri);
     }
     void refreshRivalAlertsForCtx(ctx);
+    void import('../storage/racerProfileSync')
+      .then(async ({ fetchDriverProfileByDid, mergeDriverProfiles }) => {
+        const remote = await fetchDriverProfileByDid(session.did, {
+          pdsOverrideUrl: session.pdsUrl,
+        });
+        if (!remote) return;
+        ctx.state.racerProfile = mergeDriverProfiles(ctx.state.racerProfile, remote);
+        saveLocalDriverProfile(ctx.state.racerProfile);
+        if (ctx.state.mode === 'menu') ctx.refreshMenu();
+      })
+      .catch(() => {});
   }
   if (ctx.state.mode === 'menu') ctx.refreshMenu();
 

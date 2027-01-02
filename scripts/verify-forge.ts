@@ -9,10 +9,9 @@ import {
 } from '../src/sim/inputProof';
 import { RaceSimulation } from '../src/sim/raceState';
 import { FIXED_DT, type GhostReplayData } from '../src/sim/types';
-import {
-  AtprotoAuthManager,
-  fetchAtUriCustomTrack,
-} from '../src/storage/atprotoAuth';
+import { AtprotoAuthManager, fetchAtUriCustomTrack } from '../src/storage/atprotoAuth';
+import { ATPROTO_PROFILE_NSID } from '../src/storage/racerProfile';
+import { fetchDriverProfileByDid, LIVERY_PRESETS } from '../src/storage/racerProfileSync';
 import { CommunityTrackHub } from '../src/storage/atprotoTracks';
 import {
   ATPROTO_TRACK_NSID,
@@ -257,7 +256,21 @@ async function run(): Promise<void> {
       const rkey = `3n5tr${Date.now().toString(36)}`;
       const uri = `at://${body.repo}/${body.collection}/${rkey}`;
       const cid = `bafytrack${rkey}`;
-      storedRecords.set(`${body.repo}/${rkey}`, { uri, cid, value: body.record });
+      storedRecords.set(`${body.repo}/${body.collection}/${rkey}`, { uri, cid, value: body.record });
+      return json(200, { uri, cid });
+    }
+    if (u.pathname === '/xrpc/com.atproto.repo.putRecord' && req.method === 'POST') {
+      const chunks: Buffer[] = [];
+      for await (const ch of req) chunks.push(ch as Buffer);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        repo: string;
+        collection: string;
+        rkey: string;
+        record: Record<string, unknown>;
+      };
+      const uri = `at://${body.repo}/${body.collection}/${body.rkey}`;
+      const cid = `bafyprof${Date.now().toString(36)}`;
+      storedRecords.set(`${body.repo}/${body.collection}/${body.rkey}`, { uri, cid, value: body.record });
       return json(200, { uri, cid });
     }
     if (u.pathname === '/xrpc/com.atproto.sync.listReposByCollection') {
@@ -265,13 +278,17 @@ async function run(): Promise<void> {
     }
     if (u.pathname === '/xrpc/com.atproto.repo.listRecords') {
       const repo = u.searchParams.get('repo') ?? '';
-      const recs = Array.from(storedRecords.values()).filter((r) => r.uri.startsWith(`at://${repo}/`));
+      const col = u.searchParams.get('collection') ?? '';
+      const prefix = col ? `at://${repo}/${col}/` : `at://${repo}/`;
+      const recs = Array.from(storedRecords.values()).filter((r) => r.uri.startsWith(prefix));
       return json(200, { records: recs });
     }
     if (u.pathname === '/xrpc/com.atproto.repo.getRecord') {
       const repo = u.searchParams.get('repo') ?? '';
+      const col = u.searchParams.get('collection') ?? '';
       const rkey = u.searchParams.get('rkey') ?? '';
-      const rec = storedRecords.get(`${repo}/${rkey}`);
+      const rec =
+        storedRecords.get(`${repo}/${col}/${rkey}`) ?? storedRecords.get(`${repo}/${rkey}`);
       return rec ? json(200, rec) : json(404, { error: 'RecordNotFound' });
     }
     if (u.pathname.startsWith('/did:plc:')) {
@@ -339,6 +356,37 @@ async function run(): Promise<void> {
     console.log(
       `[ATPROTO]   Sovereign PDS Publish -> AT-URI Fetch -> Relay Community Discovery OK (${pub.uri}; rogue malicious track rejected!)`,
     );
+
+    // 5. Sovereign ATProto Racer Profile & Custom Livery PDS round-trip (`com.mike10010100.blueskycircuit.profile/self`)
+    const preset = LIVERY_PRESETS[2];
+    const savedProfile = await auth.saveDriverProfile({
+      version: 1,
+      carNumber: 94,
+      tagline: 'Neo-Tokyo Works',
+      favoriteCarId: 'vectra-f94',
+      customLiveries: {
+        'vectra-f94': {
+          primary: preset.primary,
+          secondary: preset.secondary,
+          accent: preset.accent,
+          carNumber: 94,
+        },
+      },
+      updatedAt: new Date().toISOString(),
+    });
+    assert(
+      savedProfile.uri === `at://${creatorDid}/${ATPROTO_PROFILE_NSID}/self`,
+      `Unexpected profile URI: ${savedProfile.uri}`,
+    );
+    const loadedProfile = await fetchDriverProfileByDid(creatorDid, endpoints);
+    assert(loadedProfile !== null, 'Failed fetching racer profile back from PDS');
+    assert(loadedProfile!.carNumber === 94, `Expected carNumber 94, got ${loadedProfile!.carNumber}`);
+    assert(loadedProfile!.tagline === 'Neo-Tokyo Works', `Unexpected tagline: ${loadedProfile!.tagline}`);
+    assert(
+      loadedProfile!.customLiveries['vectra-f94']?.primary === preset.primary,
+      'Custom livery primary hex did not round-trip through PDS',
+    );
+    console.log(`[PROFILE]   Sovereign PDS Racer Profile & Livery Round-Trip OK (${savedProfile.uri})`);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

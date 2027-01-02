@@ -434,6 +434,7 @@ export interface GameSettings {
   atprotoRelayUrl: string; // Default: https://relay1.us-east.bsky.network (100% client-side discovery)
   refereeUrl: string; // Optional stateless ATProto Referee Worker URL for real-time pacing stamps
   autoPublishLaps: boolean; // auto-publish new Time Attack PBs to sovereign PDS when signed in
+  instantClipBuffer?: boolean; // Optional rolling 6s WebM highlight buffer during desktop races
 }
 
 export const SIM_VERSION = '0.6.0';

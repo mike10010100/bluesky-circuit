@@ -21,6 +21,12 @@ import type { LapRecord, TrackDefinition } from '../sim/types';
 import { ATPROTO_TRACK_NSID, encodeTrackCode, validateAndBuildCustomTrack } from './customTracks';
 import { computeLapVerificationHash } from './ghostCodec';
 import { ATPROTO_LAP_NSID } from './leaderboard';
+import {
+  ATPROTO_PROFILE_NSID,
+  ATPROTO_PROFILE_RKEY,
+  toAtprotoProfileRecord,
+  type DriverProfile,
+} from './racerProfile';
 
 export {
   fetchAtUriRecord,
@@ -801,5 +807,18 @@ export class AtprotoAuthManager extends SkyGameAtprotoClient {
       embed,
       errorLabel: 'posting custom track to Bluesky',
     });
+  }
+
+  /**
+   * Persist the signed-in driver's sovereign `com.mike10010100.blueskycircuit.profile` (rkey: `self`)
+   * with custom car liveries, racing number, and team motto directly to their PDS.
+   */
+  async saveDriverProfile(profile: DriverProfile): Promise<{ uri: string; cid: string }> {
+    if (!this.sessionInfo) {
+      throw new Error('Sign in with Bluesky first to sync your racer profile to PDS');
+    }
+    const record = toAtprotoProfileRecord(profile);
+    const out = await this.putCustomRecord(ATPROTO_PROFILE_NSID, ATPROTO_PROFILE_RKEY, record);
+    return { uri: out.uri, cid: out.cid };
   }
 }

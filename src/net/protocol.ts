@@ -15,6 +15,7 @@ import type {
   TrackSurfaceKind,
 } from '../sim/types';
 import { sanitizeBlueskyAvatarUrl, sanitizeHandleText } from '../storage/atprotoAuth';
+import type { CarLiveryOverride } from '../storage/racerProfile';
 
 export const TELEMETRY_MAGIC = 0xb5;
 export const TELEMETRY_BYTES = 48;
@@ -55,6 +56,7 @@ export interface P2PPeerSummary {
   did?: string;
   avatar?: string;
   carId: string;
+  livery?: CarLiveryOverride;
   ready: boolean;
   rttMs: number;
   jitterMs?: number;
@@ -266,6 +268,7 @@ export interface P2PRaceStartPayload {
     did?: string;
     avatar?: string;
     carId: string;
+    livery?: CarLiveryOverride;
     isHost: boolean;
   }>;
 }

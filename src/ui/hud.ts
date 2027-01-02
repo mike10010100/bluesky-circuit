@@ -1,5 +1,6 @@
 import '../styles/racecraft.css';
 import '../styles/arcadeModes.css';
+import '../styles/sprintD.css';
 import {
   formatGamepadBindingShort,
   formatKeyCode,
@@ -126,6 +127,17 @@ export interface HudActions {
   onToggleReplaySpeed?: () => void;
   onRestartReplayInspect?: () => void;
   onExitReplayInspect?: () => void;
+  onCaptureClip?: () => void;
+  onOpenReadyClip?: () => void;
+  onEditInForge?: () => void;
+}
+
+export interface ClipHudState {
+  supported: boolean;
+  recording: boolean;
+  rolling: boolean;
+  remainingSec: number;
+  hasReadyClip: boolean;
 }
 
 export interface HudUpdateContext {
@@ -144,6 +156,8 @@ export interface HudUpdateContext {
   p2pReactions?: P2PReactionHudItem[];
   spectator?: SpectatorHudState | null;
   replayInspect?: ReplayInspectHudState | null;
+  clip?: ClipHudState | null;
+  canReturnToForge?: boolean;
   championship: ChampionshipSession | null;
   finishUnlocks?: {
     tracks: string[];
@@ -195,6 +209,7 @@ export class RaceHud {
   private healthFillEl!: HTMLElement;
   private driftBarEl!: HTMLElement;
   private camBtnEl!: HTMLButtonElement;
+  private clipBtnEl!: HTMLButtonElement;
   private ghostBtnEl!: HTMLButtonElement;
   private modeBadgeEl!: HTMLElement;
   private arcadeBannerEl!: HTMLElement;
@@ -289,6 +304,7 @@ export class RaceHud {
         <div class="hud-top-right">
           <div class="hud-quick-btns">
             <button type="button" class="hud-chip-btn hidden" data-ghost-btn title="View Leaderboard & Share Ghost Code">GHOST CODE</button>
+            <button type="button" class="hud-chip-btn hud-clip-btn hidden" data-clip-btn title="Capture 6s WebM Highlight Clip (F9)">🎬 CLIP 6S</button>
             <button type="button" class="hud-chip-btn" data-cam-btn title="Cycle Camera (C)">CAM: CHASE FAR</button>
             <button type="button" class="hud-chip-btn" data-pause-btn title="Pause (Esc / P)">PAUSE</button>
           </div>
@@ -331,6 +347,7 @@ export class RaceHud {
           <div class="proof-cam-foot">
             <span class="proof-cam-prog" data-pc-prog>TICK 0 / 0</span>
             <div class="proof-cam-btns">
+              <button type="button" class="hud-chip-btn" data-pc-clip title="Record 6s WebM highlight">🎬 CLIP 6S</button>
               <button type="button" class="hud-chip-btn" data-pc-speed>1X</button>
               <button type="button" class="hud-chip-btn" data-pc-restart>REPLAY</button>
               <button type="button" class="hud-chip-btn" data-pc-exit>EXIT</button>
@@ -343,6 +360,7 @@ export class RaceHud {
           <span class="hud-spectate-who" data-spec-who>SPECTATING</span>
           <button type="button" class="hud-chip-btn" data-spec-next>NEXT (E) ▶</button>
           <button type="button" class="hud-chip-btn" data-spec-tv>TV DIRECTOR</button>
+          <button type="button" class="hud-chip-btn" data-spec-clip title="Record 6s WebM highlight">🎬 CLIP 6S</button>
           <button type="button" class="hud-chip-btn" data-spec-results>RESULTS</button>
         </div>
 
@@ -410,6 +428,7 @@ export class RaceHud {
     this.healthFillEl = this.root.querySelector('[data-health-fill]')!;
     this.driftBarEl = this.root.querySelector('[data-drift]')!;
     this.camBtnEl = this.root.querySelector('[data-cam-btn]')!;
+    this.clipBtnEl = this.root.querySelector('[data-clip-btn]')!;
     this.ghostBtnEl = this.root.querySelector('[data-ghost-btn]')!;
     this.modeBadgeEl = this.root.querySelector('[data-mode-badge]')!;
     this.arcadeBannerEl = this.root.querySelector('[data-arcade-banner]')!;
@@ -449,10 +468,14 @@ export class RaceHud {
     this.minimapStaticCtx = this.minimapStaticCanvas.getContext('2d')!;
 
     this.camBtnEl.addEventListener('click', () => this.actions.onCycleCamera(0));
+    this.clipBtnEl.addEventListener('click', () => this.actions.onCaptureClip?.());
     this.ghostBtnEl.addEventListener('click', () => this.actions.onOpenGhostDialog());
     this.root
       .querySelector('[data-pause-btn]')!
       .addEventListener('click', () => this.actions.onPause());
+    this.root
+      .querySelector('[data-pc-clip]')
+      ?.addEventListener('click', () => this.actions.onCaptureClip?.());
     this.proofCamSpeedBtn.addEventListener('click', () => this.actions.onToggleReplaySpeed?.());
     this.root
       .querySelector('[data-pc-restart]')!
@@ -466,6 +489,9 @@ export class RaceHud {
     this.root
       .querySelector('[data-spec-next]')!
       .addEventListener('click', () => this.actions.onSpectateCycle?.(1));
+    this.root
+      .querySelector('[data-spec-clip]')
+      ?.addEventListener('click', () => this.actions.onCaptureClip?.());
     this.spectateTvBtn.addEventListener('click', () => this.actions.onSpectateToggleTv?.());
     this.spectateResultsBtn.addEventListener('click', () =>
       this.actions.onSpectateToggleActive?.(false),
@@ -863,9 +889,10 @@ export class RaceHud {
         sim.arcadeMode.ruleset === 'elimination'
           ? `elim:${sim.arcadeMode.survivorsLeft}:${sim.playerCar.position}`
           : '';
+      const extraTag = `${ctx.clip?.hasReadyClip ? 'clip1' : 'clip0'}:${ctx.canReturnToForge ? 'fg1' : 'fg0'}`;
       const finishKey = pf
-        ? `p2p:${pf.version}:${pf.finishedHumans}/${pf.totalHumans}:${pf.localReady ? 1 : 0}:${pf.seriesRaceCount}:${elimTag}`
-        : `solo:${sim.phase}:${elimTag}`;
+        ? `p2p:${pf.version}:${pf.finishedHumans}/${pf.totalHumans}:${pf.localReady ? 1 : 0}:${pf.seriesRaceCount}:${elimTag}:${extraTag}`
+        : `solo:${sim.phase}:${elimTag}:${extraTag}`;
       if (finishKey !== this.lastFinishRenderKey) {
         this.lastFinishRenderKey = finishKey;
         this.renderFinishCard(sim, ctx);
@@ -1039,9 +1066,27 @@ export class RaceHud {
 
     const camMode = ctx.playerCameraModes[0] ?? settings.cameraMode;
     this.camBtnEl.textContent = `CAM: ${CAMERA_LABELS[camMode]}`;
+    this.updateClipButton(ctx.clip);
 
     if (sim.raceTimeSec > 8 && !this.hintsEl.classList.contains('faded')) {
       this.hintsEl.classList.add('faded');
+    }
+  }
+
+  private updateClipButton(clip?: ClipHudState | null): void {
+    if (!clip || !clip.supported) {
+      this.clipBtnEl.classList.add('hidden');
+      return;
+    }
+    this.clipBtnEl.classList.remove('hidden');
+    this.clipBtnEl.dataset.recording = clip.recording ? '1' : '0';
+    const nextLabel = clip.recording
+      ? `● REC ${clip.remainingSec.toFixed(1)}S`
+      : clip.rolling
+        ? '🎬 SAVE 6S'
+        : '🎬 CLIP 6S';
+    if (this.clipBtnEl.textContent !== nextLabel) {
+      this.clipBtnEl.textContent = nextLabel;
     }
   }
 
@@ -1587,6 +1632,8 @@ export class RaceHud {
     pf: P2PFinishHudState | null | undefined,
     hasRecordedGhost: boolean,
     canSpectateKnockout: boolean,
+    hasReadyClip: boolean,
+    canReturnToForge: boolean,
   ): string {
     if (pf) {
       const canChain = pf.connectedHumans >= 2;
@@ -1626,6 +1673,12 @@ export class RaceHud {
     const spectateBtn = canSpectateKnockout
       ? '<button type="button" class="btn" data-finish-spectate>WATCH FINALE (TV CAM)</button>'
       : '';
+    const clipBtn = hasReadyClip
+      ? '<button type="button" class="btn" data-finish-clip>🎬 SAVE 6S CLIP</button>'
+      : '';
+    const forgeBtn = canReturnToForge
+      ? '<button type="button" class="btn" data-finish-forge>🛠️ EDIT IN FORGE</button>'
+      : '';
     const primaryAction =
       champ && !champ.completed
         ? `<button type="button" class="btn btn-primary" data-finish-next>NEXT ROUND (${champ.currentRound + 1}/${champ.trackIds.length})</button>`
@@ -1636,6 +1689,8 @@ export class RaceHud {
     return `
       <div class="finish-actions">
         ${spectateBtn}
+        ${clipBtn}
+        ${forgeBtn}
         ${shareBtn}
         ${primaryAction}
         <button type="button" class="btn" data-finish-menu>MAIN MENU</button>
@@ -1727,6 +1782,8 @@ export class RaceHud {
       pf,
       ctx.hasRecordedGhost,
       canSpectateKnockout,
+      Boolean(ctx.clip?.hasReadyClip),
+      Boolean(ctx.canReturnToForge),
     );
 
     this.finishOverlayEl.innerHTML = `
@@ -1758,6 +1815,12 @@ export class RaceHud {
     this.finishOverlayEl
       .querySelector('[data-finish-spectate]')
       ?.addEventListener('click', () => this.actions.onSpectateToggleActive?.(true));
+    this.finishOverlayEl
+      .querySelector('[data-finish-clip]')
+      ?.addEventListener('click', () => this.actions.onOpenReadyClip?.());
+    this.finishOverlayEl
+      .querySelector('[data-finish-forge]')
+      ?.addEventListener('click', () => this.actions.onEditInForge?.());
     this.finishOverlayEl
       .querySelectorAll<HTMLButtonElement>('[data-p2p-vote-idx]')
       .forEach((btn) => {

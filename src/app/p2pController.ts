@@ -18,6 +18,7 @@ import { sanitizeRaceCc } from '../sim/surface';
 import type { P2PRuleset, RaceCc, TrackDefinition } from '../sim/types';
 import type { AtprotoAuthManager } from '../storage/atprotoAuth';
 import type { ClientAtprotoOptions } from '../storage/atprotoLeaderboard';
+import { getEffectiveLiveryForCar, type CarLiveryOverride } from '../storage/racerProfile';
 import * as dialogs from '../ui/dialogs';
 import type { P2PFinishHudState } from '../ui/hud';
 import type { AppRuntimeState } from './appState';
@@ -484,8 +485,15 @@ export class P2PController {
     }
   }
 
+  private resolveLocalLivery(carId: string): CarLiveryOverride | undefined {
+    const base = ALL_CARS.find((c) => c.id === carId) ?? ALL_CARS[0];
+    return base ? getEffectiveLiveryForCar(base, this.host.state.racerProfile) : undefined;
+  }
+
   updateLocalCarIfActive(carId: string): void {
-    if (this.p2p?.isActive()) this.p2p.updateLocalCar(carId);
+    if (this.p2p?.isActive()) {
+      this.p2p.updateLocalCar(carId, this.resolveLocalLivery(carId));
+    }
   }
 
   leaveIfActive(): void {
@@ -524,6 +532,7 @@ export class P2PController {
       visibility: state.p2pVisibility,
       region: state.p2pRegion,
       carId: state.selectedCarId,
+      livery: this.resolveLocalLivery(state.selectedCarId),
       handleFallback: this.host.getActiveDriverHandle(),
     };
   }
@@ -730,7 +739,7 @@ export class P2PController {
         },
         onChangeLocalCar: (carId) => {
           state.selectedCarId = carId;
-          this.p2p?.updateLocalCar(carId);
+          this.p2p?.updateLocalCar(carId, this.resolveLocalLivery(carId));
         },
         onChangeTrack: (trackId) => {
           const tr = this.host.resolveTrackById(trackId);
@@ -909,6 +918,7 @@ export class P2PController {
         this.openDialog();
         await p2p.joinAtprotoLobby(target.value, {
           carId: state.selectedCarId,
+          livery: this.resolveLocalLivery(state.selectedCarId),
           handleFallback: this.host.getActiveDriverHandle(),
         });
         return { ok: true, message: 'SkyMatch ATProto WebRTC handshake started!' };
@@ -918,6 +928,7 @@ export class P2PController {
       this.openDialog();
       await p2p.joinManualOfferCode(target.value, {
         carId: state.selectedCarId,
+        livery: this.resolveLocalLivery(state.selectedCarId),
         handleFallback: this.host.getActiveDriverHandle(),
       });
       return { ok: true, message: 'Answer code ready! Send SKMA1:... back to the host.' };

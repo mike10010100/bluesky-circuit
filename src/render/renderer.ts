@@ -287,8 +287,12 @@ export class ArcadeRenderer {
     this.menuShowroom.setShowcase(spec, track);
   }
 
-  getCachedCarThumbnail(carId: string): string | undefined {
-    return this.thumbStudio.getCached(carId);
+  getCachedCarThumbnail(carId: string, expectedSpec?: CarSpec): string | undefined {
+    return this.thumbStudio.getCached(carId, expectedSpec);
+  }
+
+  invalidateCarThumbnail(carId?: string): void {
+    this.thumbStudio.invalidate(carId);
   }
 
   /**

@@ -36,6 +36,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   atprotoRelayUrl: 'https://relay1.us-east.bsky.network',
   refereeUrl: DEFAULT_REFEREE_URL,
   autoPublishLaps: true,
+  instantClipBuffer: false,
 };
 
 export function loadSettings(): GameSettings {

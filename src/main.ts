@@ -43,6 +43,12 @@ import type {
 } from './sim/types';
 import { AtprotoAuthManager } from './storage/atprotoAuth';
 import {
+  applyDirectLiveryToCarSpec,
+  applyLiveryToCarSpec,
+  saveLocalDriverProfile,
+  type DriverProfile,
+} from './storage/racerProfile';
+import {
   AtprotoLeaderboardProvider,
   type ClientAtprotoOptions,
 } from './storage/atprotoLeaderboard';
@@ -324,6 +330,9 @@ class BlueSkyCircuitApp {
         this.spectateTvDirector = !this.spectateTvDirector;
       },
       onSpectateToggleActive: (active) => this.setSpectateActive(active),
+      onCaptureClip: () => void this.handleCaptureHighlightClip(),
+      onOpenReadyClip: () => void this.handleOpenReadyClip(),
+      onEditInForge: () => this.handleReturnToTrackForge(),
       onGamepadNavSuspended: (suspended) => this.gamepadNav.setSuspended(suspended),
     });
   }
@@ -347,6 +356,7 @@ class BlueSkyCircuitApp {
             leaderboard: this.leaderboard,
             trackHub: this.trackHub,
             updateSettings: (patch) => this.updateSettings(patch),
+            updateRacerProfile: (next, carId) => this.updateRacerProfile(next, carId),
             getDualSenseStatus: () => this.subsystems.getDualSenseStatus(),
             getPendingLapSave: () => this.pendingLapSave,
             getCurrentSimTrackId: () => this.sim?.config.track.id,
@@ -521,11 +531,23 @@ class BlueSkyCircuitApp {
     }
   }
 
+  private resolvePlayerCarSpec(carId: string) {
+    const base = ALL_CARS.find((c) => c.id === carId) ?? PROGRESS_CARS[0];
+    return applyLiveryToCarSpec(base, this.state.racerProfile);
+  }
+
+  private updateRacerProfile(next: DriverProfile, invalidatedCarId?: string): void {
+    this.state.racerProfile = next;
+    saveLocalDriverProfile(next);
+    this.renderer?.invalidateCarThumbnail(invalidatedCarId);
+    this.p2pCtrl?.updateLocalCarIfActive(this.state.selectedCarId);
+    if (this.state.mode === 'menu') this.refreshMenu();
+  }
+
   private restoreMenuShowcaseIfMenu(): void {
     if (this.state.mode !== 'menu' || !this.renderer) return;
     const track = this.resolveTrackById(this.state.selectedTrackId);
-    const car = ALL_CARS.find((c) => c.id === this.state.selectedCarId) ?? PROGRESS_CARS[0];
-    this.renderer.setMenuShowcase(car, track);
+    this.renderer.setMenuShowcase(this.resolvePlayerCarSpec(this.state.selectedCarId), track);
   }
 
   private setupDialogs(): void {
@@ -562,8 +584,7 @@ class BlueSkyCircuitApp {
         this.input.markMenuTransition();
         this.restartCurrentRace();
       } else if (choice === 'forge') {
-        const activeTr = this.sim?.config.track;
-        void this.openTrackForge(activeTr?.isCustom ? activeTr : undefined);
+        this.handleReturnToTrackForge();
       } else if (choice === 'controls') {
         void this.openControls('gamepad', 'pause');
       } else if (choice === 'settings') {
@@ -786,7 +807,7 @@ class BlueSkyCircuitApp {
     const { state } = this;
     const allTracks = this.getAllAvailableTracks();
     const track = this.resolveTrackById(state.selectedTrackId);
-    const car = ALL_CARS.find((c) => c.id === state.selectedCarId) ?? PROGRESS_CARS[0];
+    const car = this.resolvePlayerCarSpec(state.selectedCarId);
     this.renderer?.setMenuShowcase(car, track);
     const p2pSnapshot =
       this.p2pCtrl?.getSnapshot() ??
@@ -811,8 +832,8 @@ class BlueSkyCircuitApp {
         cups: TRACK_CUPS,
         selectedCupId: state.selectedCupId,
         tracks: allTracks,
-        allCars: ALL_CARS,
-        progressCars: PROGRESS_CARS,
+        allCars: ALL_CARS.map((c) => applyLiveryToCarSpec(c, state.racerProfile)),
+        progressCars: PROGRESS_CARS.map((c) => applyLiveryToCarSpec(c, state.racerProfile)),
         carClassFilter: state.carClassFilter,
         selectedTrackId: state.selectedTrackId,
         selectedCarId: state.selectedCarId,
@@ -979,6 +1000,83 @@ class BlueSkyCircuitApp {
     await this.launchRaceForCurrentSelection();
   }
 
+  private handleReturnToTrackForge(): void {
+    const activeTr = this.sim?.config.track;
+    const targetTrack = activeTr?.isCustom
+      ? activeTr
+      : (this.state.forgePlaytestTrack ?? undefined);
+    const keepCurrentDraft = Boolean(
+      this.state.forgePlaytestTrack &&
+      targetTrack &&
+      this.state.forgePlaytestTrack.id === targetTrack.id &&
+      this.subsystems.trackForge,
+    );
+    this.returnToMenu();
+    if (keepCurrentDraft && this.subsystems.trackForge) {
+      if (!this.dom.trackForgeDialog.open) this.dom.trackForgeDialog.showModal();
+      return;
+    }
+    void this.openTrackForge(targetTrack);
+  }
+
+  private maybeArmRollingClipBuffer(trackName: string): void {
+    if (!this.state.settings.instantClipBuffer || isCoarsePointerDevice()) return;
+    void this.subsystems.ensureClipRecorder().then((rec) => {
+      if (this.state.mode === 'race') {
+        rec.startRollingBuffer(this.dom.canvas, trackName);
+      }
+    });
+  }
+
+  private async handleCaptureHighlightClip(): Promise<void> {
+    if (this.state.mode !== 'race' || !this.sim) return;
+    const [{ runRaceHighlightClipFlow }, recorder] = await Promise.all([
+      import('./app/clipRecorder'),
+      this.subsystems.ensureClipRecorder(),
+    ]);
+    await runRaceHighlightClipFlow({
+      recorder,
+      canvas: this.dom.canvas,
+      trackName: this.sim.config.track.name,
+      canAutoPause:
+        !this.state.paused && this.sim.phase === 'racing' && this.state.gameMode !== 'online-p2p',
+      onToast: (text, kind, ms) => this.setLapToast(text, kind, ms),
+      onAutoPause: () => {
+        this.state.paused = true;
+      },
+      onAutoResume: () => {
+        if (this.state.mode === 'race' && !this.dom.pauseDialog.open) {
+          this.state.paused = false;
+          this.lastFrameMs = performance.now();
+        }
+      },
+    });
+  }
+
+  private async handleOpenReadyClip(): Promise<void> {
+    const rec = this.subsystems.clipRecorder;
+    const clip = rec?.getLatestClip();
+    if (!clip) {
+      await this.handleCaptureHighlightClip();
+      return;
+    }
+    const mod = await import('./app/clipRecorder');
+    mod.showClipPreviewModal(clip);
+  }
+
+  private buildOnlinePeersList(payload: P2PRaceStartPayload, localSlot: number) {
+    return payload.peers.map((p) => {
+      const baseSpec = resolveCarSpecById(p.carId) ?? PROGRESS_CARS[0];
+      const isLocal = p.slot === localSlot;
+      const spec = p.livery
+        ? applyDirectLiveryToCarSpec(baseSpec, p.livery)
+        : isLocal
+          ? applyLiveryToCarSpec(baseSpec, this.state.racerProfile)
+          : baseSpec;
+      return { slot: p.slot, handle: p.handle, avatarUrl: p.avatar, spec, isLocal };
+    });
+  }
+
   private async launchOnlineP2PRace(
     payload: P2PRaceStartPayload,
     localSlot: number,
@@ -1009,13 +1107,7 @@ class BlueSkyCircuitApp {
     this.state.selectedCupId = track.cupId;
     this.state.gameMode = 'online-p2p';
 
-    const onlinePeers = payload.peers.map((p) => ({
-      slot: p.slot,
-      handle: p.handle,
-      avatarUrl: p.avatar,
-      spec: resolveCarSpecById(p.carId) ?? PROGRESS_CARS[0],
-      isLocal: p.slot === localSlot,
-    }));
+    const onlinePeers = this.buildOnlinePeersList(payload, localSlot);
     const localPeer = onlinePeers.find((p) => p.isLocal) ?? onlinePeers[0];
 
     this.p2pCtrl?.resetForRace();
@@ -1077,6 +1169,7 @@ class BlueSkyCircuitApp {
     this.syncTouchControlsVisibility();
     renderer.setGhostCar(null);
     sound.startRaceAudio(localPeer.spec.engineTimbre, track.theme, this.state.settings);
+    this.maybeArmRollingClipBuffer(track.name);
     this.lastFrameMs = performance.now();
     this.dom.srStatus.textContent = `Starting live P2P race on ${track.name} with ${onlinePeers.length} drivers.`;
   }
@@ -1111,7 +1204,7 @@ class BlueSkyCircuitApp {
     this.activeRefereeSession = null;
     this.activeRunAnchor = '';
     const track = this.resolveTrackById(state.selectedTrackId);
-    const car = ALL_CARS.find((c) => c.id === state.selectedCarId) ?? PROGRESS_CARS[0];
+    const car = this.resolvePlayerCarSpec(state.selectedCarId);
     const setup = buildRaceLaunchSetup({
       gameMode: state.gameMode,
       arcadeRuleset: state.arcadeRuleset,
@@ -1221,12 +1314,14 @@ class BlueSkyCircuitApp {
     renderer.setGhostCars(this.activeGhostPack);
 
     sound.startRaceAudio(setup.humanSpecs[0].engineTimbre, track.theme, state.settings);
+    this.maybeArmRollingClipBuffer(track.name);
     this.lastFrameMs = performance.now();
     this.dom.srStatus.textContent = `Starting ${state.gameMode} on ${track.name} in ${setup.humanSpecs[0].name}.`;
   }
 
   private returnToMenu(): void {
     this.launchSeq++;
+    this.subsystems.clipRecorder?.stopAll();
     this.subsystems.sound?.stopRaceAudio();
     this.subsystems.haptics?.stopAll();
     this.state.mode = 'menu';
@@ -1303,33 +1398,35 @@ class BlueSkyCircuitApp {
     this.spectateCarIndex = candidates[nextIdx].index;
   }
 
+  private handleP2PReactionShortcut(code: string): void {
+    if (this.state.gameMode !== 'online-p2p' || !this.p2pCtrl?.isActive()) return;
+    const rxMap: Record<string, P2PReactionId> = {
+      Digit1: 'gg',
+      Digit2: 'nice-pass',
+      Digit3: 'my-bad',
+      Digit4: 'rematch',
+    };
+    const rx = rxMap[code];
+    if (rx) this.p2pCtrl.sendReaction(rx);
+  }
+
   private handleRaceShortcutKey(e: KeyboardEvent): void {
     if (this.state.mode !== 'race' || this.state.paused) return;
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (this.getOrderedModalDialogs().some((d) => d.open) || this.dom.pauseDialog.open) return;
 
-    if (this.spectateActive) {
-      if (e.code === 'KeyQ') {
-        this.cycleSpectateTarget(-1);
-        return;
-      }
-      if (e.code === 'KeyE') {
-        this.cycleSpectateTarget(1);
-        return;
-      }
+    if (e.code === 'F9') {
+      e.preventDefault();
+      void this.handleCaptureHighlightClip();
+      return;
     }
 
-    if (this.state.gameMode === 'online-p2p' && this.p2pCtrl?.isActive()) {
-      const rxMap: Record<string, P2PReactionId> = {
-        Digit1: 'gg',
-        Digit2: 'nice-pass',
-        Digit3: 'my-bad',
-        Digit4: 'rematch',
-      };
-      const rx = rxMap[e.code];
-      if (rx) this.p2pCtrl.sendReaction(rx);
+    if (this.spectateActive && (e.code === 'KeyQ' || e.code === 'KeyE')) {
+      this.cycleSpectateTarget(e.code === 'KeyQ' ? -1 : 1);
+      return;
     }
+    this.handleP2PReactionShortcut(e.code);
   }
 
   private getActiveUiScope(): HTMLElement | null {
@@ -1645,6 +1742,7 @@ class BlueSkyCircuitApp {
   private handleRaceFinish(sim: RaceSimulation): void {
     if (this.finishHandled) return;
     this.finishHandled = true;
+    this.subsystems.clipRecorder?.finalizeRollingAtFinish();
     this.subsystems.touchControls?.setVisible(false);
     const result = computeRaceFinishProgression({
       sim,
@@ -1892,6 +1990,16 @@ class BlueSkyCircuitApp {
           }
         : null,
       replayInspect: this.replayInspect ? this.replayInspect.toHudState() : null,
+      clip: this.subsystems.clipRecorder
+        ? this.subsystems.clipRecorder.getUiState()
+        : {
+            supported: typeof MediaRecorder !== 'undefined',
+            recording: false,
+            rolling: false,
+            remainingSec: 0,
+            hasReadyClip: false,
+          },
+      canReturnToForge: Boolean(sim.config.track.isCustom),
       championship: this.championship,
       finishUnlocks: this.finishUnlocks,
     });

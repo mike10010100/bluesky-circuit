@@ -1,3 +1,4 @@
+import '../styles/sprintD.css';
 import { TRACK_THEMES } from '../content/tracks/themes';
 import { TrackSpline } from '../sim/spline';
 import { isFracInRange } from '../sim/stuntFeatures';
@@ -23,6 +24,7 @@ import {
   type CustomTrackDraft,
   type CustomTrackValidationResult,
 } from '../storage/customTracks';
+import { computeTrackChaosRating } from '../storage/trackChaos';
 import { TRACK_FORGE_TEMPLATES } from '../storage/trackForgeTemplates';
 
 export type ForgeToolId =
@@ -162,6 +164,9 @@ export class TrackForgeStudio {
   private lastPublishedTrack: TrackDefinition | null = null;
   private statusMsg = '';
   private statusKind: 'info' | 'ok' | 'err' = 'info';
+  private undoStack: CustomTrackDraft[] = [];
+  private redoStack: CustomTrackDraft[] = [];
+  private keydownBound = false;
 
   // Canvas view projection (world X/Z -> canvas px)
   private canvasEl: HTMLCanvasElement | null = null;
@@ -191,8 +196,48 @@ export class TrackForgeStudio {
     this.selectedNodeIdx = 0;
     this.selectedToy = null;
     this.statusMsg = '';
+    this.undoStack = [];
+    this.redoStack = [];
     this.recomputeSpline();
     this.renderShell();
+  }
+
+  private pushUndoSnapshot(): void {
+    this.undoStack.push(cloneDraft(this.draft));
+    if (this.undoStack.length > 30) this.undoStack.shift();
+    this.redoStack = [];
+    this.updateHistoryButtons();
+  }
+
+  private updateHistoryButtons(): void {
+    const undoBtn = this.bodyEl.querySelector<HTMLButtonElement>('[data-forge-undo]');
+    const redoBtn = this.bodyEl.querySelector<HTMLButtonElement>('[data-forge-redo]');
+    if (undoBtn) undoBtn.disabled = this.undoStack.length === 0;
+    if (redoBtn) redoBtn.disabled = this.redoStack.length === 0;
+  }
+
+  private applyHistorySnapshot(
+    from: CustomTrackDraft[],
+    to: CustomTrackDraft[],
+    label: string,
+  ): void {
+    const prev = from.pop();
+    if (!prev) return;
+    to.push(cloneDraft(this.draft));
+    this.draft = prev;
+    this.selectedNodeIdx = Math.min(
+      this.selectedNodeIdx,
+      Math.max(0, this.draft.controlPoints.length - 1),
+    );
+    this.selectedToy = null;
+    this.lastPublishedAtUri = null;
+    this.recomputeSpline();
+    this.updateValidityPill();
+    this.renderSidebar();
+    this.renderToyChips();
+    this.drawCanvas();
+    this.updateHistoryButtons();
+    this.setStatus(label, 'info');
   }
 
   getCurrentDraft(): CustomTrackDraft {
@@ -269,6 +314,10 @@ export class TrackForgeStudio {
             ${templateOpts}
           </select>
           <button type="button" class="btn btn-sm" data-forge-clone-current>CLONE ACTIVE TRACK</button>
+          <span class="forge-history-btns">
+            <button type="button" class="btn btn-sm" data-forge-undo title="Undo (Ctrl+Z)" disabled>↩ UNDO</button>
+            <button type="button" class="btn btn-sm" data-forge-redo title="Redo (Ctrl+Y)" disabled>↪ REDO</button>
+          </span>
         </div>
         <div class="forge-valid-pill" data-forge-valid-pill></div>
       </div>
@@ -294,6 +343,7 @@ export class TrackForgeStudio {
         <button type="button" class="btn btn-primary forge-drive-btn" data-forge-test-drive>🏁 TEST DRIVE (3D)</button>
         <button type="button" class="btn" data-forge-save>💾 SAVE TRACK</button>
         <button type="button" class="btn" data-forge-copy-link>🔗 COPY SHARE LINK</button>
+        <button type="button" class="btn" data-forge-save-card>🖼️ SAVE CARD</button>
         <button type="button" class="btn btn-bsky" data-forge-publish>🦋 PUBLISH TO BLUESKY PDS</button>
         <button type="button" class="btn btn-bsky ${this.lastPublishedAtUri ? '' : 'hidden'}" data-forge-post-bsky>📢 POST ON BLUESKY</button>
       </div>
@@ -301,6 +351,7 @@ export class TrackForgeStudio {
 
     this.canvasEl = this.bodyEl.querySelector<HTMLCanvasElement>('[data-forge-canvas]');
     this.bindStaticEvents();
+    this.updateHistoryButtons();
     this.updateValidityPill();
     this.renderSidebar();
     this.renderToyChips();
@@ -313,6 +364,7 @@ export class TrackForgeStudio {
       const id = tmplSel.value;
       const found = TRACK_FORGE_TEMPLATES.find((t) => t.id === id);
       if (!found) return;
+      this.pushUndoSnapshot();
       this.draft = cloneDraft(found.draft);
       this.selectedNodeIdx = 0;
       this.selectedToy = null;
@@ -329,6 +381,7 @@ export class TrackForgeStudio {
 
     this.bodyEl.querySelector('[data-forge-clone-current]')?.addEventListener('click', () => {
       const cur = this.callbacks.getCurrentTrack();
+      this.pushUndoSnapshot();
       this.draft = draftFromTrack(cur);
       this.selectedNodeIdx = 0;
       this.selectedToy = null;
@@ -343,6 +396,50 @@ export class TrackForgeStudio {
         `Cloned "${cur.name}" into Track Forge — drag nodes or drop stunt toys!`,
         'ok',
       );
+    });
+
+    this.bodyEl.querySelector('[data-forge-undo]')?.addEventListener('click', () => {
+      this.applyHistorySnapshot(this.undoStack, this.redoStack, 'Undid last Track Forge change.');
+    });
+    this.bodyEl.querySelector('[data-forge-redo]')?.addEventListener('click', () => {
+      this.applyHistorySnapshot(this.redoStack, this.undoStack, 'Redid Track Forge change.');
+    });
+    if (!this.keydownBound) {
+      this.keydownBound = true;
+      window.addEventListener('keydown', (e) => this.handleForgeKeydown(e));
+    }
+
+    this.bodyEl.querySelector('[data-forge-save-card]')?.addEventListener('click', async () => {
+      this.recomputeSpline();
+      if (!this.lastValidation.ok || !this.lastValidation.track) {
+        this.setStatus(
+          `Fix geometry first: ${this.lastValidation.issues[0] ?? 'Invalid track'}`,
+          'err',
+        );
+        return;
+      }
+      this.setStatus('Rendering 1200×630 Track Blueprint Card…', 'info');
+      try {
+        const tr = this.lastValidation.track;
+        const { renderTrackForgeCard } = await import('./shareCards');
+        const bytes = await renderTrackForgeCard({
+          track: tr,
+          authorHandle: this.callbacks.getAuthorHandle(),
+        });
+        if (!bytes) throw new Error('Card export unavailable in this browser');
+        const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'image/jpeg' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${tr.id || 'custom-track'}-card.jpg`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+        this.setStatus(`Downloaded 1200×630 card for "${tr.name}"!`, 'ok');
+      } catch (err) {
+        this.setStatus(err instanceof Error ? err.message : 'Failed exporting track card', 'err');
+      }
     });
 
     this.bodyEl.querySelectorAll<HTMLButtonElement>('[data-forge-tool]').forEach((btn) => {
@@ -462,6 +559,21 @@ export class TrackForgeStudio {
     this.updateCanvasHint();
   }
 
+  private handleForgeKeydown(e: KeyboardEvent): void {
+    if (!this.bodyEl.closest('dialog')?.open) return;
+    if (!(e.ctrlKey || e.metaKey)) return;
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    const key = e.key.toLowerCase();
+    if (key === 'z' && !e.shiftKey) {
+      e.preventDefault();
+      this.applyHistorySnapshot(this.undoStack, this.redoStack, 'Undid last Track Forge change.');
+    } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+      e.preventDefault();
+      this.applyHistorySnapshot(this.redoStack, this.undoStack, 'Redid Track Forge change.');
+    }
+  }
+
   private updateCanvasHint(): void {
     const el = this.bodyEl.querySelector<HTMLElement>('[data-forge-canvas-hint]');
     if (!el) return;
@@ -477,8 +589,9 @@ export class TrackForgeStudio {
       const km = ((v.lengthMeters ?? 0) / 1000).toFixed(2);
       const elev = v.elevationGainMeters ?? 0;
       const goldSec = (v.track.parTimesMs.gold / 1000).toFixed(1);
+      const chaos = computeTrackChaosRating(v.track);
       pill.dataset.valid = '1';
-      pill.textContent = `✓ VALID · ${km} KM · ▲${elev}M · GOLD ${goldSec}S`;
+      pill.textContent = `✓ VALID · ${km} KM · ▲${elev}M · GOLD ${goldSec}S · ${chaos.label}`;
     } else {
       pill.dataset.valid = '0';
       pill.textContent = `⚠ ${v.issues[0] ?? 'Fix track geometry'}`;
@@ -561,6 +674,7 @@ export class TrackForgeStudio {
           }
         }
         if (bestNode >= 0) {
+          this.pushUndoSnapshot();
           this.selectedNodeIdx = bestNode;
           this.selectedToy = null;
           this.draggingNodeIdx = bestNode;
@@ -665,6 +779,7 @@ export class TrackForgeStudio {
         width: Math.round(((a.width ?? 22) + (b.width ?? 22)) * 0.5 * 10) / 10,
         bank: Math.round(((a.bank ?? 0) + (b.bank ?? 0)) * 0.5 * 10) / 10,
       };
+      this.pushUndoSnapshot();
       this.draft.controlPoints.splice(bestSeg + 1, 0, inserted);
       this.selectedNodeIdx = bestSeg + 1;
       this.selectedToy = null;
@@ -930,6 +1045,7 @@ export class TrackForgeStudio {
   }
 
   private placeStuntToyAt(tool: ForgeToolId, sFrac: number, dCenter: number): void {
+    this.pushUndoSnapshot();
     const f = this.ensureStuntFeatures();
     const start = clamp(Math.round(sFrac * 1000) / 1000, 0.03, 0.92);
     const snapD = Math.abs(dCenter) < 2.2 ? 0 : Math.round(dCenter * 2) / 2;
@@ -1650,6 +1766,7 @@ export class TrackForgeStudio {
   }
 
   private deleteToyByRef(ref: SelectedToyRef, f: TrackStuntFeatures): void {
+    this.pushUndoSnapshot();
     switch (ref.kind) {
       case 'boost':
         f.boostPads?.splice(ref.idx, 1);
