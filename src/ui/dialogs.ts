@@ -1,3 +1,4 @@
+import '../styles/sprintD.css';
 import type { DualSenseStatus } from '../input/dualsenseTriggers';
 import type { P2PSessionSnapshot } from '../net/p2pSession';
 import type { P2PSeriesEntry } from '../net/protocol';
@@ -34,8 +35,15 @@ import {
 import type { AtprotoSyncStatus } from '../storage/atprotoLeaderboard';
 import type { CommunityTrackSyncStatus } from '../storage/atprotoTracks';
 import type { DailyChallengeInfo } from '../storage/drandDaily';
-import { CUSTOM_TRACK_CUP_ID } from '../storage/customTracks';
+import { buildTrackShareUrl, CUSTOM_TRACK_CUP_ID, encodeTrackCode } from '../storage/customTracks';
 import { buildAtUriGhostShareUrl, buildGhostShareUrl } from '../storage/ghostCodec';
+import {
+  getEffectiveLiveryForCar,
+  type CarLiveryOverride,
+  type RacerProfile,
+} from '../storage/racerProfile';
+import { LIVERY_PRESETS } from '../storage/racerProfileSync';
+import { computeTrackChaosRating } from '../storage/trackChaos';
 import {
   clampPct,
   escapeAttr,
@@ -93,6 +101,34 @@ function buildTrackCardBadges(
   return { stuntPill, metaHtml: `${medalTag} ${tailTag}` };
 }
 
+function renderCustomTrackCardExtras(t: TrackDefinition): {
+  chaosHtml: string;
+  customActions: string;
+  searchKey: string;
+} {
+  const chaos = t.isCustom ? computeTrackChaosRating(t) : null;
+  const chaosHtml = chaos
+    ? `<div class="community-card-badges">
+        <span class="forge-chaos-badge" data-tier="${chaos.tier}">${chaos.label}</span>
+        ${chaos.tags
+          .slice(0, 2)
+          .map((tag) => `<span class="pill">${escapeHtml(tag)}</span>`)
+          .join('')}
+      </div>`
+    : '';
+  const customActions = t.isCustom
+    ? `<div class="custom-track-actions">
+        <button type="button" class="btn btn-sm" data-copy-custom-track="${escapeAttr(t.id)}">🔗 LINK</button>
+        <button type="button" class="btn btn-sm" data-edit-custom-track="${escapeAttr(t.id)}">🛠️ EDIT / REMIX</button>
+        <button type="button" class="btn btn-sm btn-danger" data-delete-custom-track="${escapeAttr(t.id)}">DELETE</button>
+      </div>`
+    : '';
+  const searchKey = escapeAttr(
+    `${t.name} ${t.authorHandle ?? ''} ${t.location} ${t.surface} ${t.theme} ${chaos?.label ?? ''}`.toLowerCase(),
+  );
+  return { chaosHtml, customActions, searchKey };
+}
+
 function renderTrackPickerCard(
   t: TrackDefinition,
   ctx: {
@@ -120,12 +156,7 @@ function renderTrackPickerCard(
   const elevText = stats.elevationGainMeters >= 4 ? ` · ▲${stats.elevationGainMeters}M` : '';
   const statsLabel = `${(stats.lengthMeters / 1000).toFixed(2)} KM${elevText}`;
   const authorLine = t.authorHandle ? ` · @${escapeHtml(t.authorHandle)}` : '';
-  const customActions = t.isCustom
-    ? `<div class="custom-track-actions">
-        <button type="button" class="btn btn-sm" data-edit-custom-track="${escapeAttr(t.id)}">🛠️ EDIT / REMIX</button>
-        <button type="button" class="btn btn-sm btn-danger" data-delete-custom-track="${escapeAttr(t.id)}">DELETE</button>
-      </div>`
-    : '';
+  const { chaosHtml, customActions, searchKey } = renderCustomTrackCardExtras(t);
   const cardClasses = [
     'pick-card',
     'track-card',
@@ -137,7 +168,7 @@ function renderTrackPickerCard(
     .filter(Boolean)
     .join(' ');
   return `
-    <div class="track-card-wrap">
+    <div class="track-card-wrap" data-track-search-key="${searchKey}">
       <button type="button" class="${cardClasses}" data-track-id="${escapeAttr(t.id)}" ${!unlocked ? 'disabled' : ''}>
         <div class="track-thumb-frame">
           <img class="track-thumb${cachedThumb ? ' is-ready' : ''}" data-track-thumb="${escapeAttr(t.id)}" width="280" height="158" alt="" decoding="async"${cachedThumb ? ` src="${escapeAttr(cachedThumb)}"` : ''} />
@@ -148,6 +179,7 @@ function renderTrackPickerCard(
         </div>
         <div class="pick-title">${escapeHtml(t.name)}</div>
         <div class="pick-sub">${escapeHtml(t.location)}${authorLine} · ${escapeHtml(t.tagline)}</div>
+        ${chaosHtml}
         <div class="pick-pb">PB: <strong>${pb ? formatLapTime(pb.lapMs) : '--:--.--'}</strong> · GOLD: <span>${formatLapTime(t.parTimesMs.gold)}</span></div>
       </button>
       ${customActions}
@@ -206,6 +238,9 @@ function renderForgeCommunityBar(
         <input id="forge-import-track" name="importTrack" type="text" class="arcade-input" aria-label="Import custom track code, AT-URI, or share link" placeholder="Paste BSCT1:... code, at://... URI, or #track=... link" data-import-track-input />
         <button type="button" class="btn btn-sm" data-import-track-btn>IMPORT</button>
       </div>
+      <div class="community-search-row">
+        <input id="community-track-search" type="search" class="community-search-input" aria-label="Filter community tracks" placeholder="Filter by track name, @author, theme, or chaos tier…" data-community-search />
+      </div>
       <div class="forge-import-status" data-import-track-status></div>
     </div>`;
 }
@@ -244,6 +279,33 @@ function bindTrackPickerEvents(
   });
   body.querySelectorAll<HTMLButtonElement>('[data-picker-open-forge]').forEach((btn) => {
     btn.addEventListener('click', () => callbacks.onOpenTrackForge?.());
+  });
+  body.querySelectorAll<HTMLButtonElement>('[data-copy-custom-track]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const tr = customTracks.find((t) => t.id === btn.dataset.copyCustomTrack);
+      if (!tr) return;
+      try {
+        const target = tr.atUri ?? tr.shareCode ?? (await encodeTrackCode(tr));
+        const url = buildTrackShareUrl(target);
+        if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(url);
+        btn.textContent = 'COPIED ✓';
+        window.setTimeout(() => {
+          btn.textContent = '🔗 LINK';
+        }, 1600);
+      } catch {
+        btn.textContent = 'ERR';
+      }
+    });
+  });
+  const searchInp = body.querySelector<HTMLInputElement>('[data-community-search]');
+  searchInp?.addEventListener('input', () => {
+    const q = searchInp.value.trim().toLowerCase();
+    body
+      .querySelectorAll<HTMLElement>('.track-card-wrap[data-track-search-key]')
+      .forEach((wrap) => {
+        const hay = wrap.dataset.trackSearchKey ?? '';
+        wrap.classList.toggle('hidden', q.length > 0 && !hay.includes(q));
+      });
   });
   body.querySelectorAll<HTMLButtonElement>('[data-edit-custom-track]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -411,6 +473,142 @@ function renderCarPickerCard(
   `;
 }
 
+function renderGarageLiveryBooth(params: {
+  selectedCar: CarSpec;
+  racerProfile?: RacerProfile;
+  atprotoSignedIn?: boolean;
+  liveryBoothOpen?: boolean;
+  liveryStatus?: { text: string; kind: 'info' | 'ok' | 'err' } | null;
+}): string {
+  const { selectedCar, racerProfile, atprotoSignedIn, liveryBoothOpen, liveryStatus } = params;
+  if (!racerProfile) return '';
+  const eff = getEffectiveLiveryForCar(selectedCar, racerProfile);
+  const raceNum = eff.raceNumber ?? racerProfile.raceNumber;
+  const hasCustom = Boolean(racerProfile.customLiveries[selectedCar.id]);
+  const presetsHtml = LIVERY_PRESETS.map(
+    (p) => `
+      <button type="button" class="livery-preset-btn" data-livery-preset="${p.id}" title="Apply ${escapeAttr(p.label)} livery to ${escapeAttr(selectedCar.name)}">
+        <span class="livery-swatches-mini">
+          <i style="background:${p.primary}"></i>
+          <i style="background:${p.secondary}"></i>
+          <i style="background:${p.accent}"></i>
+        </span>
+        ${escapeHtml(p.label)}
+      </button>`,
+  ).join('');
+  return `
+    <details class="livery-studio" data-livery-studio ${liveryBoothOpen ? 'open' : ''}>
+      <summary class="livery-studio-summary">
+        <span class="livery-summary-left">
+          <span>🎨 PAINT BOOTH &amp; PROFILE · ${escapeHtml(selectedCar.name)} #${raceNum}</span>
+          <span class="livery-swatches-mini">
+            <i style="background:${eff.primary}"></i>
+            <i style="background:${eff.secondary}"></i>
+            <i style="background:${eff.accent}"></i>
+          </span>
+          ${hasCustom ? '<span class="pill pill-live">CUSTOM</span>' : ''}
+        </span>
+        <span class="pill">${liveryBoothOpen ? 'HIDE ▲' : 'CUSTOMIZE ▼'}</span>
+      </summary>
+      <div class="livery-studio-body">
+        <div class="livery-row">
+          <label class="livery-color-field">PRIMARY <input type="color" value="${escapeAttr(eff.primary)}" data-livery-primary aria-label="Primary paint color" /></label>
+          <label class="livery-color-field">TRIM <input type="color" value="${escapeAttr(eff.secondary)}" data-livery-secondary aria-label="Secondary trim color" /></label>
+          <label class="livery-color-field">ACCENT <input type="color" value="${escapeAttr(eff.accent)}" data-livery-accent aria-label="Accent color" /></label>
+          <label class="livery-color-field">NO. # <input type="number" class="livery-num-input" min="0" max="999" value="${raceNum}" data-livery-number aria-label="Racing number" /></label>
+          <input type="text" class="livery-tagline-input" maxlength="48" placeholder="Team name or racing motto (synced to PDS)…" value="${escapeAttr(racerProfile.tagline)}" data-livery-tagline aria-label="Racer motto or team tagline" />
+        </div>
+        <div class="livery-presets">${presetsHtml}</div>
+        <div class="livery-actions-row">
+          <div class="livery-row">
+            <button type="button" class="btn btn-sm" data-livery-reset ${hasCustom ? '' : 'disabled'}>RESET FACTORY PAINT</button>
+            <button type="button" class="btn btn-sm btn-bsky" data-livery-sync-pds>
+              ${atprotoSignedIn ? '🦋 SYNC PROFILE TO PDS' : '🦋 SIGN IN TO SYNC PDS'}
+            </button>
+          </div>
+          <span class="livery-status" data-livery-status data-kind="${liveryStatus?.kind ?? 'info'}">${escapeHtml(liveryStatus?.text ?? 'Saved locally · shows in 3D Showroom, Races & Online P2P')}</span>
+        </div>
+      </div>
+    </details>
+  `;
+}
+
+function bindGarageLiveryBooth(
+  body: HTMLElement,
+  selectedCar: CarSpec,
+  racerProfile: RacerProfile | undefined,
+  callbacks: {
+    onToggleLiveryBooth?: (open: boolean) => void;
+    onUpdateCarLivery?: (carId: string, livery: CarLiveryOverride) => void;
+    onResetCarLivery?: (carId: string) => void;
+    onUpdateProfileMeta?: (patch: { raceNumber?: number; tagline?: string }) => void;
+    onSyncProfileToPds?: () => Promise<{ ok: boolean; message: string }>;
+  },
+): void {
+  const details = body.querySelector<HTMLDetailsElement>('[data-livery-studio]');
+  if (!details || !racerProfile) return;
+  details.addEventListener('toggle', () => callbacks.onToggleLiveryBooth?.(details.open));
+
+  const readColors = (): CarLiveryOverride => ({
+    primary:
+      body.querySelector<HTMLInputElement>('[data-livery-primary]')?.value ??
+      selectedCar.primaryColor,
+    secondary:
+      body.querySelector<HTMLInputElement>('[data-livery-secondary]')?.value ??
+      selectedCar.secondaryColor,
+    accent:
+      body.querySelector<HTMLInputElement>('[data-livery-accent]')?.value ??
+      selectedCar.accentColor,
+    raceNumber: Number(
+      body.querySelector<HTMLInputElement>('[data-livery-number]')?.value ??
+        racerProfile.raceNumber,
+    ),
+  });
+  for (const sel of ['[data-livery-primary]', '[data-livery-secondary]', '[data-livery-accent]']) {
+    body.querySelector<HTMLInputElement>(sel)?.addEventListener('change', () => {
+      callbacks.onUpdateCarLivery?.(selectedCar.id, readColors());
+    });
+  }
+  body.querySelector<HTMLInputElement>('[data-livery-number]')?.addEventListener('change', (e) => {
+    const num = Number((e.target as HTMLInputElement).value);
+    callbacks.onUpdateProfileMeta?.({ raceNumber: num });
+  });
+  body.querySelector<HTMLInputElement>('[data-livery-tagline]')?.addEventListener('change', (e) => {
+    callbacks.onUpdateProfileMeta?.({ tagline: (e.target as HTMLInputElement).value });
+  });
+  body.querySelectorAll<HTMLButtonElement>('[data-livery-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const preset = LIVERY_PRESETS.find((p) => p.id === btn.dataset.liveryPreset);
+      if (!preset) return;
+      callbacks.onUpdateCarLivery?.(selectedCar.id, {
+        primary: preset.primary,
+        secondary: preset.secondary,
+        accent: preset.accent,
+        raceNumber: racerProfile.raceNumber,
+      });
+    });
+  });
+  body.querySelector('[data-livery-reset]')?.addEventListener('click', () => {
+    callbacks.onResetCarLivery?.(selectedCar.id);
+  });
+  const syncBtn = body.querySelector<HTMLButtonElement>('[data-livery-sync-pds]');
+  const statusEl = body.querySelector<HTMLElement>('[data-livery-status]');
+  syncBtn?.addEventListener('click', async () => {
+    if (!callbacks.onSyncProfileToPds) return;
+    syncBtn.disabled = true;
+    if (statusEl) {
+      statusEl.dataset.kind = 'info';
+      statusEl.textContent = 'Syncing racer profile & liveries to Bluesky PDS…';
+    }
+    const res = await callbacks.onSyncProfileToPds();
+    syncBtn.disabled = false;
+    if (statusEl) {
+      statusEl.dataset.kind = res.ok ? 'ok' : 'err';
+      statusEl.textContent = res.message;
+    }
+  });
+}
+
 export function renderCarPickerDialog(
   body: HTMLElement,
   params: {
@@ -423,12 +621,21 @@ export function renderCarPickerDialog(
     activeTrack: TrackDefinition;
     speedUnit: 'kmh' | 'mph';
     saveData: SaveProgressData;
+    racerProfile?: RacerProfile;
+    atprotoSignedIn?: boolean;
+    liveryBoothOpen?: boolean;
+    liveryStatus?: { text: string; kind: 'info' | 'ok' | 'err' } | null;
     getCarThumbnail?: (carId: string) => string | undefined;
   },
   callbacks: {
     onSelectCarClassFilter: (filter: CarClass | 'ALL') => void;
     onSelectCar: (carId: string) => void;
     onPreviewCar?: (carId: string) => void;
+    onToggleLiveryBooth?: (open: boolean) => void;
+    onUpdateCarLivery?: (carId: string, livery: CarLiveryOverride) => void;
+    onResetCarLivery?: (carId: string) => void;
+    onUpdateProfileMeta?: (patch: { raceNumber?: number; tagline?: string }) => void;
+    onSyncProfileToPds?: () => Promise<{ ok: boolean; message: string }>;
   },
 ): void {
   const {
@@ -441,6 +648,10 @@ export function renderCarPickerDialog(
     activeTrack,
     speedUnit,
     saveData,
+    racerProfile,
+    atprotoSignedIn,
+    liveryBoothOpen,
+    liveryStatus,
     getCarThumbnail,
   } = params;
   const isChamp = activeMode === 'championship';
@@ -476,12 +687,23 @@ export function renderCarPickerDialog(
     ? `<span class="roster-count">${unlockedCount}/${progressCars.length} UNLOCKED · ${ccMeta.shortLabel}</span>`
     : `<span class="roster-count">${allCars.length} FLAGSHIP · BALANCED @ ${ccMeta.shortLabel}</span>`;
   const activeSurfaceSlug = safeSurfaceSlug(activeTrack.surface);
+  const selectedCarSpec = allCars.find((c) => c.id === selectedCarId) ?? allCars[0];
+  const liveryBoothHtml = selectedCarSpec
+    ? renderGarageLiveryBooth({
+        selectedCar: selectedCarSpec,
+        racerProfile,
+        atprotoSignedIn,
+        liveryBoothOpen,
+        liveryStatus,
+      })
+    : '';
 
   body.innerHTML = `
     <div class="picker-surface-note">
       <span class="surface-pill surface-${activeSurfaceSlug}">${escapeHtml(surf.label)}</span>
       <span data-picker-track-note></span>
     </div>
+    ${liveryBoothHtml}
     <div class="picker-toolbar">
       <div class="class-pills">
         ${(['ALL', 'A', 'C', 'B', 'D'] as const)
@@ -513,6 +735,9 @@ export function renderCarPickerDialog(
       btn.addEventListener('focus', () => callbacks.onPreviewCar?.(carId));
     }
   });
+  if (selectedCarSpec) {
+    bindGarageLiveryBooth(body, selectedCarSpec, racerProfile, callbacks);
+  }
 }
 
 function renderP2PPeerRow(
@@ -1253,6 +1478,9 @@ function bindSettingsFormEvents(
   body.querySelector<HTMLInputElement>('#set-autopub')!.addEventListener('change', (e) => {
     onChange({ autoPublishLaps: (e.target as HTMLInputElement).checked });
   });
+  body.querySelector<HTMLInputElement>('#set-clip-buf')?.addEventListener('change', (e) => {
+    onChange({ instantClipBuffer: (e.target as HTMLInputElement).checked });
+  });
   body.querySelector<HTMLInputElement>('#set-relay')!.addEventListener('change', (e) => {
     onChange({
       atprotoRelayUrl:
@@ -1329,6 +1557,11 @@ export function renderSettingsForm(
       ],
     )}
     ${renderSettingCheckboxRow('set-autopub', 'Auto-Publish Time Attack PBs to PDS', settings.autoPublishLaps)}
+    ${renderSettingCheckboxRow(
+      'set-clip-buf',
+      'Rolling 6s Instant Replay Clip Buffer (Desktop WebM)',
+      Boolean(settings.instantClipBuffer),
+    )}
     <div class="setting-row">
       <label for="set-relay">ATProto Relay URL (Global Discovery)</label>
       <input id="set-relay" type="text" placeholder="https://relay1.us-east.bsky.network" value="${escapeAttr(settings.atprotoRelayUrl)}" />

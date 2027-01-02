@@ -18,6 +18,15 @@ import type { CommunityTrackHub } from '../storage/atprotoTracks';
 import { CUSTOM_TRACK_CUP_ID } from '../storage/customTracks';
 import type { DailyChallengeInfo } from '../storage/drandDaily';
 import { extractGhostTargetFromHash } from '../storage/ghostCodec';
+import {
+  applyLiveryToCarSpec,
+  sanitizeCarLiveryOverride,
+  sanitizeRaceNumber,
+  sanitizeRacerTagline,
+  type CarLiveryOverride,
+  type RacerProfile,
+} from '../storage/racerProfile';
+import { fetchRacerProfileByDid, mergeRacerProfiles } from '../storage/racerProfileSync';
 import type { ControlsDialogTab } from '../ui/controlsDialog';
 import * as dialogs from '../ui/dialogs';
 import { formatLapTime } from '../ui/format';
@@ -33,6 +42,7 @@ export interface ModalDialogsHost {
   leaderboard: AtprotoLeaderboardProvider;
   trackHub: CommunityTrackHub;
   updateSettings: (patch: Partial<GameSettings>) => void;
+  updateRacerProfile: (next: RacerProfile, invalidatedCarId?: string) => void;
   getDualSenseStatus: () => DualSenseStatus;
   getPendingLapSave: () => Promise<void> | null;
   getCurrentSimTrackId: () => string | undefined;
@@ -74,6 +84,8 @@ export class ModalDialogsController {
   private host: ModalDialogsHost;
   private trackThumbs = createTrackThumbnailScheduler();
   private garageThumbs = createGarageThumbnailScheduler();
+  private liveryBoothOpen = false;
+  private liveryStatus: { text: string; kind: 'info' | 'ok' | 'err' } | null = null;
 
   constructor(host: ModalDialogsHost) {
     this.host = host;
@@ -208,19 +220,27 @@ export class ModalDialogsController {
         state.gameMode === 'time-attack'
           ? CANONICAL_TIME_ATTACK_CC
           : sanitizeRaceCc(state.settings.raceCc);
+      const paintedAll = ALL_CARS.map((c) => applyLiveryToCarSpec(c, state.racerProfile));
+      const paintedProgress = PROGRESS_CARS.map((c) => applyLiveryToCarSpec(c, state.racerProfile));
+      const paintedById = new Map(paintedAll.map((c) => [c.id, c]));
       dialogs.renderCarPickerDialog(
         dom.carPickerBody,
         {
           activeMode: state.gameMode,
-          allCars: ALL_CARS,
-          progressCars: PROGRESS_CARS,
+          allCars: paintedAll,
+          progressCars: paintedProgress,
           carClassFilter: state.carClassFilter,
           activeRaceCc,
           selectedCarId: state.selectedCarId,
           activeTrack,
           speedUnit: state.settings.speedUnit,
           saveData: state.saveData,
-          getCarThumbnail: (carId) => this.host.renderer.getCachedCarThumbnail(carId),
+          racerProfile: state.racerProfile,
+          atprotoSignedIn: this.host.auth.isSignedIn(),
+          liveryBoothOpen: this.liveryBoothOpen,
+          liveryStatus: this.liveryStatus,
+          getCarThumbnail: (carId) =>
+            this.host.renderer.getCachedCarThumbnail(carId, paintedById.get(carId)),
         },
         {
           onSelectCarClassFilter: (filter) => {
@@ -228,7 +248,7 @@ export class ModalDialogsController {
             render();
           },
           onPreviewCar: (carId) => {
-            const spec = ALL_CARS.find((c) => c.id === carId);
+            const spec = paintedById.get(carId);
             if (spec) this.host.renderer.setMenuShowcase(spec, activeTrack);
           },
           onSelectCar: (carId) => {
@@ -237,9 +257,82 @@ export class ModalDialogsController {
             if (dom.carPickerDialog.open) dom.carPickerDialog.close();
             this.host.refreshMenu();
           },
+          onToggleLiveryBooth: (open) => {
+            this.liveryBoothOpen = open;
+          },
+          onUpdateCarLivery: (carId, livery: CarLiveryOverride) => {
+            const clean = sanitizeCarLiveryOverride(livery);
+            if (!clean) return;
+            const next: RacerProfile = {
+              ...state.racerProfile,
+              favoriteCarId: carId,
+              customLiveries: { ...state.racerProfile.customLiveries, [carId]: clean },
+              updatedAt: new Date().toISOString(),
+            };
+            this.liveryStatus = { text: 'Paint updated · live in 3D Showroom & P2P!', kind: 'ok' };
+            this.host.updateRacerProfile(next, carId);
+            render();
+          },
+          onResetCarLivery: (carId) => {
+            const rest = { ...state.racerProfile.customLiveries };
+            delete rest[carId];
+            const next: RacerProfile = {
+              ...state.racerProfile,
+              customLiveries: rest,
+              updatedAt: new Date().toISOString(),
+            };
+            this.liveryStatus = { text: 'Restored factory paint.', kind: 'info' };
+            this.host.updateRacerProfile(next, carId);
+            render();
+          },
+          onUpdateProfileMeta: (patch) => {
+            const nextNum =
+              patch.raceNumber !== undefined
+                ? sanitizeRaceNumber(patch.raceNumber, state.racerProfile.raceNumber)
+                : state.racerProfile.raceNumber;
+            const nextTag =
+              patch.tagline !== undefined
+                ? sanitizeRacerTagline(patch.tagline)
+                : state.racerProfile.tagline;
+            const nextLiveries = { ...state.racerProfile.customLiveries };
+            const curCustom = nextLiveries[state.selectedCarId];
+            if (curCustom && patch.raceNumber !== undefined) {
+              nextLiveries[state.selectedCarId] = { ...curCustom, raceNumber: nextNum };
+            }
+            const next: RacerProfile = {
+              ...state.racerProfile,
+              raceNumber: nextNum,
+              tagline: nextTag,
+              customLiveries: nextLiveries,
+              updatedAt: new Date().toISOString(),
+            };
+            this.liveryStatus = { text: `Profile updated (#${nextNum}).`, kind: 'ok' };
+            this.host.updateRacerProfile(
+              next,
+              patch.raceNumber !== undefined ? undefined : state.selectedCarId,
+            );
+            render();
+          },
+          onSyncProfileToPds: async () => {
+            if (!this.host.auth.isSignedIn()) {
+              if (dom.carPickerDialog.open) dom.carPickerDialog.close();
+              this.openAuth();
+              return { ok: false, message: 'Sign in with Bluesky first to sync your PDS profile.' };
+            }
+            try {
+              const out = await this.host.auth.saveRacerProfile(state.racerProfile);
+              const msg = `Synced to PDS (${out.uri.slice(0, 42)}…)!`;
+              this.liveryStatus = { text: msg, kind: 'ok' };
+              return { ok: true, message: msg };
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : 'PDS profile sync failed';
+              this.liveryStatus = { text: msg, kind: 'err' };
+              return { ok: false, message: msg };
+            }
+          },
         },
       );
-      this.garageThumbs.schedule(dom.carPickerBody, dom.carPickerDialog, ALL_CARS, (spec) =>
+      this.garageThumbs.schedule(dom.carPickerBody, dom.carPickerDialog, paintedAll, (spec) =>
         this.host.renderer.renderCarThumbnail(spec),
       );
     };
@@ -264,6 +357,12 @@ export class ModalDialogsController {
           onAppPassSignIn: async (handle, appPass, remember) => {
             const info = await this.host.auth.signInWithAppPassword(handle, appPass, remember);
             state.statusBanner = `SIGNED IN AS @${info.handle} · SOVEREIGN PDS CONNECTED`;
+            void fetchRacerProfileByDid(info.did, { pdsOverrideUrl: info.pdsUrl })
+              .then((remote) => {
+                if (!remote) return;
+                this.host.updateRacerProfile(mergeRacerProfiles(state.racerProfile, remote));
+              })
+              .catch(() => {});
             render();
             if (state.mode === 'menu') this.host.refreshMenu();
             if (dom.ghostDialog.open) void this.refreshGhost();

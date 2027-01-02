@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { TRACK_THEMES } from '../../content/tracks';
 import type { CarClass, CarSpec, TrackThemePalette } from '../../sim/types';
+import { buildCarRigVisualKey } from '../../storage/racerProfile';
 import { buildCarVisualRig } from '../carMesh';
 import { createArcadeFacetMaterial, createSkyDomeMaterial } from '../shaders';
 
@@ -100,7 +101,7 @@ function frameThumbnailCamera(exteriorGroup: THREE.Object3D, cam: THREE.Perspect
  * Lazy offscreen 3D showroom studio for Garage card thumbnails (reuses main WebGL context).
  */
 export class CarThumbnailStudio {
-  private cache = new Map<string, string>();
+  private cache = new Map<string, { key: string; url: string }>();
   private scene: THREE.Scene | null = null;
   private mount: THREE.Group | null = null;
   private ringMat: THREE.MeshBasicMaterial | null = null;
@@ -113,8 +114,19 @@ export class CarThumbnailStudio {
   private imgData: ImageData | null = null;
   private studioTheme: TrackThemePalette | null = null;
 
-  getCached(carId: string): string | undefined {
-    return this.cache.get(carId);
+  getCached(carId: string, expectedSpec?: CarSpec): string | undefined {
+    const entry = this.cache.get(carId);
+    if (!entry) return undefined;
+    if (expectedSpec && entry.key !== buildCarRigVisualKey(expectedSpec)) return undefined;
+    return entry.url;
+  }
+
+  invalidate(carId?: string): void {
+    if (carId) {
+      this.cache.delete(carId);
+    } else {
+      this.cache.clear();
+    }
   }
 
   clearCache(): void {
@@ -255,8 +267,9 @@ export class CarThumbnailStudio {
     postCamera: THREE.Camera,
     postMaterial: THREE.ShaderMaterial,
   ): string {
+    const visualKey = buildCarRigVisualKey(spec);
     const cached = this.cache.get(spec.id);
-    if (cached) return cached;
+    if (cached && cached.key === visualKey) return cached.url;
     if (renderer.getContext().isContextLost()) return '';
 
     this.ensureStudio();
@@ -331,7 +344,7 @@ export class CarThumbnailStudio {
     }
 
     const dataUrl = this.flipPixelsToDataUrl(w, h);
-    this.cache.set(spec.id, dataUrl);
+    this.cache.set(spec.id, { key: visualKey, url: dataUrl });
     return dataUrl;
   }
 }

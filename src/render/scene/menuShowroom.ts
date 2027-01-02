@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { TRACK_THEMES } from '../../content/tracks';
 import type { CarSpec, TrackDefinition, TrackThemePalette } from '../../sim/types';
+import { buildCarRigVisualKey } from '../../storage/racerProfile';
 import { buildCarVisualRig, type CarVisualRig } from '../carMesh';
 import {
   createArcadeFacetMaterial,
@@ -1059,9 +1060,10 @@ export class MenuShowroomScene {
       this.buildDiorama(theme);
     }
 
-    if (this.carSpecId === spec.id && !themeChanged && this.carRig) return;
+    const visualKey = buildCarRigVisualKey(spec);
+    if (this.carSpecId === visualKey && !themeChanged && this.carRig) return;
 
-    this.carSpecId = spec.id;
+    this.carSpecId = visualKey;
     while (this.carMount.children.length > 0) {
       const prev = this.carMount.children[0];
       this.carMount.remove(prev);

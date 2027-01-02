@@ -21,6 +21,7 @@ import {
   sanitizeBlueskyAvatarUrl,
   sanitizeHandleText,
 } from '../storage/atprotoAuth';
+import { sanitizeCarLiveryOverride, type CarLiveryOverride } from '../storage/racerProfile';
 import {
   buildCodeRaceInviteUrl,
   decodeTelemetryPacket,
@@ -107,6 +108,7 @@ export interface HostRaceRoomOptions {
   title?: string;
   quickPlay?: boolean;
   carId: string;
+  livery?: CarLiveryOverride;
   handleFallback: string;
 }
 
@@ -187,6 +189,7 @@ function toCircuitPeerSummary(p: PeerSummary): P2PPeerSummary {
     did: p.did,
     avatar: sanitizeBlueskyAvatarUrl(p.avatar),
     carId: extractCarIdFromMeta(p.meta),
+    livery: sanitizeCarLiveryOverride(p.meta?.livery) ?? undefined,
     ready: p.ready,
     rttMs: p.rttMs,
     jitterMs: p.jitterMs,
@@ -207,6 +210,7 @@ function sanitizeStartRacePeer(raw: unknown): P2PRaceStartPayload['peers'][numbe
     did: typeof peer.did === 'string' ? peer.did.slice(0, 128) : undefined,
     avatar: sanitizeBlueskyAvatarUrl(typeof peer.avatar === 'string' ? peer.avatar : undefined),
     carId: getCanonicalCar(rawCarId) ? rawCarId : 'vectra-f94',
+    livery: sanitizeCarLiveryOverride(peer.livery) ?? undefined,
     isHost: Boolean(peer.isHost),
   };
 }
@@ -301,9 +305,11 @@ function buildLobbyMeta(
   config: P2PLobbyConfig,
   carId: string,
   trackName?: string,
+  livery?: CarLiveryOverride,
 ): Record<string, unknown> {
   return {
     carId,
+    ...(livery ? { livery } : {}),
     laps: config.laps,
     aiCount: config.aiCount,
     difficulty: config.difficulty,
@@ -337,6 +343,7 @@ export class P2PRaceSession {
   private readonly callbacks: P2PSessionCallbacks;
 
   private localCarId = 'vectra-f94';
+  private localLivery?: CarLiveryOverride;
   private localReady = true;
   private visibility: P2PVisibility = 'public';
   private region = 'global';
@@ -505,6 +512,7 @@ export class P2PRaceSession {
       onJoin: async (lobby) => {
         await this.joinAtprotoLobby(lobby.uri, {
           carId: params.carId,
+          livery: params.livery,
           handleFallback: params.handleFallback,
         });
       },
@@ -525,6 +533,7 @@ export class P2PRaceSession {
 
   private applyHostOptions(params: HostRaceRoomOptions): void {
     this.localCarId = getCanonicalCar(params.carId) ? params.carId : 'vectra-f94';
+    this.localLivery = sanitizeCarLiveryOverride(params.livery) ?? undefined;
     this.localReady = true;
     this.visibility = params.visibility ?? 'public';
     this.region = params.region ?? 'global';
@@ -547,7 +556,7 @@ export class P2PRaceSession {
 
   async hostAtprotoLobby(params: HostRaceRoomOptions): Promise<P2PSessionSnapshot> {
     this.applyHostOptions(params);
-    const meta = buildLobbyMeta(this.config, this.localCarId, this.trackName);
+    const meta = buildLobbyMeta(this.config, this.localCarId, this.trackName, this.localLivery);
     const snap = await this.skyMatch.hostAtprotoLobby(
       {
         title: params.title,
@@ -577,7 +586,7 @@ export class P2PRaceSession {
     if (this.skyMatch.getRole() !== 'host') {
       this.applyHostOptions({ ...params, visibility: 'unlisted' });
     }
-    const meta = buildLobbyMeta(this.config, this.localCarId, this.trackName);
+    const meta = buildLobbyMeta(this.config, this.localCarId, this.trackName, this.localLivery);
     const code = await this.skyMatch.createManualOfferCode({
       mode: BSC_SKYMATCH_MODE,
       mapId: this.config.trackId,
@@ -595,26 +604,28 @@ export class P2PRaceSession {
 
   async joinAtprotoLobby(
     lobbyUri: string,
-    params: { carId: string; handleFallback: string },
+    params: { carId: string; livery?: CarLiveryOverride; handleFallback: string },
   ): Promise<P2PSessionSnapshot> {
     this.localCarId = getCanonicalCar(params.carId) ? params.carId : 'vectra-f94';
+    this.localLivery = sanitizeCarLiveryOverride(params.livery) ?? undefined;
     this.localReady = true;
     await this.skyMatch.joinAtprotoLobby(lobbyUri, {
       handleFallback: params.handleFallback,
-      meta: { carId: this.localCarId },
+      meta: { carId: this.localCarId, ...(this.localLivery ? { livery: this.localLivery } : {}) },
     });
     return this.getSnapshot();
   }
 
   async joinManualOfferCode(
     rawOfferCode: string,
-    params: { carId: string; handleFallback: string },
+    params: { carId: string; livery?: CarLiveryOverride; handleFallback: string },
   ): Promise<string> {
     this.localCarId = getCanonicalCar(params.carId) ? params.carId : 'vectra-f94';
+    this.localLivery = sanitizeCarLiveryOverride(params.livery) ?? undefined;
     this.localReady = true;
     return this.skyMatch.joinManualOfferCode(rawOfferCode, {
       handleFallback: params.handleFallback,
-      meta: { carId: this.localCarId },
+      meta: { carId: this.localCarId, ...(this.localLivery ? { livery: this.localLivery } : {}) },
     });
   }
 
@@ -658,7 +669,7 @@ export class P2PRaceSession {
       ...(patch.damageEnabled !== undefined ? { damageEnabled: patch.damageEnabled } : {}),
       ...(patch.ruleset !== undefined ? { ruleset: sanitizeP2PRuleset(patch.ruleset) } : {}),
     };
-    const meta = buildLobbyMeta(this.config, this.localCarId, this.trackName);
+    const meta = buildLobbyMeta(this.config, this.localCarId, this.trackName, this.localLivery);
     void this.skyMatch.updateLobbyStatus({
       mapId: this.config.trackId,
       mapUri: this.config.trackUri,
@@ -669,9 +680,15 @@ export class P2PRaceSession {
     });
   }
 
-  updateLocalCar(carId: string): void {
+  updateLocalCar(carId: string, livery?: CarLiveryOverride): void {
     this.localCarId = getCanonicalCar(carId) ? carId : 'vectra-f94';
-    this.skyMatch.updateLocalMeta({ carId: this.localCarId });
+    if (livery !== undefined) {
+      this.localLivery = sanitizeCarLiveryOverride(livery) ?? undefined;
+    }
+    this.skyMatch.updateLocalMeta({
+      carId: this.localCarId,
+      ...(this.localLivery ? { livery: this.localLivery } : {}),
+    });
   }
 
   toggleLocalReady(): void {
@@ -707,6 +724,7 @@ export class P2PRaceSession {
         did: p.did,
         avatar: p.avatar,
         carId: p.carId,
+        ...(p.livery ? { livery: p.livery } : {}),
         isHost: p.isHost,
       })),
     };

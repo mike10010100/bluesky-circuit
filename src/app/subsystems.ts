@@ -12,6 +12,7 @@ import type { ControlsDialogController } from '../ui/controlsDialog';
 import type { RaceHud } from '../ui/hud';
 import type { TrackForgeStudio } from '../ui/trackForge';
 import type { AppRuntimeState } from './appState';
+import type { InstantClipRecorder } from './clipRecorder';
 import { isDualSenseGamepadConnected } from './dialogHelpers';
 
 export interface AppDomRefs {
@@ -99,6 +100,9 @@ export interface LazySubsystemsHost {
   onSpectateCycle: (delta: number) => void;
   onSpectateToggleTv: () => void;
   onSpectateToggleActive: (active: boolean) => void;
+  onCaptureClip: () => void;
+  onOpenReadyClip: () => void;
+  onEditInForge: () => void;
   onGamepadNavSuspended: (suspended: boolean) => void;
 }
 
@@ -110,6 +114,7 @@ export class LazySubsystems {
   touchControls: TouchControlsOverlay | null = null;
   trackForge: TrackForgeStudio | null = null;
   controlsCtrl: ControlsDialogController | null = null;
+  clipRecorder: InstantClipRecorder | null = null;
 
   private hudLoadPromise: Promise<RaceHud> | null = null;
   private soundLoadPromise: Promise<ArcadeSoundEngine> | null = null;
@@ -117,6 +122,7 @@ export class LazySubsystems {
   private touchControlsLoadPromise: Promise<TouchControlsOverlay> | null = null;
   private trackForgeLoadPromise: Promise<TrackForgeStudio> | null = null;
   private controlsLoadPromise: Promise<ControlsDialogController> | null = null;
+  private clipLoadPromise: Promise<InstantClipRecorder> | null = null;
 
   constructor(host: LazySubsystemsHost) {
     this.host = host;
@@ -203,6 +209,9 @@ export class LazySubsystems {
             onToggleReplaySpeed: () => this.host.onToggleReplaySpeed(),
             onRestartReplayInspect: () => this.host.onRestartReplayInspect(),
             onExitReplayInspect: () => this.host.returnToMenu(),
+            onCaptureClip: () => this.host.onCaptureClip(),
+            onOpenReadyClip: () => this.host.onOpenReadyClip(),
+            onEditInForge: () => this.host.onEditInForge(),
           });
           this.hud = hud;
           return hud;
@@ -291,6 +300,23 @@ export class LazySubsystems {
     return this.touchControlsLoadPromise;
   }
 
+  ensureClipRecorder(): Promise<InstantClipRecorder> {
+    if (this.clipRecorder) return Promise.resolve(this.clipRecorder);
+    if (!this.clipLoadPromise) {
+      this.clipLoadPromise = import('./clipRecorder')
+        .then(({ InstantClipRecorder }) => {
+          const rec = new InstantClipRecorder();
+          this.clipRecorder = rec;
+          return rec;
+        })
+        .catch((err) => {
+          this.clipLoadPromise = null;
+          throw err;
+        });
+    }
+    return this.clipLoadPromise;
+  }
+
   ensureTrackForge(): Promise<TrackForgeStudio> {
     if (this.trackForge) return Promise.resolve(this.trackForge);
     if (!this.trackForgeLoadPromise) {
@@ -301,6 +327,7 @@ export class LazySubsystems {
             getAuthorHandle: () => this.host.auth.getSession()?.handle,
             getCurrentTrack: () => this.host.resolveTrackById(this.host.state.selectedTrackId),
             onTestDrive: (track) => {
+              this.host.state.forgePlaytestTrack = track;
               this.host.setSelectedTrackAndCup(track.id, CUSTOM_TRACK_CUP_ID);
               if (this.host.dom.trackForgeDialog.open) this.host.dom.trackForgeDialog.close();
               if (this.host.state.gameMode === 'championship') {
