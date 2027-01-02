@@ -1,5 +1,5 @@
 import { getCanonicalTrack } from './ghostVerifier';
-import { verifyInputProofDeterministic, type DeterministicReplayResult } from './inputProof';
+import type { DeterministicReplayResult } from './inputProof';
 import type { ReplayWorkerRequest, ReplayWorkerResponse } from './replayVerifyWorker';
 import type { LapRecord } from './types';
 
@@ -83,6 +83,7 @@ export async function verifyInputProofAsync(
 ): Promise<DeterministicReplayResult> {
   const worker = getWorker();
   if (!worker) {
+    const { verifyInputProofDeterministic } = await import('./inputProof');
     return verifyInputProofDeterministic(inputProofCode, expected);
   }
 

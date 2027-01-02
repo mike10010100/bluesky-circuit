@@ -4,13 +4,18 @@ import { ALL_TRACKS } from '../content/tracks';
 import type { P2PRaceSession, P2PSessionSnapshot } from '../net/p2pSession';
 import {
   computeNextP2PSeriesStandings,
+  P2P_TRACK_VOTE_DURATION_MS,
+  rollP2PTrackVoteOptions,
+  tallyP2PTrackVotes,
   type P2PRaceStartPayload,
+  type P2PReactionId,
   type P2PSeriesEntry,
+  type P2PTrackVoteState,
 } from '../net/protocol';
 import type { RemoteCarInterpolator } from '../net/remoteInterpolator';
 import type { RaceSimulation } from '../sim/raceState';
 import { sanitizeRaceCc } from '../sim/surface';
-import type { RaceCc, TrackDefinition } from '../sim/types';
+import type { P2PRuleset, RaceCc, TrackDefinition } from '../sim/types';
 import type { AtprotoAuthManager } from '../storage/atprotoAuth';
 import type { ClientAtprotoOptions } from '../storage/atprotoLeaderboard';
 import * as dialogs from '../ui/dialogs';
@@ -60,7 +65,7 @@ function buildP2PLobbyRenderKey(
     snapshot.manualAnswerCode ?? '',
     snapshot.signalingState,
     snapshot.iceWarning ?? '',
-    `${c.trackId}:${c.laps}:${c.aiCount}:${c.difficulty}:${c.raceCc}:${c.noContact ? 1 : 0}:${c.damageEnabled ? 1 : 0}`,
+    `${c.trackId}:${c.laps}:${c.aiCount}:${c.difficulty}:${c.raceCc}:${c.noContact ? 1 : 0}:${c.damageEnabled ? 1 : 0}:${c.ruleset ?? 'standard'}`,
     selectedCarId,
     authDid,
     String(seriesRaceCount),
@@ -75,6 +80,14 @@ function patchP2PRttCells(p2pBody: HTMLElement, snapshot: P2PSessionSnapshot): v
     const isMe = p.slot === snapshot.localSlot;
     cell.textContent = p.isHost && isMe ? 'LOCAL' : p.connected ? `${p.rttMs || 1} ms` : '...';
   }
+}
+
+export interface P2PReactionToast {
+  id: number;
+  slot: number;
+  handle: string;
+  reaction: P2PReactionId;
+  expiresAtMs: number;
 }
 
 export class P2PController {
@@ -92,6 +105,11 @@ export class P2PController {
   private seriesRaceCount = 0;
   private raceRecordedInSeries = false;
   private finishVersion = 0;
+  private trackVote: P2PTrackVoteState | null = null;
+  private trackVoteRoundSeq = 0;
+  private trackVoteTimer: number | null = null;
+  private reactionSeq = 0;
+  private recentReactions: P2PReactionToast[] = [];
 
   constructor(host: P2PControllerHost) {
     this.host = host;
@@ -121,6 +139,7 @@ export class P2PController {
       raceCc: state.settings.raceCc,
       noContact: state.p2pNoContact,
       damageEnabled: state.p2pDamageEnabled,
+      ruleset: state.p2pRuleset,
       visibility: state.p2pVisibility,
       region: state.p2pRegion,
     });
@@ -138,10 +157,110 @@ export class P2PController {
   getHudBadge(isOnlineP2PMode: boolean): string | null {
     if (!isOnlineP2PMode || !this.p2p?.isActive()) return null;
     const snap = this.p2p.getSnapshot();
-    return `SKYMATCH P2P · ${snap.connectedPeerCount + 1} RACERS · ${snap.config.noContact ? 'NO-CONTACT · ' : ''}${snap.averageRttMs || 1}ms RTT`;
+    const ruleTag = snap.config.ruleset === 'elimination' ? 'KNOCKOUT · ' : '';
+    return `SKYMATCH P2P · ${ruleTag}${snap.connectedPeerCount + 1} RACERS · ${snap.config.noContact ? 'NO-CONTACT · ' : ''}${snap.averageRttMs || 1}ms RTT`;
+  }
+
+  getActiveReactions(nowMs: number): P2PReactionToast[] {
+    if (this.recentReactions.length === 0) return [];
+    this.recentReactions = this.recentReactions.filter((r) => nowMs < r.expiresAtMs);
+    return this.recentReactions;
+  }
+
+  sendReaction(reaction: P2PReactionId): boolean {
+    if (!this.p2p?.isActive()) return false;
+    return this.p2p.sendReaction(reaction);
+  }
+
+  broadcastEliminationIfHost(carId: string, elimOrder: number, nextElimInSec: number): void {
+    if (this.p2p?.getRole() !== 'host') return;
+    this.p2p.broadcastElimination(carId, elimOrder, nextElimInSec);
+  }
+
+  cancelTrackVote(): void {
+    if (this.trackVoteTimer !== null) {
+      window.clearTimeout(this.trackVoteTimer);
+      this.trackVoteTimer = null;
+    }
+    if (this.trackVote !== null) {
+      this.trackVote = null;
+      this.finishVersion++;
+    }
+  }
+
+  private startTrackVoteIfHost(): void {
+    if (!this.p2p || this.p2p.getRole() !== 'host') return;
+    const snap = this.p2p.getSnapshot();
+    if (snap.connectedPeerCount < 1) return;
+    this.cancelTrackVote();
+    const available = this.host.getAllAvailableTracks();
+    const pool = available.length > 0 ? available : ALL_TRACKS;
+    const seed = Date.now() + this.seriesRaceCount * 101 + this.trackVoteRoundSeq * 37;
+    const options = rollP2PTrackVoteOptions(pool, snap.config.trackId, seed);
+    if (options.length === 0) return;
+
+    const roundId = ++this.trackVoteRoundSeq;
+    const endsAtMs = performance.now() + P2P_TRACK_VOTE_DURATION_MS;
+    this.trackVote = { roundId, options, votesBySlot: {}, endsAtMs };
+    this.finishVersion++;
+    this.p2p.broadcastTrackVoteStart(roundId, options, P2P_TRACK_VOTE_DURATION_MS);
+
+    this.trackVoteTimer = window.setTimeout(() => {
+      this.trackVoteTimer = null;
+      this.finalizeTrackVoteAndLaunch(roundId);
+    }, P2P_TRACK_VOTE_DURATION_MS);
+  }
+
+  private finalizeTrackVoteAndLaunch(roundId: number): void {
+    if (!this.p2p || this.p2p.getRole() !== 'host') return;
+    if (!this.trackVote || this.trackVote.roundId !== roundId) return;
+    const snap = this.p2p.getSnapshot();
+    if (snap.connectedPeerCount < 1 || this.host.state.mode !== 'race') {
+      this.cancelTrackVote();
+      return;
+    }
+    const { winnerIndex } = tallyP2PTrackVotes(this.trackVote.options, this.trackVote.votesBySlot);
+    const chosen = this.trackVote.options[winnerIndex];
+    this.cancelTrackVote();
+    if (!chosen) return;
+    const track = this.host.resolveTrackById(chosen.trackId);
+    this.applyHostTrackSelection(track);
+    try {
+      this.p2p.startLiveRace();
+    } catch (err) {
+      this.host.setLapToast(
+        err instanceof Error ? err.message : 'Could not launch voted circuit',
+        'err',
+        4500,
+      );
+    }
+  }
+
+  castTrackVote(optionIndex: number): void {
+    if (!this.p2p?.isActive() || !this.trackVote) return;
+    const idx = Math.max(0, Math.min(this.trackVote.options.length - 1, Math.floor(optionIndex)));
+    const snap = this.p2p.getSnapshot();
+    if (snap.role === 'host') {
+      this.applyHostVote(snap.localSlot, this.trackVote.roundId, idx);
+    } else {
+      this.trackVote.votesBySlot[snap.localSlot] = idx;
+      this.finishVersion++;
+      this.p2p.sendTrackVoteCast(this.trackVote.roundId, idx);
+    }
+  }
+
+  private applyHostVote(slot: number, roundId: number, optionIndex: number): void {
+    if (!this.p2p || this.p2p.getRole() !== 'host') return;
+    if (!this.trackVote || this.trackVote.roundId !== roundId) return;
+    if (optionIndex < 0 || optionIndex >= this.trackVote.options.length) return;
+    this.trackVote.votesBySlot[slot] = optionIndex;
+    this.finishVersion++;
+    const remainingMs = Math.max(0, this.trackVote.endsAtMs - performance.now());
+    this.p2p.broadcastTrackVoteState(roundId, { ...this.trackVote.votesBySlot }, remainingMs);
   }
 
   resetForRace(): void {
+    this.cancelTrackVote();
     this.remoteInterpolator?.reset();
     this.telemetryAccumSec = 0;
     this.telemetryRxCount = 0;
@@ -151,9 +270,11 @@ export class P2PController {
   }
 
   private resetSeries(): void {
+    this.cancelTrackVote();
     this.seriesStandings = [];
     this.seriesRaceCount = 0;
     this.raceRecordedInSeries = false;
+    this.recentReactions = [];
     this.finishVersion++;
   }
 
@@ -209,6 +330,7 @@ export class P2PController {
       this.p2p.broadcastSeriesUpdate(this.seriesStandings, this.seriesRaceCount);
       // Re-open room on SkyMatch between races so new friends can join seamlessly!
       this.p2p.setLobbyWaiting();
+      this.startTrackVoteIfHost();
     }
   }
 
@@ -220,6 +342,11 @@ export class P2PController {
     const localPeer = snap.peers.find((p) => p.slot === snap.localSlot);
     const hostPeer = snap.peers.find((p) => p.isHost);
     const nextTrack = this.pickRotatedTrack('next');
+    const vote = this.trackVote;
+    const voteSecLeft = vote
+      ? Math.max(0, Math.ceil((vote.endsAtMs - performance.now()) / 1000))
+      : 0;
+    const voteTally = vote ? tallyP2PTrackVotes(vote.options, vote.votesBySlot) : null;
     return {
       role: snap.role === 'host' ? 'host' : 'guest',
       roomId: snap.roomId,
@@ -232,7 +359,18 @@ export class P2PController {
       seriesRaceCount: this.seriesRaceCount,
       seriesStandings: this.seriesStandings,
       canPostSeriesToBluesky: this.host.auth.isSignedIn() && this.seriesStandings.length > 0,
-      version: this.finishVersion,
+      canSpectateLive: finishedHumans < humans.length,
+      trackVote:
+        vote && voteTally
+          ? {
+              roundId: vote.roundId,
+              options: vote.options,
+              counts: voteTally.counts,
+              localVoteIndex: vote.votesBySlot[snap.localSlot] ?? -1,
+              secondsLeft: voteSecLeft,
+            }
+          : null,
+      version: this.finishVersion * 32 + voteSecLeft,
     };
   }
 
@@ -280,8 +418,10 @@ export class P2PController {
 
   startRematchSameTrack(): void {
     if (this.p2p?.getRole() !== 'host') return;
+    this.cancelTrackVote();
     const sim = this.host.getSim();
     if (sim) this.recordRaceFinishInSeries(sim, true);
+    this.cancelTrackVote();
     try {
       this.p2p.startLiveRace();
     } catch (err) {
@@ -295,8 +435,10 @@ export class P2PController {
 
   startNextTrackRace(): void {
     if (this.p2p?.getRole() !== 'host') return;
+    this.cancelTrackVote();
     const sim = this.host.getSim();
     if (sim) this.recordRaceFinishInSeries(sim, true);
+    this.cancelTrackVote();
     const nextTrack = this.pickRotatedTrack('next');
     this.applyHostTrackSelection(nextTrack);
     try {
@@ -332,6 +474,7 @@ export class P2PController {
     laps?: number;
     noContact?: boolean;
     damageEnabled?: boolean;
+    ruleset?: P2PRuleset;
     raceCc?: RaceCc;
     visibility?: LobbyVisibility;
     region?: string;
@@ -351,9 +494,11 @@ export class P2PController {
   }
 
   handleRestartInP2P(): void {
+    this.cancelTrackVote();
     if (this.p2p?.getRole() === 'host') {
       const sim = this.host.getSim();
       if (sim && sim.phase === 'finished') this.recordRaceFinishInSeries(sim, true);
+      this.cancelTrackVote();
       this.p2p.broadcastReturnLobby();
     } else {
       this.host.returnToMenu();
@@ -375,6 +520,7 @@ export class P2PController {
       raceCc: state.settings.raceCc,
       noContact: state.p2pNoContact,
       damageEnabled: state.p2pDamageEnabled,
+      ruleset: state.p2pRuleset,
       visibility: state.p2pVisibility,
       region: state.p2pRegion,
       carId: state.selectedCarId,
@@ -442,6 +588,49 @@ export class P2PController {
                 this.seriesRaceCount = raceCount;
                 this.finishVersion++;
                 if (this.host.dom.p2pDialog.open) this.refreshDialog(true);
+              },
+              onReaction: (evt) => {
+                const now = performance.now();
+                this.recentReactions = [
+                  ...this.recentReactions.filter((r) => now < r.expiresAtMs),
+                  {
+                    id: ++this.reactionSeq,
+                    slot: evt.slot,
+                    handle: evt.handle,
+                    reaction: evt.reaction,
+                    expiresAtMs: now + 3200,
+                  },
+                ].slice(-4);
+              },
+              onVoteStart: (evt) => {
+                this.trackVote = {
+                  roundId: evt.roundId,
+                  options: evt.options,
+                  votesBySlot: {},
+                  endsAtMs: performance.now() + evt.durationMs,
+                };
+                this.finishVersion++;
+              },
+              onVoteCast: (slot, roundId, optionIndex) => {
+                this.applyHostVote(slot, roundId, optionIndex);
+              },
+              onVoteState: (evt) => {
+                if (!this.trackVote || this.trackVote.roundId !== evt.roundId) return;
+                this.trackVote.votesBySlot = evt.votesBySlot;
+                this.trackVote.endsAtMs = performance.now() + evt.remainingMs;
+                this.finishVersion++;
+              },
+              onElimSync: (evt) => {
+                const sim = this.host.getSim();
+                if (!sim) return;
+                const elimCar = sim.applyRemoteElimination(
+                  evt.carId,
+                  evt.elimOrder,
+                  evt.nextElimInSec,
+                );
+                if (elimCar) {
+                  this.host.setLapToast(`💥 ${elimCar.name} KNOCKED OUT!`, 'info', 2800);
+                }
               },
             },
             {
@@ -573,6 +762,10 @@ export class P2PController {
         onChangeDamageEnabled: (damageEnabled) => {
           state.p2pDamageEnabled = damageEnabled;
           this.p2p?.updateLobbyConfig({ damageEnabled });
+        },
+        onChangeRuleset: (ruleset: P2PRuleset) => {
+          state.p2pRuleset = ruleset;
+          this.p2p?.updateLobbyConfig({ ruleset });
         },
         onToggleReady: () => {
           this.p2p?.toggleLocalReady();

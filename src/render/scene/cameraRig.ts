@@ -128,6 +128,9 @@ export class RaceCameraRig {
   private tmpRolledUp = new THREE.Vector3();
   private tmpEye = new THREE.Vector3();
   private tmpLook = new THREE.Vector3();
+  private tvShotIndex = -1;
+  private tvAnchorPos = new THREE.Vector3();
+  private tvAnchorUp = new THREE.Vector3(0, 1, 0);
 
   get primaryCamera(): THREE.PerspectiveCamera {
     return this.slots[0].camera;
@@ -143,6 +146,7 @@ export class RaceCameraRig {
       this.extraSlots[i].smoothRoll = 0;
       this.extraSlots[i].smoothAirLag = 0;
     }
+    this.tvShotIndex = -1;
   }
 
   resizeAspect(aspect: number): void {
@@ -336,5 +340,78 @@ export class RaceCameraRig {
       this.tmpPos.y + slot.camSmoothFwd.y * targets.lookAhead + this.tmpUp.y * lookUpOff,
       this.tmpPos.z + slot.camSmoothFwd.z * targets.lookAhead + this.tmpUp.z * lookUpOff,
     );
+  }
+
+  /**
+   * Sweeping TV Broadcast Director camera for live P2P Spectating & Elimination Knockout:
+   * automatically alternates every 4.5s between Trackside Apex Pan, Elevated Helicopter Follow,
+   * and Tight Low Hero Chase along the active TrackSpline.
+   */
+  updateTvDirector(
+    slotIndex: number,
+    car: RaceCar,
+    pose: RacePose,
+    sim: RaceSimulation,
+    dt: number,
+    timeSec: number,
+  ): void {
+    const slot = this.slots[slotIndex];
+    const cam = slot.camera;
+    this.tmpPos.set(pose.pos.x, pose.pos.y, pose.pos.z);
+    this.tmpFwd.set(pose.travelForward.x, pose.travelForward.y, pose.travelForward.z);
+    this.tmpUp.set(pose.up.x, pose.up.y, pose.up.z);
+    this.tmpRight.set(pose.right.x, pose.right.y, pose.right.z);
+
+    const shotBucket = Math.floor(timeSec / 4.5);
+    const angleKind = shotBucket % 3;
+
+    if (angleKind === 0) {
+      // Trackside low-angle apex pan positioned ahead on the outer shoulder
+      if (shotBucket !== this.tvShotIndex) {
+        this.tvShotIndex = shotBucket;
+        const aheadS = sim.spline.wrapS(pose.s + Math.max(32, Math.min(72, car.speed * 1.15)));
+        const sideSign = shotBucket % 2 === 0 ? 1 : -1;
+        const wp = sim.spline.toWorldPose(aheadS, sideSign * 14.5, 4.2, 0);
+        this.tvAnchorPos.set(wp.pos.x, wp.pos.y, wp.pos.z);
+        this.tvAnchorUp.set(0, 1, 0);
+      }
+      const dist = this.tvAnchorPos.distanceTo(this.tmpPos);
+      const zoomFov = THREE.MathUtils.clamp(62 - dist * 0.34, 28, 60);
+      cam.fov += (zoomFov - cam.fov) * Math.min(1, dt * 8);
+      cam.updateProjectionMatrix();
+      cam.position.copy(this.tvAnchorPos);
+      cam.up.copy(this.tvAnchorUp);
+      cam.lookAt(this.tmpPos.x, this.tmpPos.y + 1.0, this.tmpPos.z);
+      slot.camInitialized = false;
+      return;
+    }
+
+    this.tvShotIndex = shotBucket;
+    const isHeli = angleKind === 1;
+    const targetFov = isHeli ? 52 : 66;
+    cam.fov += (targetFov - cam.fov) * Math.min(1, dt * 6);
+    cam.updateProjectionMatrix();
+
+    const sideSweep = isHeli ? Math.sin(timeSec * 0.55) * 11.5 : -3.4;
+    const back = isHeli ? 15.5 : 5.4;
+    const elev = isHeli ? 10.5 : 1.7;
+    this.tmpEye
+      .copy(this.tmpPos)
+      .addScaledVector(this.tmpFwd, -back)
+      .addScaledVector(this.tmpRight, sideSweep)
+      .addScaledVector(this.tmpUp, elev);
+
+    const alpha = slot.camInitialized ? 1 - Math.exp(-dt * 5.5) : 1;
+    cam.position.lerp(this.tmpEye, alpha);
+    cam.up
+      .set(0, 1, 0)
+      .lerp(this.tmpUp, isHeli ? 0.15 : 0.45)
+      .normalize();
+    cam.lookAt(
+      this.tmpPos.x + this.tmpFwd.x * (isHeli ? 8 : 12),
+      this.tmpPos.y + this.tmpFwd.y * (isHeli ? 8 : 12) + 0.9,
+      this.tmpPos.z + this.tmpFwd.z * (isHeli ? 8 : 12),
+    );
+    slot.camInitialized = true;
   }
 }

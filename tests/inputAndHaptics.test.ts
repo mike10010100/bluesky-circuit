@@ -165,6 +165,8 @@ function makeCarState(overrides: Partial<CarState> = {}): CarState {
     sectorTimesMs: [],
     finished: false,
     finishTimeMs: null,
+    eliminated: false,
+    eliminatedOrder: 0,
     wrongWay: false,
     position: 1,
     aiPersonality: 'apex-hunter',

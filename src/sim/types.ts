@@ -40,6 +40,8 @@ export type CameraMode = 'chase-far' | 'chase-close' | 'hood' | 'cockpit';
 export type AspectPreset = 'auto' | '4:3' | '16:9' | '21:9' | '32:9';
 export type GameMode =
   'quick-race' | 'championship' | 'time-attack' | 'split-screen' | 'online-p2p';
+export type ArcadeRuleset = 'standard' | 'elimination' | 'checkpoint-rush' | 'combo-attack';
+export type P2PRuleset = 'standard' | 'elimination';
 export type SplitScreenLayout = '2p-horizontal' | '2p-vertical' | '4p-quad';
 export type ParMedal = 'none' | 'bronze' | 'silver' | 'gold';
 export type GhostTargetKind =
@@ -385,6 +387,8 @@ export interface CarState {
   sectorTimesMs: number[];
   finished: boolean;
   finishTimeMs: number | null;
+  eliminated: boolean;
+  eliminatedOrder: number;
   wrongWay: boolean;
   position: number; // 1..N live race rank
 

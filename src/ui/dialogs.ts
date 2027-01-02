@@ -634,6 +634,7 @@ interface P2PLobbyCallbacks {
   onChangeAiCount?: (aiCount: number) => void;
   onChangeNoContact: (noContact: boolean) => void;
   onChangeDamageEnabled?: (damageEnabled: boolean) => void;
+  onChangeRuleset?: (ruleset: 'standard' | 'elimination') => void;
   onToggleReady: () => void;
   onStartLiveRace: () => void;
   onLeaveLobby: () => Promise<void>;
@@ -770,6 +771,12 @@ function bindP2PLobbyEvents(
     ?.addEventListener('click', () => {
       callbacks.onChangeDamageEnabled?.(!snapshot.config.damageEnabled);
     });
+  body
+    .querySelector<HTMLButtonElement>('[data-p2p-toggle-ruleset]')
+    ?.addEventListener('click', () => {
+      const next = snapshot.config.ruleset === 'elimination' ? 'standard' : 'elimination';
+      callbacks.onChangeRuleset?.(next);
+    });
   body.querySelector<HTMLButtonElement>('[data-p2p-gen-offer]')?.addEventListener('click', () => {
     void callbacks.onCreateManualSlot();
   });
@@ -863,6 +870,7 @@ export function renderP2PLobbyDialog(
   const aiMeta = snapshot.config.aiCount > 0 ? `+${snapshot.config.aiCount} AI` : 'HUMANS ONLY';
   const contactMeta = snapshot.config.noContact ? 'GHOST (NO CONTACT)' : 'FULL CONTACT';
   const damageMeta = snapshot.config.damageEnabled ? 'PIT DAMAGE ON' : 'DAMAGE OFF';
+  const rulesetMeta = snapshot.config.ruleset === 'elimination' ? 'ELIMINATION KO' : 'STANDARD GP';
   const primaryFooterBtn = isHost
     ? `<button type="button" class="btn btn-primary" data-p2p-start-race ${connectedOthers === 0 ? 'disabled' : ''}>
         ${connectedOthers > 0 ? `START LIVE RACE (${connectedOthers + 1} DRIVERS)` : 'WAITING FOR AN OPPONENT TO CONNECT...'}
@@ -879,10 +887,13 @@ export function renderP2PLobbyDialog(
         <span class="pill ${connectedOthers > 0 ? 'pill-live' : ''}">${connectedOthers > 0 ? `SKYMATCH LIVE · ${snapshot.averageRttMs || 1}ms RTT` : 'AWAITING PEERS'}</span>
       </div>
       <div class="p2p-room-meta">
-        <span>${escapeHtml(track.name)} · ${RACE_CC_META[sanitizeRaceCc(snapshot.config.raceCc)].shortLabel} · ${snapshot.config.laps} LAPS · ${aiMeta} · ${contactMeta} · ${damageMeta}</span>
+        <span>${escapeHtml(track.name)} · ${RACE_CC_META[sanitizeRaceCc(snapshot.config.raceCc)].shortLabel} · ${snapshot.config.laps} LAPS · ${aiMeta} · ${rulesetMeta} · ${contactMeta} · ${damageMeta}</span>
         ${
           isHost
-            ? `<button type="button" class="hud-chip-btn" data-p2p-toggle-contact>
+            ? `<button type="button" class="hud-chip-btn" data-p2p-toggle-ruleset>
+                ${rulesetMeta}
+              </button>
+              <button type="button" class="hud-chip-btn" data-p2p-toggle-contact>
                 MODE: ${contactMeta}
               </button>
               <button type="button" class="hud-chip-btn" data-p2p-toggle-damage>

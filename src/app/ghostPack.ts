@@ -60,6 +60,24 @@ async function resolveTimeAttackGhost(params: {
   return null;
 }
 
+function findNextFasterRivalIndex(
+  board: ReadonlyArray<{ lapMs: number; ghostCode?: string }>,
+  pbMs: number,
+): number {
+  for (let i = board.length - 1; i >= 0; i--) {
+    if (board[i].lapMs < pbMs && board[i].ghostCode) return i;
+  }
+  return -1;
+}
+
+async function decodeNamedRival(
+  rec: { handle: string; ghostCode?: string } | undefined,
+): Promise<GhostReplayData | null> {
+  if (!rec) return null;
+  const g = await tryDecodeGhost(rec.ghostCode);
+  return g ? { ...g, handle: rec.handle } : null;
+}
+
 async function appendCachedPackRivals(params: {
   trackId: string;
   pbMs: number;
@@ -77,34 +95,18 @@ async function appendCachedPackRivals(params: {
     board = await params.leaderboard.fetchCachedTrackLeaderboard(params.trackId, { limit: 20 });
   }
 
-  let nextFasterIdx = -1;
-  for (let i = board.length - 1; i >= 0; i--) {
-    if (board[i].lapMs < params.pbMs && board[i].ghostCode) {
-      nextFasterIdx = i;
-      break;
-    }
-  }
+  const nextFasterIdx = findNextFasterRivalIndex(board, params.pbMs);
+  const nextFasterRec = nextFasterIdx >= 0 ? board[nextFasterIdx] : undefined;
   const topLeader = board.find((r) => r.ghostCode);
-  let targetRival: GhostReplayData | null = null;
 
-  if (nextFasterIdx >= 0) {
-    const rec = board[nextFasterIdx];
-    const g = await tryDecodeGhost(rec.ghostCode);
-    if (g) {
-      const named = { ...g, handle: rec.handle };
-      params.pushUnique(named, '#00f5ff');
-      targetRival = named;
-    }
-  }
-  if (topLeader && (nextFasterIdx < 0 || topLeader !== board[nextFasterIdx])) {
-    const g = await tryDecodeGhost(topLeader.ghostCode);
-    if (g) {
-      const named = { ...g, handle: topLeader.handle };
-      params.pushUnique(named, '#ff4fd8');
-      if (!targetRival) targetRival = named;
-    }
-  }
-  return targetRival;
+  const nextNamed = await decodeNamedRival(nextFasterRec);
+  if (nextNamed) params.pushUnique(nextNamed, '#00f5ff');
+
+  const distinctLeader = topLeader && topLeader !== nextFasterRec ? topLeader : undefined;
+  const leaderNamed = await decodeNamedRival(distinctLeader);
+  if (leaderNamed) params.pushUnique(leaderNamed, '#ff4fd8');
+
+  return nextNamed ?? leaderNamed;
 }
 
 /**

@@ -12,10 +12,10 @@ import {
   extractTrackTargetFromHash,
   extractTrackTargetFromInput,
   TRACK_CODE_PREFIX,
-  TRACK_FORGE_TEMPLATES,
   validateAndBuildCustomTrack,
   type CustomTrackDraft,
 } from '../src/storage/customTracks';
+import { TRACK_FORGE_TEMPLATES } from '../src/storage/trackForgeTemplates';
 
 function createStorageMock(opts?: {
   throwOnGet?: boolean;

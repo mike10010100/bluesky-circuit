@@ -19,11 +19,11 @@ import type {
 import {
   buildTrackShareUrl,
   encodeTrackCode,
-  TRACK_FORGE_TEMPLATES,
   validateAndBuildCustomTrack,
   type CustomTrackDraft,
   type CustomTrackValidationResult,
 } from '../storage/customTracks';
+import { TRACK_FORGE_TEMPLATES } from '../storage/trackForgeTemplates';
 
 export type ForgeToolId =
   | 'node'

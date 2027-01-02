@@ -37,9 +37,9 @@ import {
   encodeTrackCode,
   loadSavedCustomTracks,
   removeCustomTrack,
-  TRACK_FORGE_TEMPLATES,
   validateAndBuildCustomTrack,
 } from '../src/storage/customTracks';
+import { TRACK_FORGE_TEMPLATES } from '../src/storage/trackForgeTemplates';
 import { ATPROTO_LAP_NSID } from '../src/storage/leaderboard';
 
 const APP_PASS_SESSION_KEY = 'bsc_atproto_pds_session_v1';

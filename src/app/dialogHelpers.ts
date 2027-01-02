@@ -1,6 +1,13 @@
 import type { P2PSessionSnapshot, P2PVisibility } from '../net/p2pSession';
 import { renderTrackThumbnail } from '../render/trackThumbnails';
-import type { AspectPreset, CarSpec, Difficulty, RaceCc, TrackDefinition } from '../sim/types';
+import type {
+  AspectPreset,
+  CarSpec,
+  Difficulty,
+  P2PRuleset,
+  RaceCc,
+  TrackDefinition,
+} from '../sim/types';
 
 export function buildIdleP2PSnapshot(params: {
   trackId: string;
@@ -10,6 +17,7 @@ export function buildIdleP2PSnapshot(params: {
   raceCc: RaceCc;
   noContact: boolean;
   damageEnabled?: boolean;
+  ruleset?: P2PRuleset;
   visibility?: P2PVisibility;
   region?: string;
 }): P2PSessionSnapshot {
@@ -26,6 +34,7 @@ export function buildIdleP2PSnapshot(params: {
       maxPlayers: 8,
       noContact: params.noContact,
       damageEnabled: params.damageEnabled ?? true,
+      ruleset: params.ruleset ?? 'standard',
     },
     visibility: params.visibility ?? 'public',
     region: params.region ?? 'global',

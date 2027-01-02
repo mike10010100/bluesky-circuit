@@ -20,9 +20,9 @@ import {
   decodeTrackCode,
   encodeTrackCode,
   extractTrackTargetFromHash,
-  TRACK_FORGE_TEMPLATES,
   validateAndBuildCustomTrack,
 } from '../src/storage/customTracks';
+import { TRACK_FORGE_TEMPLATES } from '../src/storage/trackForgeTemplates';
 import { encodeGhostCode, GhostRecorder } from '../src/storage/ghostCodec';
 
 function assert(cond: boolean, msg: string): void {
