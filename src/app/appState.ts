@@ -2,12 +2,14 @@ import type { DiscoveredLobby, LobbyVisibility } from '@mike10010100/skymatch';
 import { PROGRESS_CARS } from '../content/cars';
 import { ALL_TRACKS, TRACK_CUPS } from '../content/tracks';
 import type {
+  ArcadeRuleset,
   CarClass,
   GameMode,
   GameSettings,
   GhostReplayData,
   GhostTargetKind,
   LapRecord,
+  P2PRuleset,
   SaveProgressData,
   TrackSurfaceKind,
 } from '../sim/types';
@@ -21,6 +23,7 @@ type AppMode = 'menu' | 'race';
 export interface AppRuntimeState {
   mode: AppMode;
   gameMode: GameMode;
+  arcadeRuleset: ArcadeRuleset;
   paused: boolean;
   selectedCupId: string;
   trackSurfaceFilter: TrackSurfaceKind | 'ALL';
@@ -35,6 +38,7 @@ export interface AppRuntimeState {
   p2pLaps: number;
   p2pNoContact: boolean;
   p2pDamageEnabled: boolean;
+  p2pRuleset: P2PRuleset;
   p2pVisibility: LobbyVisibility;
   p2pRegion: string;
   p2pPublicLobbies: DiscoveredLobby[];
@@ -58,6 +62,7 @@ export function createInitialAppState(): AppRuntimeState {
   return {
     mode: 'menu',
     gameMode: 'quick-race',
+    arcadeRuleset: 'standard',
     paused: false,
     selectedCupId: TRACK_CUPS[0].id,
     trackSurfaceFilter: 'ALL',
@@ -72,6 +77,7 @@ export function createInitialAppState(): AppRuntimeState {
     p2pLaps: 3,
     p2pNoContact: false,
     p2pDamageEnabled: settings.damageEnabled,
+    p2pRuleset: 'standard',
     p2pVisibility: 'public',
     p2pRegion: 'global',
     p2pPublicLobbies: [],

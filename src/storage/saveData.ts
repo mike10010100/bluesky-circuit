@@ -157,6 +157,34 @@ export function recordDailyCompletion(prev: SaveProgressData, dateUtc: string): 
   };
 }
 
+function unlockNextProgressionTier(
+  next: SaveProgressData,
+  trackId: string,
+  tracks: TrackDefinition[],
+  cars: CarSpec[],
+): { newlyUnlockedTracks: string[]; newlyUnlockedCars: string[] } {
+  const newlyUnlockedTracks: string[] = [];
+  const newlyUnlockedCars: string[] = [];
+  const idx = tracks.findIndex((t) => t.id === trackId);
+  if (idx >= 0 && idx + 1 < tracks.length) {
+    const nextTrackId = tracks[idx + 1].id;
+    if (!next.unlockedTrackIds.includes(nextTrackId)) {
+      next.unlockedTrackIds.push(nextTrackId);
+      newlyUnlockedTracks.push(nextTrackId);
+    }
+  }
+  const rank = { D: 0, C: 1, B: 2, A: 3 };
+  const carUnlockOrder = cars
+    .filter((c) => c.isProgressChassis !== false)
+    .sort((a, b) => rank[a.carClass] - rank[b.carClass]);
+  const nextLockedCar = carUnlockOrder.find((c) => !next.unlockedCarIds.includes(c.id));
+  if (nextLockedCar) {
+    next.unlockedCarIds.push(nextLockedCar.id);
+    newlyUnlockedCars.push(nextLockedCar.id);
+  }
+  return { newlyUnlockedTracks, newlyUnlockedCars };
+}
+
 /**
  * Pure progression evaluator: awards unlocks & medals when finishing a Championship race or Time Attack lap.
  * - Finishing Top 3 in a Championship round unlocks the next circuit and next locked chassis tier!
@@ -188,9 +216,6 @@ export function applyRaceProgression(
     totalWins: prev.totalWins + (params.finishPosition === 1 ? 1 : 0),
   };
 
-  const newlyUnlockedTracks: string[] = [];
-  const newlyUnlockedCars: string[] = [];
-
   // Evaluate Time Attack / Race best lap against Bronze/Silver/Gold par times
   const trackDef = params.tracks.find((t) => t.id === params.trackId);
   let earnedMedal: ParMedal = 'none';
@@ -207,31 +232,11 @@ export function applyRaceProgression(
     (params.isChampionship && params.finishPosition <= 3) ||
     (!params.isChampionship && medalRank(earnedMedal) >= medalRank('silver'));
 
-  if (qualifiesForUnlock) {
-    const idx = params.tracks.findIndex((t) => t.id === params.trackId);
-    if (idx >= 0 && idx + 1 < params.tracks.length) {
-      const nextTrackId = params.tracks[idx + 1].id;
-      if (!next.unlockedTrackIds.includes(nextTrackId)) {
-        next.unlockedTrackIds.push(nextTrackId);
-        newlyUnlockedTracks.push(nextTrackId);
-      }
-    }
+  const unlocked = qualifiesForUnlock
+    ? unlockNextProgressionTier(next, params.trackId, params.tracks, params.cars)
+    : { newlyUnlockedTracks: [], newlyUnlockedCars: [] };
 
-    // Unlock the next locked Progress chassis in progression order (Class D -> C -> B -> A)
-    const carUnlockOrder = params.cars
-      .filter((c) => c.isProgressChassis !== false)
-      .sort((a, b) => {
-        const rank = { D: 0, C: 1, B: 2, A: 3 };
-        return rank[a.carClass] - rank[b.carClass];
-      });
-    const nextLockedCar = carUnlockOrder.find((c) => !next.unlockedCarIds.includes(c.id));
-    if (nextLockedCar) {
-      next.unlockedCarIds.push(nextLockedCar.id);
-      newlyUnlockedCars.push(nextLockedCar.id);
-    }
-  }
-
-  return { next, newlyUnlockedTracks, newlyUnlockedCars, earnedMedal };
+  return { next, ...unlocked, earnedMedal };
 }
 
 export function createChampionshipSession(
@@ -262,6 +267,32 @@ export function createChampionshipSession(
   };
 }
 
+function upsertCupFinisher(
+  byKey: Map<string, CupStanding>,
+  fin: { id: string; name: string; isPlayer: boolean; carId: string; position: number },
+): void {
+  const key = fin.isPlayer ? 'player' : fin.name;
+  const pts = pointsForPosition(fin.position);
+  const existing = byKey.get(key);
+  if (existing) {
+    existing.points += pts;
+    if (fin.position === 1) existing.wins += 1;
+    existing.lastPosition = fin.position;
+    return;
+  }
+  if (pts > 0 || byKey.size < 10) {
+    byKey.set(key, {
+      id: fin.id,
+      name: fin.name,
+      isPlayer: fin.isPlayer,
+      carId: fin.carId,
+      points: pts,
+      wins: fin.position === 1 ? 1 : 0,
+      lastPosition: fin.position,
+    });
+  }
+}
+
 export function recordChampionshipRound(
   session: ChampionshipSession,
   finishers: Array<{
@@ -276,27 +307,7 @@ export function recordChampionshipRound(
   for (const row of session.standings) {
     byKey.set(row.isPlayer ? 'player' : row.name, { ...row });
   }
-
-  for (const fin of finishers) {
-    const key = fin.isPlayer ? 'player' : fin.name;
-    const pts = pointsForPosition(fin.position);
-    const existing = byKey.get(key);
-    if (existing) {
-      existing.points += pts;
-      if (fin.position === 1) existing.wins += 1;
-      existing.lastPosition = fin.position;
-    } else if (pts > 0 || byKey.size < 10) {
-      byKey.set(key, {
-        id: fin.id,
-        name: fin.name,
-        isPlayer: fin.isPlayer,
-        carId: fin.carId,
-        points: pts,
-        wins: fin.position === 1 ? 1 : 0,
-        lastPosition: fin.position,
-      });
-    }
-  }
+  for (const fin of finishers) upsertCupFinisher(byKey, fin);
 
   const standings = Array.from(byKey.values()).sort(
     (a, b) => b.points - a.points || b.wins - a.wins || a.lastPosition - b.lastPosition,

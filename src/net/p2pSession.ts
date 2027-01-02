@@ -14,7 +14,7 @@ import {
 } from '@mike10010100/skymatch';
 import { getCanonicalCar, getCanonicalTrack, getMinTheoreticalLapMs } from '../sim/ghostVerifier';
 import { sanitizeRaceCc } from '../sim/surface';
-import type { Difficulty, RaceCc } from '../sim/types';
+import type { Difficulty, P2PRuleset, RaceCc, TrackSurfaceKind } from '../sim/types';
 import {
   type AtprotoAuthManager,
   type AtprotoEndpoints,
@@ -25,10 +25,13 @@ import {
   buildCodeRaceInviteUrl,
   decodeTelemetryPacket,
   encodeTelemetryPacket,
+  isValidP2PReaction,
   type P2PLobbyConfig,
   type P2PPeerSummary,
   type P2PRaceStartPayload,
+  type P2PReactionId,
   type P2PSeriesEntry,
+  type P2PTrackVoteOption,
   type TelemetryPacket,
 } from './protocol';
 import { createSkyMatchRecordAdapter, toSkyMatchEndpoints } from './skymatchAdapter';
@@ -72,6 +75,19 @@ export interface P2PSessionCallbacks {
   onPeerDisconnected: (peer: P2PPeerSummary) => void;
   onReturnLobby: () => void;
   onSeriesUpdate?: (standings: P2PSeriesEntry[], raceCount: number) => void;
+  onReaction?: (evt: { slot: number; handle: string; reaction: P2PReactionId }) => void;
+  onVoteStart?: (evt: {
+    roundId: number;
+    options: P2PTrackVoteOption[];
+    durationMs: number;
+  }) => void;
+  onVoteCast?: (slot: number, roundId: number, optionIndex: number) => void;
+  onVoteState?: (evt: {
+    roundId: number;
+    votesBySlot: Record<number, number>;
+    remainingMs: number;
+  }) => void;
+  onElimSync?: (evt: { carId: string; elimOrder: number; nextElimInSec: number }) => void;
 }
 
 export interface HostRaceRoomOptions {
@@ -85,6 +101,7 @@ export interface HostRaceRoomOptions {
   raceCc?: RaceCc;
   noContact?: boolean;
   damageEnabled?: boolean;
+  ruleset?: P2PRuleset;
   visibility?: P2PVisibility;
   region?: string;
   title?: string;
@@ -120,6 +137,35 @@ type CircuitAppMessage =
       type: 'series_sync';
       raceCount: number;
       standings: P2PSeriesEntry[];
+    }
+  | {
+      type: 'reaction';
+      fromSlot: number;
+      reaction: P2PReactionId;
+    }
+  | {
+      type: 'vote_start';
+      roundId: number;
+      options: P2PTrackVoteOption[];
+      durationMs: number;
+    }
+  | {
+      type: 'vote_cast';
+      slot: number;
+      roundId: number;
+      optionIndex: number;
+    }
+  | {
+      type: 'vote_state';
+      roundId: number;
+      votesBySlot: Record<number, number>;
+      remainingMs: number;
+    }
+  | {
+      type: 'elim_sync';
+      carId: string;
+      elimOrder: number;
+      nextElimInSec: number;
     };
 
 const VALID_TRACK_SLUG_RE = /^[a-zA-Z0-9._-]{1,64}$/;
@@ -165,32 +211,89 @@ function sanitizeStartRacePeer(raw: unknown): P2PRaceStartPayload['peers'][numbe
   };
 }
 
+function clampIntOrDefault(raw: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= min && n <= max ? Math.round(n) : fallback;
+}
+
+function sanitizeTrackIdOrFallback(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  return getCanonicalTrack(raw) || VALID_TRACK_SLUG_RE.test(raw) ? raw : fallback;
+}
+
+function sanitizeSeriesEntry(raw: unknown): P2PSeriesEntry | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.key !== 'string' || typeof r.handle !== 'string') return null;
+  return {
+    key: r.key.slice(0, 128),
+    handle: sanitizeHandleText(r.handle).slice(0, 48) || 'RACER',
+    points: Math.max(0, Math.min(100_000, Math.floor(Number(r.points) || 0))),
+    wins: Math.max(0, Math.min(10_000, Math.floor(Number(r.wins) || 0))),
+    races: Math.max(0, Math.min(10_000, Math.floor(Number(r.races) || 0))),
+    ...(typeof r.lastPos === 'number' && Number.isFinite(r.lastPos)
+      ? { lastPos: Math.max(1, Math.min(32, Math.floor(r.lastPos))) }
+      : {}),
+  };
+}
+
+function sanitizeP2PRuleset(raw: unknown): P2PRuleset {
+  return raw === 'elimination' ? 'elimination' : 'standard';
+}
+
+function sanitizeVoteOption(raw: unknown): P2PTrackVoteOption | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const trackId = typeof o.trackId === 'string' ? o.trackId : '';
+  if (!trackId || (!getCanonicalTrack(trackId) && !VALID_TRACK_SLUG_RE.test(trackId))) return null;
+  const tag =
+    o.tag === 'CLASSIC' || o.tag === 'STUNT' || o.tag === 'CUSTOM' || o.tag === 'WILDCARD'
+      ? o.tag
+      : 'WILDCARD';
+  const surface: TrackSurfaceKind =
+    o.surface === 'gravel' || o.surface === 'ice' || o.surface === 'mixed' ? o.surface : 'asphalt';
+  const rawName = typeof o.trackName === 'string' && o.trackName ? o.trackName : trackId;
+  return {
+    trackId,
+    trackName: sanitizeHandleText(rawName).slice(0, 48) || trackId,
+    tag,
+    surface,
+  };
+}
+
+function sanitizeVotesBySlot(raw: unknown): Record<number, number> {
+  const out: Record<number, number> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const slot = Math.floor(Number(k));
+    const idx = Math.floor(Number(v));
+    if (Number.isFinite(slot) && slot >= 0 && slot <= 7 && idx >= 0 && idx <= 2) {
+      out[slot] = idx;
+    }
+  }
+  return out;
+}
+
 function parseLobbyConfig(lobby: LobbyRecord | null, fallback: P2PLobbyConfig): P2PLobbyConfig {
   if (!lobby) return { ...fallback };
   const meta = lobby.meta ?? {};
-  const rawTrackId = lobby.mapId || fallback.trackId;
-  const trackId =
-    getCanonicalTrack(rawTrackId) || VALID_TRACK_SLUG_RE.test(rawTrackId)
-      ? rawTrackId
-      : fallback.trackId;
-  const lapsRaw = Number(meta.laps);
-  const aiRaw = lobby.botCount ?? Number(meta.aiCount);
   const diffRaw = meta.difficulty;
   return {
     roomId: lobby.roomId || fallback.roomId,
-    trackId,
+    trackId: sanitizeTrackIdOrFallback(lobby.mapId, fallback.trackId),
     trackUri: lobby.mapUri ?? (typeof meta.trackUri === 'string' ? meta.trackUri : undefined),
     trackShareCode:
       typeof meta.trackShareCode === 'string' && meta.trackShareCode.length <= 12_000
         ? meta.trackShareCode
         : undefined,
-    laps: Number.isFinite(lapsRaw) && lapsRaw >= 1 && lapsRaw <= 20 ? Math.round(lapsRaw) : 3,
-    aiCount: Number.isFinite(aiRaw) && aiRaw >= 0 && aiRaw <= 22 ? Math.round(aiRaw) : 8,
+    laps: clampIntOrDefault(meta.laps, 1, 20, 3),
+    aiCount: clampIntOrDefault(lobby.botCount ?? meta.aiCount, 0, 22, 8),
     difficulty: diffRaw === 'novice' || diffRaw === 'ace' ? diffRaw : 'pro',
     raceCc: sanitizeRaceCc(meta.raceCc),
     maxPlayers: Math.max(2, Math.min(8, lobby.maxPlayers || 8)),
     noContact: Boolean(meta.noContact),
     damageEnabled: meta.damageEnabled !== false,
+    ruleset: sanitizeP2PRuleset(meta.ruleset),
   };
 }
 
@@ -207,6 +310,7 @@ function buildLobbyMeta(
     raceCc: config.raceCc,
     noContact: config.noContact,
     damageEnabled: config.damageEnabled,
+    ruleset: config.ruleset ?? 'standard',
     ...(trackName ? { trackName: sanitizeHandleText(trackName).slice(0, 64) } : {}),
     ...(config.trackUri ? { trackUri: config.trackUri } : {}),
     ...(config.trackShareCode && config.trackShareCode.length <= 12_000
@@ -248,12 +352,15 @@ export class P2PRaceSession {
     maxPlayers: 8,
     noContact: false,
     damageEnabled: true,
+    ruleset: 'standard',
   };
 
   private lastSkyMatchSnap: SessionSnapshot;
   private telemetrySeq = 0;
   private lastBumpSentByTarget = new Map<number, number>();
   private lastBumpRecvBySender = new Map<number, number>();
+  private lastReactionSentMs = 0;
+  private lastReactionRecvBySender = new Map<number, number>();
   private pagehideHandler: (() => void) | null = null;
 
   constructor(
@@ -434,6 +541,7 @@ export class P2PRaceSession {
       maxPlayers: 8,
       noContact: Boolean(params.noContact),
       damageEnabled: params.damageEnabled !== false,
+      ruleset: sanitizeP2PRuleset(params.ruleset),
     };
   }
 
@@ -525,6 +633,7 @@ export class P2PRaceSession {
         | 'raceCc'
         | 'noContact'
         | 'damageEnabled'
+        | 'ruleset'
       > & { trackName?: string; visibility?: P2PVisibility; region?: string }
     >,
   ): void {
@@ -547,6 +656,7 @@ export class P2PRaceSession {
       ...(patch.raceCc !== undefined ? { raceCc: sanitizeRaceCc(patch.raceCc) } : {}),
       ...(patch.noContact !== undefined ? { noContact: patch.noContact } : {}),
       ...(patch.damageEnabled !== undefined ? { damageEnabled: patch.damageEnabled } : {}),
+      ...(patch.ruleset !== undefined ? { ruleset: sanitizeP2PRuleset(patch.ruleset) } : {}),
     };
     const meta = buildLobbyMeta(this.config, this.localCarId, this.trackName);
     void this.skyMatch.updateLobbyStatus({
@@ -587,6 +697,7 @@ export class P2PRaceSession {
       raceCc: this.config.raceCc,
       noContact: this.config.noContact,
       damageEnabled: this.config.damageEnabled,
+      ruleset: this.config.ruleset ?? 'standard',
       rngSeed,
       countdownDelayMs: 600,
       peers: connectedPeers.map((p) => ({
@@ -648,6 +759,81 @@ export class P2PRaceSession {
     this.callbacks.onReturnLobby();
   }
 
+  sendReaction(reaction: P2PReactionId): boolean {
+    const role = this.skyMatch.getRole();
+    if (role === 'idle' || !isValidP2PReaction(reaction)) return false;
+    const now = performance.now();
+    if (now - this.lastReactionSentMs < 1000) return false;
+    this.lastReactionSentMs = now;
+    const snap = this.getSnapshot();
+    const localSlot = snap.localSlot;
+    const localHandle = snap.peers.find((p) => p.slot === localSlot)?.handle ?? 'YOU';
+    const msg: CircuitAppMessage = { type: 'reaction', fromSlot: localSlot, reaction };
+    if (role === 'host') {
+      this.skyMatch.sendAppControl(msg);
+    } else {
+      this.skyMatch.sendAppControl(msg, 0);
+    }
+    this.callbacks.onReaction?.({ slot: localSlot, handle: localHandle, reaction });
+    return true;
+  }
+
+  broadcastTrackVoteStart(
+    roundId: number,
+    options: P2PTrackVoteOption[],
+    durationMs: number,
+  ): void {
+    if (this.skyMatch.getRole() !== 'host') return;
+    this.skyMatch.sendAppControl({
+      type: 'vote_start',
+      roundId: Math.floor(roundId),
+      options: options.slice(0, 3),
+      durationMs: Math.max(3000, Math.min(30_000, Math.round(durationMs))),
+    } satisfies CircuitAppMessage);
+  }
+
+  sendTrackVoteCast(roundId: number, optionIndex: number): void {
+    const role = this.skyMatch.getRole();
+    if (role === 'idle') return;
+    const cleanIdx = Math.max(0, Math.min(2, Math.floor(optionIndex)));
+    const localSlot = this.skyMatch.getLocalSlot();
+    if (role === 'guest') {
+      this.skyMatch.sendAppControl(
+        {
+          type: 'vote_cast',
+          slot: localSlot,
+          roundId: Math.floor(roundId),
+          optionIndex: cleanIdx,
+        } satisfies CircuitAppMessage,
+        0,
+      );
+    }
+  }
+
+  broadcastTrackVoteState(
+    roundId: number,
+    votesBySlot: Record<number, number>,
+    remainingMs: number,
+  ): void {
+    if (this.skyMatch.getRole() !== 'host') return;
+    this.skyMatch.sendAppControl({
+      type: 'vote_state',
+      roundId: Math.floor(roundId),
+      votesBySlot,
+      remainingMs: Math.max(0, Math.round(remainingMs)),
+    } satisfies CircuitAppMessage);
+  }
+
+  broadcastElimination(carId: string, elimOrder: number, nextElimInSec: number): void {
+    if (this.skyMatch.getRole() !== 'host') return;
+    this.skyMatch.sendAppControl({
+      type: 'elim_sync',
+      carId: carId.slice(0, 48),
+      elimOrder: Math.max(1, Math.min(32, Math.floor(elimOrder))),
+      nextElimInSec: Math.max(0, Math.round(nextElimInSec * 10) / 10),
+    } satisfies CircuitAppMessage);
+  }
+
   sendLocalTelemetry(packet: Omit<TelemetryPacket, 'slot' | 'seq'>): void {
     if (this.skyMatch.getRole() === 'idle') return;
     this.telemetrySeq = (this.telemetrySeq + 1) & 0xffff;
@@ -704,6 +890,7 @@ export class P2PRaceSession {
   async leave(): Promise<void> {
     this.lastBumpSentByTarget.clear();
     this.lastBumpRecvBySender.clear();
+    this.lastReactionRecvBySender.clear();
     await this.skyMatch.leave();
   }
 
@@ -750,7 +937,96 @@ export class P2PRaceSession {
       case 'series_sync':
         if (role === 'guest' && peer.isHost) this.handleSeriesSyncMessage(msg);
         return;
+      case 'reaction':
+        this.handleReactionMessage(fromSlot, msg);
+        return;
+      case 'vote_start':
+        if (role === 'guest' && peer.isHost) this.handleVoteStartMessage(msg);
+        return;
+      case 'vote_cast':
+        if (role === 'host') this.handleVoteCastMessage(fromSlot, msg);
+        return;
+      case 'vote_state':
+        if (role === 'guest' && peer.isHost) this.handleVoteStateMessage(msg);
+        return;
+      case 'elim_sync':
+        if (role === 'guest' && peer.isHost) this.handleElimSyncMessage(msg);
+        return;
     }
+  }
+
+  private handleReactionMessage(fromSlot: number, msg: Record<string, unknown>): void {
+    if (!isValidP2PReaction(msg.reaction)) return;
+    const role = this.skyMatch.getRole();
+    const senderSlot = role === 'host' ? fromSlot : Math.floor(Number(msg.fromSlot));
+    if (!Number.isFinite(senderSlot) || senderSlot < 0 || senderSlot > 7) return;
+    if (senderSlot === this.skyMatch.getLocalSlot()) return;
+
+    const now = performance.now();
+    if (now - (this.lastReactionRecvBySender.get(senderSlot) ?? 0) < 900) return;
+    this.lastReactionRecvBySender.set(senderSlot, now);
+
+    const peer = this.getSnapshot().peers.find((p) => p.slot === senderSlot);
+    this.callbacks.onReaction?.({
+      slot: senderSlot,
+      handle: peer?.handle ?? `P${senderSlot + 1}`,
+      reaction: msg.reaction,
+    });
+    if (role === 'host') {
+      this.skyMatch.broadcastAppControlExcept(
+        {
+          type: 'reaction',
+          fromSlot: senderSlot,
+          reaction: msg.reaction,
+        } satisfies CircuitAppMessage,
+        fromSlot,
+      );
+    }
+  }
+
+  private handleVoteStartMessage(msg: Record<string, unknown>): void {
+    if (!Array.isArray(msg.options)) return;
+    const options: P2PTrackVoteOption[] = [];
+    for (const raw of msg.options.slice(0, 3)) {
+      const clean = sanitizeVoteOption(raw);
+      if (clean) options.push(clean);
+    }
+    if (options.length === 0) return;
+    const roundId = Math.max(1, Math.floor(Number(msg.roundId) || 1));
+    const durationMs = Math.max(
+      3000,
+      Math.min(30_000, Math.round(Number(msg.durationMs) || 12_000)),
+    );
+    this.callbacks.onVoteStart?.({ roundId, options, durationMs });
+  }
+
+  private handleVoteCastMessage(fromSlot: number, msg: Record<string, unknown>): void {
+    const roundId = Math.floor(Number(msg.roundId));
+    const optionIndex = Math.floor(Number(msg.optionIndex));
+    if (!Number.isFinite(roundId) || !Number.isFinite(optionIndex)) return;
+    if (optionIndex < 0 || optionIndex > 2) return;
+    this.callbacks.onVoteCast?.(fromSlot, roundId, optionIndex);
+  }
+
+  private handleVoteStateMessage(msg: Record<string, unknown>): void {
+    const roundId = Math.max(1, Math.floor(Number(msg.roundId) || 1));
+    const remainingMs = Math.max(0, Math.min(30_000, Math.round(Number(msg.remainingMs) || 0)));
+    this.callbacks.onVoteState?.({
+      roundId,
+      votesBySlot: sanitizeVotesBySlot(msg.votesBySlot),
+      remainingMs,
+    });
+  }
+
+  private handleElimSyncMessage(msg: Record<string, unknown>): void {
+    if (typeof msg.carId !== 'string' || !msg.carId) return;
+    const elimOrder = Math.max(1, Math.min(32, Math.floor(Number(msg.elimOrder) || 1)));
+    const nextElimInSec = Math.max(0, Math.min(60, Number(msg.nextElimInSec) || 0));
+    this.callbacks.onElimSync?.({
+      carId: msg.carId.slice(0, 48),
+      elimOrder,
+      nextElimInSec,
+    });
   }
 
   private handleSeriesSyncMessage(msg: Record<string, unknown>): void {
@@ -758,19 +1034,8 @@ export class P2PRaceSession {
     const raceCount = Math.max(0, Math.min(999, Math.floor(Number(msg.raceCount) || 0)));
     const standings: P2PSeriesEntry[] = [];
     for (const raw of msg.standings.slice(0, 16)) {
-      if (!raw || typeof raw !== 'object') continue;
-      const r = raw as Record<string, unknown>;
-      if (typeof r.key !== 'string' || typeof r.handle !== 'string') continue;
-      standings.push({
-        key: r.key.slice(0, 128),
-        handle: sanitizeHandleText(r.handle).slice(0, 48) || 'RACER',
-        points: Math.max(0, Math.min(100_000, Math.floor(Number(r.points) || 0))),
-        wins: Math.max(0, Math.min(10_000, Math.floor(Number(r.wins) || 0))),
-        races: Math.max(0, Math.min(10_000, Math.floor(Number(r.races) || 0))),
-        ...(typeof r.lastPos === 'number' && Number.isFinite(r.lastPos)
-          ? { lastPos: Math.max(1, Math.min(32, Math.floor(r.lastPos))) }
-          : {}),
-      });
+      const entry = sanitizeSeriesEntry(raw);
+      if (entry) standings.push(entry);
     }
     this.callbacks.onSeriesUpdate?.(standings, raceCount);
   }
@@ -800,6 +1065,7 @@ export class P2PRaceSession {
       raceCc: sanitizeRaceCc(p.raceCc),
       noContact: Boolean(p.noContact),
       damageEnabled: p.damageEnabled !== false,
+      ruleset: sanitizeP2PRuleset(p.ruleset),
       rngSeed:
         typeof p.rngSeed === 'number' && Number.isFinite(p.rngSeed) ? Math.floor(p.rngSeed) : 1,
       countdownDelayMs: Math.max(
@@ -821,6 +1087,7 @@ export class P2PRaceSession {
       raceCc: sanitizedPayload.raceCc,
       noContact: sanitizedPayload.noContact,
       damageEnabled: sanitizedPayload.damageEnabled,
+      ruleset: sanitizedPayload.ruleset,
     };
     this.lastBumpSentByTarget.clear();
     this.lastBumpRecvBySender.clear();
@@ -841,7 +1108,8 @@ export class P2PRaceSession {
 
     const peerCarId = extractCarIdFromMeta(peer.meta);
     const minLapMs = getMinTheoreticalLapMs(this.config.trackId, peerCarId, this.config.raceCc);
-    const minRaceMs = minLapMs * this.config.laps * 0.85;
+    const minRaceMs =
+      this.config.ruleset === 'elimination' ? 5_000 : minLapMs * this.config.laps * 0.85;
     if (msg.finishTimeMs < minRaceMs || msg.finishTimeMs > 3_600_000) return;
 
     const bestLapMs =

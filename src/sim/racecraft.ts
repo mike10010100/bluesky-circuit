@@ -247,6 +247,48 @@ export function computeUpcomingRacecraftCue(
   return hazardCue ?? cornerCue;
 }
 
+function evaluateCarProximity(
+  player: CarState,
+  other: CarState,
+  spline: TrackSpline,
+  maxRangeM: number,
+): { blip: ProximityBlip; leftDanger: number; rightDanger: number; rearDanger: number } | null {
+  const ds = spline.deltaS(player.s, other.s);
+  const dd = other.d - player.d;
+  if (Math.abs(ds) > maxRangeM || Math.abs(dd) > 14) return null;
+
+  let danger = 0;
+  let leftDanger = 0;
+  let rightDanger = 0;
+  let rearDanger = 0;
+
+  if (ds >= -6.5 && ds <= 6.0 && Math.abs(dd) < 5.8) {
+    const sideD = clamp(1 - (Math.abs(dd) - 2.0) / 3.8, 0.2, 1.0);
+    danger = sideD;
+    if (dd < 0) leftDanger = sideD;
+    else rightDanger = sideD;
+  }
+
+  if (ds < -2.2 && ds >= -17 && Math.abs(dd) < 4.5) {
+    const closing = Math.max(0, other.vLong - player.vLong);
+    const rearDist = clamp(1 - (Math.abs(ds) - 2.2) / 14.8, 0.15, 1.0);
+    rearDanger = clamp(rearDist * (0.55 + Math.min(0.45, closing * 0.045)), 0.15, 1.0);
+    danger = Math.max(danger, rearDanger);
+  }
+
+  return {
+    blip: {
+      relForwardM: ds,
+      relRightM: dd,
+      danger,
+      isHuman: other.isRemoteHuman || other.isPlayer,
+    },
+    leftDanger,
+    rightDanger,
+    rearDanger,
+  };
+}
+
 /**
  * Pure blind-spot & rear-quarter PIT-pocket proximity radar calculator.
  */
@@ -264,32 +306,12 @@ export function computeProximityContacts(
   for (let i = 0; i < cars.length; i++) {
     const other = cars[i];
     if (other.index === player.index) continue;
-    const ds = spline.deltaS(player.s, other.s);
-    const dd = other.d - player.d;
-    if (Math.abs(ds) > maxRangeM || Math.abs(dd) > 14) continue;
-
-    let danger = 0;
-    if (ds >= -6.5 && ds <= 6.0 && Math.abs(dd) < 5.8) {
-      const sideD = clamp(1 - (Math.abs(dd) - 2.0) / 3.8, 0.2, 1.0);
-      danger = Math.max(danger, sideD);
-      if (dd < 0) leftDanger = Math.max(leftDanger, sideD);
-      else rightDanger = Math.max(rightDanger, sideD);
-    }
-
-    if (ds < -2.2 && ds >= -17 && Math.abs(dd) < 4.5) {
-      const closing = Math.max(0, other.vLong - player.vLong);
-      const rearDist = clamp(1 - (Math.abs(ds) - 2.2) / 14.8, 0.15, 1.0);
-      const rearD = clamp(rearDist * (0.55 + Math.min(0.45, closing * 0.045)), 0.15, 1.0);
-      danger = Math.max(danger, rearD);
-      rearDanger = Math.max(rearDanger, rearD);
-    }
-
-    blips.push({
-      relForwardM: ds,
-      relRightM: dd,
-      danger,
-      isHuman: other.isRemoteHuman || other.isPlayer,
-    });
+    const contact = evaluateCarProximity(player, other, spline, maxRangeM);
+    if (!contact) continue;
+    leftDanger = Math.max(leftDanger, contact.leftDanger);
+    rightDanger = Math.max(rightDanger, contact.rightDanger);
+    rearDanger = Math.max(rearDanger, contact.rearDanger);
+    blips.push(contact.blip);
   }
 
   blips.sort(

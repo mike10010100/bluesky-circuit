@@ -14,6 +14,7 @@ import {
   SURFACE_META,
 } from '../sim/surface';
 import type {
+  ArcadeRuleset,
   CameraMode,
   CarClass,
   CarSpec,
@@ -23,6 +24,7 @@ import type {
   GhostReplayData,
   GhostTargetKind,
   LapRecord,
+  P2PRuleset,
   RaceCc,
   SaveProgressData,
   SplitScreenLayout,
@@ -47,6 +49,7 @@ export type LeaderboardScope = 'global' | 'following' | 'daily' | 'local';
 
 export interface MenuState {
   activeMode: GameMode;
+  arcadeRuleset: ArcadeRuleset;
   cups: TrackCupDefinition[];
   selectedCupId: string;
   tracks: TrackDefinition[];
@@ -71,6 +74,7 @@ export interface MenuState {
   p2pLaps: number;
   p2pNoContact: boolean;
   p2pDamageEnabled: boolean;
+  p2pRuleset: P2PRuleset;
   p2pVisibility: LobbyVisibility;
   p2pRegion: string;
   p2pPublicLobbies: DiscoveredLobby[];
@@ -83,6 +87,7 @@ export interface MenuState {
 
 export interface MenuCallbacks {
   onSelectMode: (mode: GameMode) => void;
+  onSelectArcadeRuleset: (ruleset: ArcadeRuleset) => void;
   onStartDailyChallenge: () => void;
   onReclaimRivalCrown?: (record: LapRecord) => void;
   onOpenTrackPicker: () => void;
@@ -94,6 +99,7 @@ export interface MenuCallbacks {
   onChangeP2PLaps: (laps: number) => void;
   onChangeP2PNoContact: (noContact: boolean) => void;
   onChangeP2PDamage: (damageEnabled: boolean) => void;
+  onChangeP2PRuleset: (ruleset: P2PRuleset) => void;
   onChangeP2PVisibility: (visibility: LobbyVisibility) => void;
   onChangeP2PRegion: (region: string) => void;
   onQuickPlayP2P: () => void;
@@ -164,16 +170,16 @@ function renderDamageSelect(damageEnabled: boolean): string {
     <label for="menu-damage">
       <span>DAMAGE</span>
       <select id="menu-damage" name="damageEnabled" data-damage>
-        <option value="on" ${damageEnabled ? 'selected' : ''}>PIT REPAIR (ON)</option>
-        <option value="off" ${!damageEnabled ? 'selected' : ''}>OFF (ARCADE)</option>
+        <option value="on" ${damageEnabled ? 'selected' : ''}>PIT REPAIR</option>
+        <option value="off" ${!damageEnabled ? 'selected' : ''}>OFF</option>
       </select>
     </label>
   `;
 }
 
-function renderQuickRaceConfig(settings: GameSettings): string {
+function renderQuickRaceConfig(settings: GameSettings, ruleset: ArcadeRuleset): string {
   return `
-    <div class="quick-config two-col">
+    <div class="quick-config">
       ${renderRaceCcSelect(settings.raceCc)}
       ${renderDifficultySelect(settings.difficulty)}
       <label for="menu-grid-size">
@@ -183,6 +189,15 @@ function renderQuickRaceConfig(settings: GameSettings): string {
           <option value="11" ${settings.aiCount === 11 ? 'selected' : ''}>12 CARS</option>
           <option value="23" ${settings.aiCount === 23 ? 'selected' : ''}>24 CARS</option>
           <option value="29" ${settings.aiCount === 29 ? 'selected' : ''}>30 CARS</option>
+        </select>
+      </label>
+      <label for="menu-arcade-ruleset" style="grid-column:span 2">
+        <span>RULESET</span>
+        <select id="menu-arcade-ruleset" name="arcadeRuleset" data-arcade-ruleset>
+          <option value="standard" ${ruleset === 'standard' ? 'selected' : ''}>STANDARD RACE</option>
+          <option value="elimination" ${ruleset === 'elimination' ? 'selected' : ''}>ELIMINATION KO (20S)</option>
+          <option value="checkpoint-rush" ${ruleset === 'checkpoint-rush' ? 'selected' : ''}>CHECKPOINT RUSH</option>
+          <option value="combo-attack" ${ruleset === 'combo-attack' ? 'selected' : ''}>STUNT COMBO ATTACK</option>
         </select>
       </label>
       ${renderDamageSelect(settings.damageEnabled)}
@@ -407,6 +422,13 @@ function renderP2PModeConfig(state: MenuState): string {
             <option value="off" ${!p2pDamageEnabled ? 'selected' : ''}>OFF (ARCADE)</option>
           </select>
         </label>
+        <label for="menu-p2p-ruleset">
+          <span>RULESET</span>
+          <select id="menu-p2p-ruleset" name="p2pRuleset" data-p2p-ruleset>
+            <option value="standard" ${state.p2pRuleset === 'standard' ? 'selected' : ''}>STANDARD GP</option>
+            <option value="elimination" ${state.p2pRuleset === 'elimination' ? 'selected' : ''}>ELIMINATION KO</option>
+          </select>
+        </label>
         <label for="menu-p2p-vis">
           <span>VISIBILITY</span>
           <select id="menu-p2p-vis" name="p2pVisibility" data-p2p-visibility>
@@ -448,7 +470,7 @@ function renderModeConfigHtml(
 ): string {
   switch (state.activeMode) {
     case 'quick-race':
-      return renderQuickRaceConfig(state.settings);
+      return renderQuickRaceConfig(state.settings, state.arcadeRuleset);
     case 'championship':
       return renderChampionshipConfig(
         activeCup,
@@ -665,6 +687,7 @@ function renderRivalAlertStrip(rivalAlerts?: RivalCrownAlert[]): string {
 
 function buildStartButtonLabel(params: {
   activeMode: GameMode;
+  arcadeRuleset: ArcadeRuleset;
   p2pSnapshot: P2PSessionSnapshot;
   atprotoSession: AtprotoSessionInfo | null;
   activeCup: TrackCupDefinition;
@@ -676,6 +699,7 @@ function buildStartButtonLabel(params: {
 }): string {
   const {
     activeMode,
+    arcadeRuleset,
     p2pSnapshot,
     atprotoSession,
     activeCup,
@@ -701,6 +725,15 @@ function buildStartButtonLabel(params: {
   }
   if (activeMode === 'split-screen') {
     return `START ${splitPlayerCount}P SPLIT-SCREEN <span>${trackName} · ${activeCcMeta.shortLabel}</span>`;
+  }
+  if (arcadeRuleset === 'elimination') {
+    return `START KNOCKOUT <span>${trackName} · LAST SURVIVOR · ${activeCcMeta.shortLabel}</span>`;
+  }
+  if (arcadeRuleset === 'checkpoint-rush') {
+    return `START CHECKPOINT RUSH <span>${trackName} · TIME EXTEND · ${activeCcMeta.shortLabel}</span>`;
+  }
+  if (arcadeRuleset === 'combo-attack') {
+    return `START COMBO ATTACK <span>${trackName} · 90S STUNT SCORE · ${activeCcMeta.shortLabel}</span>`;
   }
   return `START RACE <span>${trackName} · ${activeCcMeta.label}</span>`;
 }
@@ -813,6 +846,11 @@ function bindDockEvents(
       raceCc: sanitizeRaceCc(Number((e.target as HTMLSelectElement).value)),
     });
   });
+  container
+    .querySelector<HTMLSelectElement>('[data-arcade-ruleset]')
+    ?.addEventListener('change', (e) => {
+      callbacks.onSelectArcadeRuleset((e.target as HTMLSelectElement).value as ArcadeRuleset);
+    });
   container.querySelector<HTMLSelectElement>('[data-diff]')?.addEventListener('change', (e) => {
     callbacks.onUpdateSettings({ difficulty: (e.target as HTMLSelectElement).value as Difficulty });
   });
@@ -876,6 +914,11 @@ function bindP2PDockControls(container: HTMLElement, callbacks: MenuCallbacks): 
     .querySelector<HTMLSelectElement>('[data-p2p-damage]')
     ?.addEventListener('change', (e) => {
       callbacks.onChangeP2PDamage((e.target as HTMLSelectElement).value === 'on');
+    });
+  container
+    .querySelector<HTMLSelectElement>('[data-p2p-ruleset]')
+    ?.addEventListener('change', (e) => {
+      callbacks.onChangeP2PRuleset((e.target as HTMLSelectElement).value as P2PRuleset);
     });
   container
     .querySelector<HTMLSelectElement>('[data-p2p-visibility]')
@@ -994,6 +1037,7 @@ export function renderMainMenu(
   });
   const startBtnLabel = buildStartButtonLabel({
     activeMode,
+    arcadeRuleset: state.arcadeRuleset,
     p2pSnapshot,
     atprotoSession,
     activeCup,

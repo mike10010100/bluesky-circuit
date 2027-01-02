@@ -1546,7 +1546,8 @@ describe('RaceSimulation: countdown, multi-lap completion, Time Attack, 2P split
     remote.d = 0;
     expect(sim.applyRemoteBump(1, 5, 3, 1, 0.6)).toBe(false);
 
-    // In-range remote bump accepted and updates velocity, yawVel, and collisionImpulse
+    // In-range remote bump accepted once past the 3.5s start-line ghost shield
+    sim.raceTimeSec = 4.0;
     remote.s = 103;
     remote.d = 1.5;
     sim.playerCar.vLong = 50;

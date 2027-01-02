@@ -7,11 +7,19 @@ import {
   toBase64Url,
 } from '../sim/codecUtils';
 import { sanitizeRaceCc } from '../sim/surface';
-import type { Difficulty, RaceCc } from '../sim/types';
+import type {
+  Difficulty,
+  P2PRuleset,
+  RaceCc,
+  TrackDefinition,
+  TrackSurfaceKind,
+} from '../sim/types';
 import { sanitizeBlueskyAvatarUrl, sanitizeHandleText } from '../storage/atprotoAuth';
 
 export const TELEMETRY_MAGIC = 0xb5;
 export const TELEMETRY_BYTES = 48;
+export const START_GHOST_SHIELD_SEC = 3.5;
+export const P2P_TRACK_VOTE_DURATION_MS = 12_000;
 export const P2P_OFFER_PREFIX = 'BSCR1:';
 export const P2P_ANSWER_PREFIX = 'BSCA1:';
 export const SKYMATCH_OFFER_PREFIX = 'SKM1:';
@@ -67,6 +75,125 @@ export interface P2PLobbyConfig {
   maxPlayers: number;
   noContact: boolean;
   damageEnabled: boolean;
+  ruleset?: P2PRuleset;
+}
+
+export type P2PReactionId = 'gg' | 'nice-pass' | 'my-bad' | 'rematch';
+
+export interface P2PReactionMeta {
+  id: P2PReactionId;
+  key: '1' | '2' | '3' | '4';
+  label: string;
+  accentHex: string;
+}
+
+export const P2P_REACTIONS: readonly P2PReactionMeta[] = [
+  { id: 'gg', key: '1', label: 'GG!', accentHex: '#34d399' },
+  { id: 'nice-pass', key: '2', label: 'NICE PASS!', accentHex: '#00e5ff' },
+  { id: 'my-bad', key: '3', label: 'MY BAD!', accentHex: '#fbbf24' },
+  { id: 'rematch', key: '4', label: 'REMATCH!', accentHex: '#f472b6' },
+];
+
+export function isValidP2PReaction(raw: unknown): raw is P2PReactionId {
+  return raw === 'gg' || raw === 'nice-pass' || raw === 'my-bad' || raw === 'rematch';
+}
+
+export interface P2PTrackVoteOption {
+  trackId: string;
+  trackName: string;
+  tag: 'CLASSIC' | 'STUNT' | 'CUSTOM' | 'WILDCARD';
+  surface: TrackSurfaceKind;
+}
+
+export interface P2PTrackVoteState {
+  roundId: number;
+  options: P2PTrackVoteOption[];
+  votesBySlot: Record<number, number>;
+  endsAtMs: number;
+}
+
+function pickFromBucket(
+  bucket: readonly TrackDefinition[],
+  usedIds: Set<string>,
+  seed: number,
+): TrackDefinition | null {
+  const candidates = bucket.filter((t) => !usedIds.has(t.id));
+  if (candidates.length === 0) return null;
+  const pick = candidates[Math.abs(Math.floor(seed)) % candidates.length];
+  usedIds.add(pick.id);
+  return pick;
+}
+
+function toVoteOption(track: TrackDefinition, tag: P2PTrackVoteOption['tag']): P2PTrackVoteOption {
+  return {
+    trackId: track.id,
+    trackName: track.name,
+    tag,
+    surface: track.surface,
+  };
+}
+
+/**
+ * Deterministically roll 3 diverse between-race track vote cards (1 Classic, 1 Stunt/Chaos,
+ * 1 Community Custom or Wildcard), avoiding the track that was just raced when alternatives exist.
+ */
+export function rollP2PTrackVoteOptions(
+  tracks: readonly TrackDefinition[],
+  currentTrackId: string,
+  seed: number,
+): P2PTrackVoteOption[] {
+  if (tracks.length === 0) return [];
+  const used = new Set<string>(tracks.length > 3 ? [currentTrackId] : []);
+  const classics = tracks.filter((t) => !t.isCustom && t.cupId !== 'stunt-cup');
+  const stunts = tracks.filter((t) => !t.isCustom && t.cupId === 'stunt-cup');
+  const customs = tracks.filter((t) => t.isCustom);
+  const out: P2PTrackVoteOption[] = [];
+
+  const c1 = pickFromBucket(classics, used, seed);
+  if (c1) out.push(toVoteOption(c1, 'CLASSIC'));
+
+  const c2 = pickFromBucket(stunts, used, seed * 7 + 3);
+  if (c2) out.push(toVoteOption(c2, 'STUNT'));
+
+  const c3Custom = pickFromBucket(customs, used, seed * 13 + 5);
+  if (c3Custom) {
+    out.push(toVoteOption(c3Custom, 'CUSTOM'));
+  } else {
+    const c3Wild = pickFromBucket(tracks, used, seed * 17 + 11);
+    if (c3Wild) out.push(toVoteOption(c3Wild, 'WILDCARD'));
+  }
+
+  let pad = 0;
+  while (out.length < 3 && out.length < tracks.length) {
+    const fallback = pickFromBucket(tracks, used, seed + pad * 29 + 1);
+    if (!fallback) break;
+    out.push(toVoteOption(fallback, 'WILDCARD'));
+    pad++;
+  }
+  return out;
+}
+
+/**
+ * Tally active P2P track votes and pick the winning option index (highest vote count;
+ * lowest index wins ties deterministically).
+ */
+export function tallyP2PTrackVotes(
+  options: readonly P2PTrackVoteOption[],
+  votesBySlot: Readonly<Record<number, number>>,
+): { counts: number[]; winnerIndex: number; totalVotes: number } {
+  const counts = options.map(() => 0);
+  let totalVotes = 0;
+  for (const idx of Object.values(votesBySlot)) {
+    if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 0 && idx < counts.length) {
+      counts[idx]++;
+      totalVotes++;
+    }
+  }
+  let winnerIndex = 0;
+  for (let i = 1; i < counts.length; i++) {
+    if (counts[i] > counts[winnerIndex]) winnerIndex = i;
+  }
+  return { counts, winnerIndex, totalVotes };
 }
 
 export interface P2PSeriesEntry {
@@ -129,6 +256,7 @@ export interface P2PRaceStartPayload {
   raceCc: RaceCc;
   noContact: boolean;
   damageEnabled: boolean;
+  ruleset?: P2PRuleset;
   rngSeed: number;
   countdownDelayMs: number;
   peers: Array<{
@@ -157,6 +285,7 @@ export interface ManualSignalEnvelope {
   raceCc?: RaceCc;
   noContact?: boolean;
   damageEnabled?: boolean;
+  ruleset?: P2PRuleset;
   sdp: string;
 }
 
@@ -374,6 +503,7 @@ export async function decodeManualSignalCode(rawInput: string): Promise<ManualSi
     raceCc: parsed.raceCc !== undefined ? sanitizeRaceCc(parsed.raceCc) : undefined,
     noContact: Boolean(parsed.noContact),
     ...(typeof parsed.damageEnabled === 'boolean' ? { damageEnabled: parsed.damageEnabled } : {}),
+    ...(parsed.ruleset === 'elimination' ? { ruleset: 'elimination' as const } : {}),
     sdp: parsed.sdp,
   };
 }

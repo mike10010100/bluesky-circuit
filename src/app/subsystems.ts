@@ -3,6 +3,7 @@ import type { DualSenseStatus } from '../input/dualsenseTriggers';
 import type { GamepadHapticsEngine } from '../input/haptics';
 import type { InputManager } from '../input/inputManager';
 import type { TouchControlsOverlay } from '../input/touchControls';
+import type { P2PReactionId } from '../net/protocol';
 import type { GameSettings, TrackDefinition } from '../sim/types';
 import type { AtprotoAuthManager } from '../storage/atprotoAuth';
 import type { CommunityTrackHub } from '../storage/atprotoTracks';
@@ -93,6 +94,11 @@ export interface LazySubsystemsHost {
   onP2PToggleReady: () => void;
   onP2PLeaveRoom: () => void;
   onP2PPostSeries: () => Promise<{ ok: boolean; message: string; bskyUrl?: string }>;
+  onP2PCastTrackVote: (optionIndex: number) => void;
+  onP2PSendReaction: (reaction: P2PReactionId) => void;
+  onSpectateCycle: (delta: number) => void;
+  onSpectateToggleTv: () => void;
+  onSpectateToggleActive: (active: boolean) => void;
   onGamepadNavSuspended: (suspended: boolean) => void;
 }
 
@@ -189,6 +195,11 @@ export class LazySubsystems {
             onP2PToggleReady: () => this.host.onP2PToggleReady(),
             onP2PLeaveRoom: () => this.host.onP2PLeaveRoom(),
             onP2PPostSeries: () => this.host.onP2PPostSeries(),
+            onP2PCastTrackVote: (idx) => this.host.onP2PCastTrackVote(idx),
+            onP2PSendReaction: (rx) => this.host.onP2PSendReaction(rx),
+            onSpectateCycle: (d) => this.host.onSpectateCycle(d),
+            onSpectateToggleTv: () => this.host.onSpectateToggleTv(),
+            onSpectateToggleActive: (active) => this.host.onSpectateToggleActive(active),
             onToggleReplaySpeed: () => this.host.onToggleReplaySpeed(),
             onRestartReplayInspect: () => this.host.onRestartReplayInspect(),
             onExitReplayInspect: () => this.host.returnToMenu(),

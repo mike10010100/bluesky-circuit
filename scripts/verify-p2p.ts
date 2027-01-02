@@ -387,6 +387,20 @@ async function runProtocolAndInterpolatorChecks(): Promise<void> {
     const localCar = bumpSim.playerCar;
     const rivalCar = bumpSim.cars.find((c) => c.isRemoteHuman)!;
 
+    // During the 3.5s Start-Line Ghost Shield, Turn-1 human-to-human contact is suppressed!
+    bumpSim.raceTimeSec = 1.0;
+    localCar.s = 60;
+    localCar.d = 0.0;
+    rivalCar.s = 60.5;
+    rivalCar.d = 1.2;
+    assert(
+      !bumpSim.applyRemoteBump(1, 0, -4.5, 0.8, 0.7),
+      'Start-line ghost shield did not suppress early bump!',
+    );
+
+    // Past the 3.5s Start-Line Ghost Shield, Full-Contact separation & WebRTC bumps are 100% active
+    bumpSim.raceTimeSec = 4.0;
+
     // Place local car directly overlapping rival's left side at 220 km/h
     localCar.s = 60;
     localCar.d = 0.0;

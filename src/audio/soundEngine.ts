@@ -625,6 +625,44 @@ export class ArcadeSoundEngine {
     });
   }
 
+  /** Bright OutRun / Daytona arcade arpeggio when extending checkpoint time or banking a big combo. */
+  playTimeExtendStinger(): void {
+    if (!this.ctx || !this.sfxGain || !this.running) return;
+    const now = this.ctx.currentTime;
+    const notes = [587.33, 739.99, 880, 1174.66];
+    notes.forEach((freq, idx) => {
+      const osc = this.ctx!.createOscillator();
+      const g = this.ctx!.createGain();
+      osc.type = 'sawtooth';
+      const t0 = now + idx * 0.055;
+      osc.frequency.setValueAtTime(freq, t0);
+      g.gain.setValueAtTime(0.14, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.22);
+      osc.connect(g).connect(this.sfxGain!);
+      osc.start(t0);
+      osc.stop(t0 + 0.24);
+    });
+  }
+
+  /** Dramatic downward arcade horn + low thump for Elimination Knockouts or broken combos. */
+  playKnockoutStinger(): void {
+    if (!this.ctx || !this.sfxGain || !this.running) return;
+    const now = this.ctx.currentTime;
+    const notes = [311.13, 233.08, 155.56];
+    notes.forEach((freq, idx) => {
+      const osc = this.ctx!.createOscillator();
+      const g = this.ctx!.createGain();
+      osc.type = 'sawtooth';
+      const t0 = now + idx * 0.085;
+      osc.frequency.setValueAtTime(freq, t0);
+      g.gain.setValueAtTime(0.18, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.28);
+      osc.connect(g).connect(this.sfxGain!);
+      osc.start(t0);
+      osc.stop(t0 + 0.3);
+    });
+  }
+
   private playShiftPop(withTurboFlutter: boolean): void {
     if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;

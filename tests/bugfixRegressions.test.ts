@@ -16,7 +16,8 @@ import { verifyInputProofAsync } from '../src/sim/replayVerifyClient';
 import { RaceSimulation } from '../src/sim/raceState';
 import { CANONICAL_TIME_ATTACK_CC } from '../src/sim/surface';
 import type { GhostReplayData } from '../src/sim/types';
-import { TRACK_FORGE_TEMPLATES, validateAndBuildCustomTrack } from '../src/storage/customTracks';
+import { validateAndBuildCustomTrack } from '../src/storage/customTracks';
+import { TRACK_FORGE_TEMPLATES } from '../src/storage/trackForgeTemplates';
 import { encodeGhostCode, GhostRecorder } from '../src/storage/ghostCodec';
 import { isBenignBackgroundIdbError } from '../src/storage/telemetry';
 

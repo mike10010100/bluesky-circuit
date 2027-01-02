@@ -1,4 +1,5 @@
 import '../styles/racecraft.css';
+import '../styles/arcadeModes.css';
 import {
   formatGamepadBindingShort,
   formatKeyCode,
@@ -6,7 +7,13 @@ import {
   type ControlBindings,
 } from '../input/bindings';
 import { computeSplitViewports } from '../render/splitScreen';
-import type { P2PSeriesEntry } from '../net/protocol';
+import {
+  P2P_REACTIONS,
+  type P2PReactionId,
+  type P2PSeriesEntry,
+  type P2PTrackVoteOption,
+} from '../net/protocol';
+import { getComboLiveScore } from '../sim/arcadeModes';
 import { getPitStripBounds } from '../sim/damage';
 import {
   computeProximityContacts,
@@ -58,6 +65,14 @@ export interface ReplayInspectHudState {
   finished: boolean;
 }
 
+export interface P2PTrackVoteHudState {
+  roundId: number;
+  options: P2PTrackVoteOption[];
+  counts: number[];
+  localVoteIndex: number;
+  secondsLeft: number;
+}
+
 export interface P2PFinishHudState {
   role: 'host' | 'guest';
   roomId: string;
@@ -70,7 +85,24 @@ export interface P2PFinishHudState {
   seriesRaceCount: number;
   seriesStandings: P2PSeriesEntry[];
   canPostSeriesToBluesky?: boolean;
+  canSpectateLive?: boolean;
+  trackVote?: P2PTrackVoteHudState | null;
   version: number;
+}
+
+export interface SpectatorHudState {
+  active: boolean;
+  targetName: string;
+  targetPos: number;
+  targetSpeedKmh: number;
+  tvDirector: boolean;
+  canOpenFinish: boolean;
+}
+
+export interface P2PReactionHudItem {
+  id: number;
+  handle: string;
+  reaction: P2PReactionId;
 }
 
 export interface HudActions {
@@ -86,6 +118,11 @@ export interface HudActions {
   onP2PToggleReady?: () => void;
   onP2PLeaveRoom?: () => void;
   onP2PPostSeries?: () => Promise<{ ok: boolean; message: string; bskyUrl?: string }>;
+  onP2PCastTrackVote?: (optionIndex: number) => void;
+  onP2PSendReaction?: (reaction: P2PReactionId) => void;
+  onSpectateCycle?: (delta: number) => void;
+  onSpectateToggleTv?: () => void;
+  onSpectateToggleActive?: (active: boolean) => void;
   onToggleReplaySpeed?: () => void;
   onRestartReplayInspect?: () => void;
   onExitReplayInspect?: () => void;
@@ -104,6 +141,8 @@ export interface HudUpdateContext {
   lapToast?: { text: string; kind: 'info' | 'ok' | 'err' } | null;
   p2pBadge?: string | null;
   p2pFinish?: P2PFinishHudState | null;
+  p2pReactions?: P2PReactionHudItem[];
+  spectator?: SpectatorHudState | null;
   replayInspect?: ReplayInspectHudState | null;
   championship: ChampionshipSession | null;
   finishUnlocks?: {
@@ -158,6 +197,12 @@ export class RaceHud {
   private camBtnEl!: HTMLButtonElement;
   private ghostBtnEl!: HTMLButtonElement;
   private modeBadgeEl!: HTMLElement;
+  private arcadeBannerEl!: HTMLElement;
+  private reactionFeedEl!: HTMLElement;
+  private spectateBarEl!: HTMLElement;
+  private spectateWhoEl!: HTMLElement;
+  private spectateTvBtn!: HTMLButtonElement;
+  private spectateResultsBtn!: HTMLButtonElement;
   private calloutEl!: HTMLElement;
   private sectorPopupEl!: HTMLElement;
   private rearviewBadgeEl!: HTMLElement;
@@ -196,6 +241,8 @@ export class RaceHud {
   private lastSectorCount = 0;
   private sectorPopupUntilMs = 0;
   private lastToastKey = '';
+  private lastArcadeBannerKey = '';
+  private lastReactionFeedKey = '';
   private lastMinimapDrawMs = 0;
   private lastRadarDrawMs = 0;
   private lastLitTachSegs = -1;
@@ -230,11 +277,13 @@ export class RaceHud {
 
         <div class="hud-top-center">
           <div class="hud-mode-badge hidden" data-mode-badge></div>
+          <div class="hud-arcade-banner hidden" data-arcade-banner role="status"></div>
           <div class="hud-rearview-badge hidden" data-rearview-badge>◄ REAR VIEW ►</div>
           <div class="hud-callout hidden" data-callout aria-hidden="true"></div>
           <div class="hud-sector-popup hidden" data-sector-popup role="status"></div>
           <div class="hud-lap-toast hidden" role="status" data-lap-toast></div>
           <div class="hud-status-chips" data-status-chips></div>
+          <div class="hud-reaction-feed" data-reaction-feed></div>
         </div>
 
         <div class="hud-top-right">
@@ -287,6 +336,14 @@ export class RaceHud {
               <button type="button" class="hud-chip-btn" data-pc-exit>EXIT</button>
             </div>
           </div>
+        </div>
+
+        <div class="hud-spectate-bar hidden" data-spectate-bar>
+          <button type="button" class="hud-chip-btn" data-spec-prev>◀ PREV (Q)</button>
+          <span class="hud-spectate-who" data-spec-who>SPECTATING</span>
+          <button type="button" class="hud-chip-btn" data-spec-next>NEXT (E) ▶</button>
+          <button type="button" class="hud-chip-btn" data-spec-tv>TV DIRECTOR</button>
+          <button type="button" class="hud-chip-btn" data-spec-results>RESULTS</button>
         </div>
 
         <div class="hud-bottom-right">
@@ -355,6 +412,12 @@ export class RaceHud {
     this.camBtnEl = this.root.querySelector('[data-cam-btn]')!;
     this.ghostBtnEl = this.root.querySelector('[data-ghost-btn]')!;
     this.modeBadgeEl = this.root.querySelector('[data-mode-badge]')!;
+    this.arcadeBannerEl = this.root.querySelector('[data-arcade-banner]')!;
+    this.reactionFeedEl = this.root.querySelector('[data-reaction-feed]')!;
+    this.spectateBarEl = this.root.querySelector('[data-spectate-bar]')!;
+    this.spectateWhoEl = this.root.querySelector('[data-spec-who]')!;
+    this.spectateTvBtn = this.root.querySelector('[data-spec-tv]')!;
+    this.spectateResultsBtn = this.root.querySelector('[data-spec-results]')!;
     this.calloutEl = this.root.querySelector('[data-callout]')!;
     this.sectorPopupEl = this.root.querySelector('[data-sector-popup]')!;
     this.rearviewBadgeEl = this.root.querySelector('[data-rearview-badge]')!;
@@ -397,6 +460,16 @@ export class RaceHud {
     this.root
       .querySelector('[data-pc-exit]')!
       .addEventListener('click', () => this.actions.onExitReplayInspect?.());
+    this.root
+      .querySelector('[data-spec-prev]')!
+      .addEventListener('click', () => this.actions.onSpectateCycle?.(-1));
+    this.root
+      .querySelector('[data-spec-next]')!
+      .addEventListener('click', () => this.actions.onSpectateCycle?.(1));
+    this.spectateTvBtn.addEventListener('click', () => this.actions.onSpectateToggleTv?.());
+    this.spectateResultsBtn.addEventListener('click', () =>
+      this.actions.onSpectateToggleActive?.(false),
+    );
   }
 
   show(): void {
@@ -523,6 +596,12 @@ export class RaceHud {
     this.proxRightEl.style.opacity = '0';
     this.gearEl.dataset.shift = '0';
     this.statusChipsEl.innerHTML = '';
+    this.arcadeBannerEl.classList.add('hidden');
+    this.arcadeBannerEl.innerHTML = '';
+    this.lastArcadeBannerKey = '';
+    this.reactionFeedEl.innerHTML = '';
+    this.lastReactionFeedKey = '';
+    this.spectateBarEl.classList.add('hidden');
     this.lapToastEl.classList.add('hidden');
     this.lapToastEl.textContent = '';
     this.finishOverlayEl.classList.add('hidden');
@@ -773,16 +852,28 @@ export class RaceHud {
       this.updateSingleHud(sim, settings, ctx);
     }
 
-    // Finish summary card (Quick Race, Championship Round/Final, Split-Screen, live-updating Online P2P!)
-    if (sim.phase === 'finished') {
+    // Finish summary card (hidden while user actively spectates a live P2P or Knockout showdown!)
+    const showFinishCard =
+      (sim.phase === 'finished' ||
+        (sim.arcadeMode.ruleset === 'elimination' && sim.playerCar.eliminated)) &&
+      !ctx.spectator?.active;
+    if (showFinishCard) {
       const pf = ctx.p2pFinish;
+      const elimTag =
+        sim.arcadeMode.ruleset === 'elimination'
+          ? `elim:${sim.arcadeMode.survivorsLeft}:${sim.playerCar.position}`
+          : '';
       const finishKey = pf
-        ? `p2p:${pf.version}:${pf.finishedHumans}/${pf.totalHumans}:${pf.localReady ? 1 : 0}:${pf.seriesRaceCount}`
-        : 'solo';
+        ? `p2p:${pf.version}:${pf.finishedHumans}/${pf.totalHumans}:${pf.localReady ? 1 : 0}:${pf.seriesRaceCount}:${elimTag}`
+        : `solo:${sim.phase}:${elimTag}`;
       if (finishKey !== this.lastFinishRenderKey) {
         this.lastFinishRenderKey = finishKey;
         this.renderFinishCard(sim, ctx);
+      } else {
+        this.finishOverlayEl.classList.remove('hidden');
       }
+    } else if (!this.finishOverlayEl.classList.contains('hidden')) {
+      this.finishOverlayEl.classList.add('hidden');
     }
   }
 
@@ -1017,8 +1108,18 @@ export class RaceHud {
     }
   }
 
-  private updateSingleStatusChips(p: RaceSimulation['playerCar'], damageEnabled: boolean): void {
+  private updateSingleStatusChips(
+    p: RaceSimulation['playerCar'],
+    damageEnabled: boolean,
+    startShieldSec: number,
+  ): void {
     const chips: string[] = [];
+    if (startShieldSec > 0.05) {
+      chips.push(
+        `<span class="chip chip-shield">🛡 START SHIELD ${startShieldSec.toFixed(1)}s</span>`,
+      );
+    }
+    if (p.eliminated) chips.push('<span class="chip chip-danger">KNOCKED OUT</span>');
     if (p.wrongWay) chips.push('<span class="chip chip-danger">WRONG WAY!</span>');
     this.pushDamageChips(chips, p, damageEnabled);
     if (p.stuntCallout && p.stuntCalloutTimer > 0) {
@@ -1207,6 +1308,95 @@ export class RaceHud {
     }
   }
 
+  private formatArcadeBannerContent(sim: RaceSimulation): {
+    urgency: 'ok' | 'warn' | 'danger';
+    html: string;
+  } {
+    const am = sim.arcadeMode;
+    if (am.ruleset === 'elimination') {
+      const p = sim.playerCar;
+      const inDanger = !p.eliminated && p.position >= am.survivorsLeft && am.survivorsLeft > 1;
+      const urgency = inDanger ? 'danger' : am.nextElimInSec <= 5 ? 'warn' : 'ok';
+      const status = inDanger
+        ? '⚠ LAST PLACE · DANGER!'
+        : am.lastElimBannerTimer > 0 && am.lastEliminatedName
+          ? `💥 ${escapeHtml(am.lastEliminatedName)} OUT!`
+          : `${am.survivorsLeft} LEFT`;
+      return {
+        urgency,
+        html: `<span class="hud-arcade-kicker">KNOCKOUT</span><span class="hud-arcade-big">${am.nextElimInSec.toFixed(1)}s</span><span class="hud-arcade-sub">${status}</span>`,
+      };
+    }
+    if (am.ruleset === 'checkpoint-rush') {
+      const urgency = am.rushTimeLeftSec <= 5 ? 'danger' : am.rushTimeLeftSec <= 10 ? 'warn' : 'ok';
+      const sub =
+        am.rushExtendFlashTimer > 0
+          ? `+${am.rushLastExtendSec.toFixed(1)}s EXTEND!`
+          : `CP ${am.rushCheckpointsCleared}`;
+      return {
+        urgency,
+        html: `<span class="hud-arcade-kicker">TIME LEFT</span><span class="hud-arcade-big">${am.rushTimeLeftSec.toFixed(1)}s</span><span class="hud-arcade-sub">${sub}</span>`,
+      };
+    }
+    const liveScore = getComboLiveScore(am);
+    const urgency = am.comboTimeLeftSec <= 10 ? 'warn' : 'ok';
+    const pct = Math.max(0, Math.min(100, (am.comboDecayTimer / 3.2) * 100));
+    const trick =
+      am.comboTrickTimer > 0 && am.comboTrickLabel
+        ? escapeHtml(am.comboTrickLabel)
+        : `${am.comboTimeLeftSec.toFixed(0)}s LEFT`;
+    return {
+      urgency,
+      html: `<span class="hud-arcade-kicker">SCORE</span><span class="hud-arcade-big">${liveScore.toLocaleString()}</span><span class="hud-arcade-sub">x${am.comboMultiplier} · ${trick}</span><span class="hud-combo-meter"><i style="width:${pct.toFixed(0)}%"></i></span>`,
+    };
+  }
+
+  private updateArcadeBanner(sim: RaceSimulation): void {
+    if (sim.arcadeMode.ruleset === 'standard' || sim.phase === 'countdown') {
+      if (this.lastArcadeBannerKey !== '') {
+        this.lastArcadeBannerKey = '';
+        this.arcadeBannerEl.classList.add('hidden');
+      }
+      return;
+    }
+    const { urgency, html } = this.formatArcadeBannerContent(sim);
+    const key = `${urgency}:${html}`;
+    if (key === this.lastArcadeBannerKey) return;
+    this.lastArcadeBannerKey = key;
+    this.arcadeBannerEl.dataset.urgency = urgency;
+    this.arcadeBannerEl.innerHTML = html;
+    this.arcadeBannerEl.classList.remove('hidden');
+  }
+
+  private updateReactionFeed(reactions: P2PReactionHudItem[] | undefined): void {
+    const list = reactions ?? [];
+    const key = list.map((r) => r.id).join(',');
+    if (key === this.lastReactionFeedKey) return;
+    this.lastReactionFeedKey = key;
+    if (list.length === 0) {
+      this.reactionFeedEl.innerHTML = '';
+      return;
+    }
+    this.reactionFeedEl.innerHTML = list
+      .map((item) => {
+        const meta = P2P_REACTIONS.find((m) => m.id === item.reaction) ?? P2P_REACTIONS[0];
+        return `<div class="hud-reaction-toast" style="--rx-accent:${meta.accentHex}"><span>${escapeHtml(item.handle)}</span><strong>${meta.label}</strong></div>`;
+      })
+      .join('');
+  }
+
+  private updateSpectatorBar(spec: SpectatorHudState | null | undefined): void {
+    if (!spec || !spec.active) {
+      this.spectateBarEl.classList.add('hidden');
+      return;
+    }
+    this.spectateBarEl.classList.remove('hidden');
+    const modeTag = spec.tvDirector ? 'TV CAM' : 'CHASE';
+    this.spectateWhoEl.textContent = `SPECTATING ${spec.targetName} · P${spec.targetPos} · ${spec.targetSpeedKmh} KM/H`;
+    this.spectateTvBtn.textContent = `CAM: ${modeTag}`;
+    this.spectateResultsBtn.classList.toggle('hidden', !spec.canOpenFinish);
+  }
+
   private updateSingleHud(
     sim: RaceSimulation,
     settings: GameSettings,
@@ -1216,12 +1406,16 @@ export class RaceHud {
     this.updateSingleTimingAndGhost(sim, ctx);
     this.updateSingleGauges(sim, settings, ctx);
     this.updateSingleOverlayModes(ctx);
+    this.updateArcadeBanner(sim);
+    this.updateReactionFeed(ctx.p2pReactions);
+    this.updateSpectatorBar(ctx.spectator);
     this.updateCornerCalloutHud(sim, settings, ctx);
     this.updateSectorSplitPopup(sim, ctx);
     this.updateSingleLapToast(ctx);
     this.updateSingleStatusChips(
       sim.playerCar,
       Boolean(sim.config.damageEnabled && !sim.config.timeAttack),
+      sim.startGhostShieldRemainingSec,
     );
 
     const nowPerf = performance.now();
@@ -1353,20 +1547,61 @@ export class RaceHud {
     `;
   }
 
+  private renderFinishP2PTrackVote(pf: P2PFinishHudState | null | undefined): string {
+    const vote = pf?.trackVote;
+    if (!vote || vote.options.length === 0) return '';
+    const cards = vote.options
+      .map((opt, idx) => {
+        const count = vote.counts[idx] ?? 0;
+        const voted = vote.localVoteIndex === idx;
+        return `
+          <button type="button" class="p2p-vote-card ${voted ? 'voted' : ''}" data-p2p-vote-idx="${idx}">
+            <span class="p2p-vote-tag">${opt.tag} · ${opt.surface.toUpperCase()}</span>
+            <span class="p2p-vote-name">${escapeHtml(opt.trackName)}</span>
+            <span class="p2p-vote-count">${count} VOTE${count === 1 ? '' : 'S'}${voted ? ' ✓' : ''}</span>
+          </button>`;
+      })
+      .join('');
+    return `
+      <div class="p2p-vote-box">
+        <div class="p2p-vote-head">
+          <span>NEXT CIRCUIT VOTE</span>
+          <span class="p2p-vote-timer">AUTO-LAUNCH IN ${vote.secondsLeft}s</span>
+        </div>
+        <div class="p2p-vote-grid">${cards}</div>
+      </div>
+    `;
+  }
+
+  private renderFinishP2PReactions(pf: P2PFinishHudState | null | undefined): string {
+    if (!pf || !this.actions.onP2PSendReaction) return '';
+    const btns = P2P_REACTIONS.map(
+      (r) =>
+        `<button type="button" class="p2p-reaction-btn" data-p2p-reaction="${r.id}">${r.key} · ${r.label}</button>`,
+    ).join('');
+    return `<div class="p2p-reaction-bar">${btns}</div>`;
+  }
+
   private renderFinishActions(
     champ: ChampionshipSession | null,
     pf: P2PFinishHudState | null | undefined,
     hasRecordedGhost: boolean,
+    canSpectateKnockout: boolean,
   ): string {
     if (pf) {
       const canChain = pf.connectedHumans >= 2;
+      const spectateBtn = pf.canSpectateLive
+        ? '<button type="button" class="btn" data-finish-spectate>WATCH LIVE (SPECTATE)</button>'
+        : '';
       const shareSeriesBtn =
         pf.canPostSeriesToBluesky && this.actions.onP2PPostSeries
           ? `<button type="button" class="btn btn-bsky" data-p2p-post-series>POST SERIES CARD</button>`
           : '';
       if (pf.role === 'host') {
         return `
+          ${this.renderFinishP2PReactions(pf)}
           <div class="finish-actions finish-actions-p2p">
+            ${spectateBtn}
             <button type="button" class="btn btn-primary" data-p2p-finish-next ${canChain ? '' : 'disabled'}>NEXT: ${escapeHtml(pf.nextTrackName)} →</button>
             <button type="button" class="btn" data-p2p-finish-rematch ${canChain ? '' : 'disabled'}>REMATCH</button>
             ${shareSeriesBtn}
@@ -1377,7 +1612,9 @@ export class RaceHud {
         `;
       }
       return `
+        ${this.renderFinishP2PReactions(pf)}
         <div class="finish-actions finish-actions-p2p">
+          ${spectateBtn}
           <button type="button" class="btn ${pf.localReady ? 'btn-primary' : ''}" data-p2p-finish-ready>${pf.localReady ? 'READY FOR NEXT ✓' : 'READY UP'}</button>
           ${shareSeriesBtn}
           <button type="button" class="btn" data-p2p-finish-lobby>ROOM LOBBY</button>
@@ -1386,6 +1623,9 @@ export class RaceHud {
         ${shareSeriesBtn ? '<div class="p2p-series-share-status" role="status" data-p2p-series-status></div>' : ''}
       `;
     }
+    const spectateBtn = canSpectateKnockout
+      ? '<button type="button" class="btn" data-finish-spectate>WATCH FINALE (TV CAM)</button>'
+      : '';
     const primaryAction =
       champ && !champ.completed
         ? `<button type="button" class="btn btn-primary" data-finish-next>NEXT ROUND (${champ.currentRound + 1}/${champ.trackIds.length})</button>`
@@ -1395,6 +1635,7 @@ export class RaceHud {
       : '';
     return `
       <div class="finish-actions">
+        ${spectateBtn}
         ${shareBtn}
         ${primaryAction}
         <button type="button" class="btn" data-finish-menu>MAIN MENU</button>
@@ -1402,19 +1643,59 @@ export class RaceHud {
     `;
   }
 
-  private renderFinishCard(sim: RaceSimulation, ctx: HudUpdateContext): void {
+  private renderFinishHeadline(sim: RaceSimulation): {
+    kicker: string;
+    headline: string;
+    statsHtml: string;
+  } {
     const p = sim.playerCar;
+    const am = sim.arcadeMode;
+    const trackName = escapeHtml(sim.config.track.name);
+    if (am.ruleset === 'checkpoint-rush') {
+      return {
+        kicker: `CHECKPOINT RUSH · ${trackName}`,
+        headline: `${am.rushCheckpointsCleared}<span> CHECKPOINTS</span>`,
+        statsHtml: `<div><span>SURVIVAL TIME</span><strong>${formatLapTime(p.finishTimeMs)}</strong></div><div><span>DISTANCE</span><strong>${(Math.max(0, p.totalProgress) / 1000).toFixed(2)} KM</strong></div>`,
+      };
+    }
+    if (am.ruleset === 'combo-attack') {
+      const score = getComboLiveScore(am);
+      return {
+        kicker: `STUNT COMBO ATTACK · ${trackName}`,
+        headline: `${score.toLocaleString()}<span> PTS</span>`,
+        statsHtml: `<div><span>BEST LAP</span><strong>${formatLapTime(p.bestLapMs)}</strong></div><div><span>RANK</span><strong>${p.position}${ordinalSuffix(p.position)} / ${sim.cars.length}</strong></div>`,
+      };
+    }
+    if (am.ruleset === 'elimination') {
+      const tag = p.eliminated ? 'KNOCKED OUT' : 'LAST SURVIVOR!';
+      return {
+        kicker: `ELIMINATION KNOCKOUT · ${trackName}`,
+        headline: `${p.position}<span>${ordinalSuffix(p.position)}</span> · ${tag}`,
+        statsHtml: `<div><span>TIME SURVIVED</span><strong>${formatLapTime(p.finishTimeMs)}</strong></div><div><span>BEST LAP</span><strong>${formatLapTime(p.bestLapMs)}</strong></div>`,
+      };
+    }
+    return {
+      kicker: `CHECKERED FLAG · ${trackName}`,
+      headline: `${p.position}<span>${ordinalSuffix(p.position)}</span> PLACE`,
+      statsHtml: `<div><span>TOTAL TIME</span><strong>${formatLapTime(p.finishTimeMs)}</strong></div><div><span>BEST LAP</span><strong>${formatLapTime(p.bestLapMs)}</strong></div>`,
+    };
+  }
+
+  private renderFinishCard(sim: RaceSimulation, ctx: HudUpdateContext): void {
     const champ = ctx.championship;
     const pf = ctx.p2pFinish;
+    const head = this.renderFinishHeadline(sim);
     const rows = sim
       .getStandings()
       .slice(0, 6)
       .map((c) => {
-        const statusBadge = c.isRemoteHuman
-          ? c.finished
-            ? ' <span class="pds-badge">P2P ✓</span>'
-            : ' <span class="pill">RACING…</span>'
-          : '';
+        const statusBadge = c.eliminated
+          ? ' <span class="pill">OUT</span>'
+          : c.isRemoteHuman
+            ? c.finished
+              ? ' <span class="pds-badge">P2P ✓</span>'
+              : ' <span class="pill">RACING…</span>'
+            : '';
         return `
         <tr class="${c.isPlayer ? 'is-player' : c.isRemoteHuman ? 'is-remote-peer' : ''}">
           <td>${c.position}${ordinalSuffix(c.position)}</td>
@@ -1428,28 +1709,36 @@ export class RaceHud {
     const unlockBanner = this.renderFinishUnlockBanner(ctx);
     const champSection = this.renderFinishChampSection(champ, ctx);
     const p2pSeriesSection = this.renderFinishP2PSeriesSection(pf);
+    const p2pVoteSection = this.renderFinishP2PTrackVote(pf);
     const p2pStatusHtml = pf
       ? `<div class="p2p-finish-status" role="status">
           <strong>LIVE ROOM ${escapeHtml(pf.roomId)} · ${pf.finishedHumans}/${pf.totalHumans} HUMAN RACERS FINISHED</strong>
           <span>${
             pf.role === 'host'
-              ? 'Stay together: launch Next Track, Rematch, or open Room Lobby to pick any circuit!'
-              : `Still connected! Waiting for @${escapeHtml(pf.hostHandle)} to launch the next race…`
+              ? 'Stay together: vote on the next circuit, launch Rematch, or open Room Lobby!'
+              : `Still connected! Vote on the next circuit or wait for @${escapeHtml(pf.hostHandle)}…`
           }</span>
         </div>`
       : '';
-    const actionsHtml = this.renderFinishActions(champ, pf, ctx.hasRecordedGhost);
+    const canSpectateKnockout =
+      !pf && sim.arcadeMode.ruleset === 'elimination' && sim.arcadeMode.survivorsLeft > 1;
+    const actionsHtml = this.renderFinishActions(
+      champ,
+      pf,
+      ctx.hasRecordedGhost,
+      canSpectateKnockout,
+    );
 
     this.finishOverlayEl.innerHTML = `
       <div class="finish-card">
-        <div class="finish-kicker">CHECKERED FLAG · ${escapeHtml(sim.config.track.name)}</div>
-        <h2 class="finish-place">${p.position}<span>${ordinalSuffix(p.position)}</span> PLACE</h2>
+        <div class="finish-kicker">${head.kicker}</div>
+        <h2 class="finish-place">${head.headline}</h2>
         ${p2pStatusHtml}
         ${unlockBanner}
         <div class="finish-stats">
-          <div><span>TOTAL TIME</span><strong>${formatLapTime(p.finishTimeMs)}</strong></div>
-          <div><span>BEST LAP</span><strong>${formatLapTime(p.bestLapMs)} ${ctx.isNewBestLap ? '<em class="pb-tag">NEW PB!</em>' : ''}</strong></div>
+          ${head.statsHtml}
         </div>
+        ${p2pVoteSection}
         <div tabindex="0" role="region" aria-label="Race standings" class="table-wrapper compact-table">
           <table class="finish-table">
             <thead><tr><th>POS</th><th>DRIVER</th><th>CAR</th><th>BEST LAP</th></tr></thead>
@@ -1466,6 +1755,23 @@ export class RaceHud {
   }
 
   private bindFinishCardActions(): void {
+    this.finishOverlayEl
+      .querySelector('[data-finish-spectate]')
+      ?.addEventListener('click', () => this.actions.onSpectateToggleActive?.(true));
+    this.finishOverlayEl
+      .querySelectorAll<HTMLButtonElement>('[data-p2p-vote-idx]')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this.actions.onP2PCastTrackVote?.(Number(btn.dataset.p2pVoteIdx));
+        });
+      });
+    this.finishOverlayEl
+      .querySelectorAll<HTMLButtonElement>('[data-p2p-reaction]')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this.actions.onP2PSendReaction?.(btn.dataset.p2pReaction as P2PReactionId);
+        });
+      });
     this.finishOverlayEl
       .querySelector('[data-finish-next]')
       ?.addEventListener('click', () => this.actions.onNextChampionshipRound());

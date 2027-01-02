@@ -40,25 +40,35 @@ function resolveGhostSourceLabel(
   return kind === 'proof' ? 'SIM-VERIFIED BSC2 PROOF' : 'SHARED GHOST';
 }
 
+async function refreshRivalAlertsForCtx(ctx: DeepLinkContext): Promise<void> {
+  if (!ctx.auth.isSignedIn()) {
+    ctx.state.rivalAlerts = [];
+    return;
+  }
+  const trackNames = new Map(ALL_TRACKS.map((t) => [t.id, t.name]));
+  const next = await ctx.leaderboard
+    .getRivalCrownAlerts(ctx.state.bestRecords, trackNames)
+    .catch(() => []);
+  if (
+    next.length !== ctx.state.rivalAlerts.length ||
+    next[0]?.gapMs !== ctx.state.rivalAlerts[0]?.gapMs
+  ) {
+    ctx.state.rivalAlerts = next;
+    if (ctx.state.mode === 'menu') ctx.refreshMenu();
+  }
+}
+
+function shouldScheduleLiveGhostRefresh(
+  ev: { type: string; trackId?: string },
+  ctx: DeepLinkContext,
+): boolean {
+  if (ev.type !== 'lap_upsert' && ev.type !== 'lap_delete') return false;
+  if (!ctx.ghostDialog.open || ctx.state.leaderboardScope === 'local') return false;
+  return !ev.trackId || ev.trackId === ctx.state.leaderboardTrackFilter;
+}
+
 export async function initAtprotoAndJetstream(ctx: DeepLinkContext): Promise<void> {
   const session = await ctx.auth.init().catch(() => null);
-  const refreshRivalAlerts = async () => {
-    if (!ctx.auth.isSignedIn()) {
-      ctx.state.rivalAlerts = [];
-      return;
-    }
-    const trackNames = new Map(ALL_TRACKS.map((t) => [t.id, t.name]));
-    const next = await ctx.leaderboard
-      .getRivalCrownAlerts(ctx.state.bestRecords, trackNames)
-      .catch(() => []);
-    if (
-      next.length !== ctx.state.rivalAlerts.length ||
-      next[0]?.gapMs !== ctx.state.rivalAlerts[0]?.gapMs
-    ) {
-      ctx.state.rivalAlerts = next;
-      if (ctx.state.mode === 'menu') ctx.refreshMenu();
-    }
-  };
 
   if (session) {
     ctx.state.statusBanner = `SIGNED IN AS @${session.handle} · SOVEREIGN PDS READY`;
@@ -67,7 +77,7 @@ export async function initAtprotoAndJetstream(ctx: DeepLinkContext): Promise<voi
       ctx.state.pendingRaceAtUri = null;
       void ctx.joinP2PInput(uri);
     }
-    void refreshRivalAlerts();
+    void refreshRivalAlertsForCtx(ctx);
   }
   if (ctx.state.mode === 'menu') ctx.refreshMenu();
 
@@ -87,15 +97,8 @@ export async function initAtprotoAndJetstream(ctx: DeepLinkContext): Promise<voi
       if (ctx.ghostDialog.open) void ctx.refreshGhostDialog();
       return;
     }
-    if (ev.type === 'lap_upsert') {
-      void refreshRivalAlerts();
-    }
-    const matchesFilter =
-      (ev.type === 'lap_upsert' || ev.type === 'lap_delete') &&
-      ctx.ghostDialog.open &&
-      ctx.state.leaderboardScope !== 'local' &&
-      (!ev.trackId || ev.trackId === ctx.state.leaderboardTrackFilter);
-    if (matchesFilter) scheduleGhostRefresh();
+    if (ev.type === 'lap_upsert') void refreshRivalAlertsForCtx(ctx);
+    if (shouldScheduleLiveGhostRefresh(ev, ctx)) scheduleGhostRefresh();
   });
 }
 

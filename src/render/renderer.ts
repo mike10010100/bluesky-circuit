@@ -506,6 +506,7 @@ export class ArcadeRenderer {
     cameraModes: CameraMode[],
     inVR: boolean,
     isNight: boolean,
+    spectateActive = false,
   ): void {
     const humanCount = sim.humanCars.length;
     const pPose0 = humanPoses[0];
@@ -515,7 +516,11 @@ export class ArcadeRenderer {
 
     const singleCockpitActive =
       humanCount === 1 &&
+      !spectateActive &&
       (inVR || getPlayerCameraMode(cameraModes, 0, settings.cameraMode) === 'cockpit');
+
+    const startShieldActive = sim.startGhostShieldRemainingSec > 0;
+    const shieldBlink = startShieldActive ? (Math.floor(nowMs / 95) & 1) === 0 : false;
 
     for (let i = 0; i < sim.cars.length; i++) {
       const car = sim.cars[i];
@@ -524,6 +529,14 @@ export class ArcadeRenderer {
       const pose = car.isPlayer ? humanPoses[car.playerSlot] : sim.getInterpolatedPose(car);
       const isSingleCockpit = singleCockpitActive && car.isPlayer;
       updateCarVisualRig(rig, car, pose, isSingleCockpit, settings.speedUnit, nowMs);
+
+      if (car.eliminated) {
+        rig.root.visible = car.speed > 2.5 && (Math.floor(nowMs / 110) & 1) === 0;
+      } else if (startShieldActive && car.isRemoteHuman) {
+        rig.exteriorGroup.visible = !shieldBlink || rig.cockpitGroup.visible;
+      } else if (!isSingleCockpit) {
+        rig.root.visible = true;
+      }
 
       const dxP = pose.pos.x - pPose0.pos.x;
       const dyP = pose.pos.y - pPose0.pos.y;
@@ -586,29 +599,38 @@ export class ArcadeRenderer {
     settings: GameSettings,
     dt: number,
     t: number,
+    spectate?: { car: RaceSimulation['playerCar']; tvDirector: boolean },
   ): void {
     const humanCount = sim.humanCars.length;
-    const hc = sim.humanCars[vp.slot];
-    const hPose = humanPoses[vp.slot];
+    const hc = humanCount === 1 && spectate ? spectate.car : sim.humanCars[vp.slot];
+    const hPose =
+      humanCount === 1 && spectate ? sim.getInterpolatedPose(spectate.car) : humanPoses[vp.slot];
     const camSlot = this.cameraRig.getSlot(vp.slot);
-    const mode = getPlayerCameraMode(cameraModes, vp.slot, settings.cameraMode);
+    const mode =
+      humanCount === 1 && spectate
+        ? 'chase-far'
+        : getPlayerCameraMode(cameraModes, vp.slot, settings.cameraMode);
 
     const vpAspect = vp.w / Math.max(1, vp.h);
     if (Math.abs(camSlot.camera.aspect - vpAspect) > 1e-4) {
       camSlot.camera.aspect = vpAspect;
     }
 
-    this.cameraRig.updateSlot(
-      vp.slot,
-      hc,
-      hPose,
-      mode,
-      dt,
-      t,
-      settings.cameraShake && !this.reducedMotion,
-      this.reducedMotion,
-      Boolean(playerLookBack?.[vp.slot]),
-    );
+    if (humanCount === 1 && spectate?.tvDirector) {
+      this.cameraRig.updateTvDirector(vp.slot, hc, hPose, sim, dt, t);
+    } else {
+      this.cameraRig.updateSlot(
+        vp.slot,
+        hc,
+        hPose,
+        mode,
+        dt,
+        t,
+        settings.cameraShake && !this.reducedMotion && !spectate,
+        this.reducedMotion,
+        !spectate && Boolean(playerLookBack?.[vp.slot]),
+      );
+    }
 
     if (humanCount > 1) {
       this.applySplitCockpitVisibility(sim, vp.slot, mode);
@@ -640,8 +662,9 @@ export class ArcadeRenderer {
     dt: number,
     t: number,
     isNight: boolean,
+    spectate?: { car: RaceSimulation['playerCar']; tvDirector: boolean },
   ): void {
-    const player = sim.playerCar;
+    const focusCar = spectate?.car ?? sim.playerCar;
     const humanCount = sim.humanCars.length;
     const logW = this.lastLogicalW;
     const logH = this.lastLogicalH;
@@ -664,6 +687,7 @@ export class ArcadeRenderer {
         settings,
         dt,
         t,
+        spectate,
       );
     }
 
@@ -671,9 +695,9 @@ export class ArcadeRenderer {
     this.renderer.setViewport(0, 0, logW, logH);
     this.renderer.autoClear = prevAutoClear;
 
-    const speedNorm = humanCount > 1 ? 0 : Math.max(0, Math.min(1, (player.speed - 52) / 36));
+    const speedNorm = humanCount > 1 ? 0 : Math.max(0, Math.min(1, (focusCar.speed - 52) / 36));
     const boostFactor =
-      humanCount === 1 && (player.boostTimer > 0 || player.padBoostTimer > 0) ? 1.0 : 0.0;
+      humanCount === 1 && (focusCar.boostTimer > 0 || focusCar.padBoostTimer > 0) ? 1.0 : 0.0;
     this.compositeBloomPost(t, speedNorm, boostFactor, settings.retroFilter, isNight);
   }
 
@@ -687,6 +711,8 @@ export class ArcadeRenderer {
       playerLookBack?: boolean[];
       activeGhost?: GhostReplayData | null;
       ghostDeltaMs?: number | null;
+      spectateCarIndex?: number | null;
+      spectateTvDirector?: boolean;
     },
   ): void {
     if (this.contextLost) return;
@@ -695,11 +721,32 @@ export class ArcadeRenderer {
     const inVR = this.webxr.isPresenting();
     const cameraModes = extras?.playerCameraModes ?? [settings.cameraMode];
     const isNight = this.activeRaceIsNight;
+    const specCar =
+      !inVR &&
+      sim.humanCars.length === 1 &&
+      extras?.spectateCarIndex !== undefined &&
+      extras?.spectateCarIndex !== null
+        ? (sim.cars[extras.spectateCarIndex] ?? null)
+        : null;
+    const spectate = specCar
+      ? { car: specCar, tvDirector: Boolean(extras?.spectateTvDirector) }
+      : undefined;
 
     this.updateTrackSceneFrame(sim, t);
 
     const humanPoses = sim.humanCars.map((hc) => sim.getInterpolatedPose(hc));
-    this.syncRaceCarsAndVfx(sim, dt, nowMs, t, settings, humanPoses, cameraModes, inVR, isNight);
+    this.syncRaceCarsAndVfx(
+      sim,
+      dt,
+      nowMs,
+      t,
+      settings,
+      humanPoses,
+      cameraModes,
+      inVR,
+      isNight,
+      Boolean(spectate),
+    );
     this.syncTimeAttackGhosts(sim, extras?.activeGhost ?? null);
     this.particles.step(dt);
 
@@ -731,6 +778,7 @@ export class ArcadeRenderer {
       dt,
       t,
       isNight,
+      spectate,
     );
   }
 }

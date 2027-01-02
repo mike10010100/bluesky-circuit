@@ -1,4 +1,13 @@
 import { AI_PERSONALITY_LIST, computeAiInput } from './ai';
+import {
+  applyCarElimination,
+  createArcadeModeState,
+  shouldSuppressRemoteContact,
+  START_GHOST_SHIELD_SEC,
+  stepArcadeRulesetTick,
+  type ArcadeModeRuntimeState,
+  type ArcadeStepEvents,
+} from './arcadeModes';
 import { applyRemoteBumpDamage } from './damage';
 import { detCos, detHypot2, detSin } from './detMath';
 import { quantizeDriverInput, type QuantizedInputTick } from './inputQuant';
@@ -13,6 +22,7 @@ import {
 } from './surface';
 import {
   FIXED_DT,
+  type ArcadeRuleset,
   type CarSpec,
   type CarState,
   type Difficulty,
@@ -175,6 +185,10 @@ export interface RaceConfig {
   damageEnabled?: boolean;
   /** Unlimited hot-lapping Time Attack mode (laps never force race finish; every lap triggers PB/Ghost check) */
   timeAttack?: boolean;
+  /** Optional arcade ruleset (Elimination Knockout, OutRun Checkpoint Rush, or Stunt/Drift Combo Attack). Always 'standard' in Time Attack. */
+  ruleset?: ArcadeRuleset;
+  /** Role in Online P2P rooms (host is authoritative for Elimination knockouts). */
+  onlineRole?: 'host' | 'guest';
   /** Optional cached TrackSpline to avoid rebuilding spline tables during replay verification */
   precomputedSpline?: TrackSpline;
 }
@@ -455,6 +469,8 @@ function buildGridCarState(params: {
     sectorTimesMs: [],
     finished: false,
     finishTimeMs: null,
+    eliminated: false,
+    eliminatedOrder: 0,
     wrongWay: false,
     position: gridSlot + 1,
 
@@ -474,6 +490,8 @@ export class RaceSimulation {
   readonly spline: TrackSpline;
   readonly config: RaceConfig;
   readonly raceCc: RaceCc;
+  readonly isOnlineP2P: boolean;
+  readonly arcadeMode: ArcadeModeRuntimeState;
   readonly cars: CarState[] = [];
   readonly humanCars: CarState[] = [];
   readonly playerCar: CarState;
@@ -497,6 +515,7 @@ export class RaceSimulation {
       config.onlinePeers && config.onlinePeers.length > 0
         ? [...config.onlinePeers].sort((a, b) => a.slot - b.slot)
         : null;
+    this.isOnlineP2P = onlinePeers !== null;
     const rawHumanSpecs = onlinePeers
       ? onlinePeers.map((p) => p.spec)
       : config.humanSpecs && config.humanSpecs.length > 0
@@ -506,6 +525,10 @@ export class RaceSimulation {
     const humanCount = humanSpecs.length;
     const aiCount = config.timeAttack ? 0 : Math.max(0, Math.min(29, config.aiCount));
     const totalCars = humanCount + aiCount;
+    const activeRuleset: ArcadeRuleset = config.timeAttack
+      ? 'standard'
+      : (config.ruleset ?? 'standard');
+    this.arcadeMode = createArcadeModeState(activeRuleset, config.track, totalCars);
 
     // Place human racers near the 72% grid mark (or front rows in Online P2P, pure human split-screen, or Time Attack)
     const firstHumanSlot =
@@ -552,6 +575,11 @@ export class RaceSimulation {
     this.updateStandings();
   }
 
+  get startGhostShieldRemainingSec(): number {
+    if (!this.isOnlineP2P || this.phase !== 'racing') return 0;
+    return Math.max(0, START_GHOST_SHIELD_SEC - this.raceTimeSec);
+  }
+
   /**
    * Advance simulation using fixed 120 Hz substeps.
    * Accepts either a single DriverInput (1P) or an array of DriverInputs (2P/4P split-screen).
@@ -574,6 +602,10 @@ export class RaceSimulation {
     playerFinished: boolean;
     playerLaunchGrade: LaunchGrade | null;
     finalLapTriggered: boolean;
+    eliminatedCar: CarState | null;
+    checkpointExtendSec: number;
+    comboBankedDelta: number;
+    comboBroken: boolean;
   } {
     const rawArr = Array.isArray(playerInputs) ? playerInputs : [playerInputs];
     // Clone so one-shot shift pulses are consumed on the first 120 Hz substep only
@@ -586,12 +618,16 @@ export class RaceSimulation {
 
     let steps = 0;
     let countdownTick: number | null = null;
+    let eliminatedCar: CarState | null = null;
+    let checkpointExtendSec = 0;
+    let comboBankedDelta = 0;
+    let comboBroken = false;
     const prevPlayerLap = this.playerCar.lap;
     const prevPlayerFinished = this.playerCar.finished;
 
     while (this.accumulator >= FIXED_DT) {
       this.accumulator -= FIXED_DT;
-      const tick = this.stepFixed(
+      const tickRes = this.stepFixed(
         inputsArr,
         options?.autopilotPlayer ?? false,
         options?.manualTransmission ?? this.config.manualTransmission,
@@ -604,7 +640,15 @@ export class RaceSimulation {
         inputsArr[k].shiftDown = false;
       }
       if (options?.onFixedStep) options.onFixedStep(FIXED_DT);
-      if (tick !== null) countdownTick = tick;
+      if (tickRes.countdownTick !== null) countdownTick = tickRes.countdownTick;
+      if (tickRes.arcade?.eliminatedCar) eliminatedCar = tickRes.arcade.eliminatedCar;
+      if (tickRes.arcade && tickRes.arcade.checkpointExtendSec > 0) {
+        checkpointExtendSec += tickRes.arcade.checkpointExtendSec;
+      }
+      if (tickRes.arcade && tickRes.arcade.comboBankedDelta > 0) {
+        comboBankedDelta += tickRes.arcade.comboBankedDelta;
+      }
+      if (tickRes.arcade?.comboBroken) comboBroken = true;
       steps++;
     }
 
@@ -614,6 +658,7 @@ export class RaceSimulation {
     const finalLapTriggered =
       playerLapCompleted &&
       !this.config.timeAttack &&
+      this.arcadeMode.ruleset === 'standard' &&
       this.config.laps > 1 &&
       this.playerCar.lap === this.config.laps;
 
@@ -624,6 +669,10 @@ export class RaceSimulation {
       playerFinished: !prevPlayerFinished && this.playerCar.finished,
       playerLaunchGrade,
       finalLapTriggered,
+      eliminatedCar,
+      checkpointExtendSec,
+      comboBankedDelta,
+      comboBroken,
     };
   }
 
@@ -652,7 +701,16 @@ export class RaceSimulation {
     dYaw: number,
     hitMag: number,
   ): boolean {
-    if (this.config.noRemoteContact || this.phase !== 'racing') return false;
+    if (
+      shouldSuppressRemoteContact(
+        this.isOnlineP2P,
+        this.config.noRemoteContact,
+        this.raceTimeSec,
+      ) ||
+      this.phase !== 'racing'
+    ) {
+      return false;
+    }
     const sender = this.cars.find((c) => c.remotePeerId === `slot-${fromSlot}`);
     const p = this.playerCar;
     if (!sender || sender.p2pSuspect) return false;
@@ -698,6 +756,22 @@ export class RaceSimulation {
     }
     car.totalProgress = (this.config.laps + 10) * this.spline.totalLength - finishTimeMs * 0.001;
     this.updateStandings();
+  }
+
+  /**
+   * Apply an authoritative Elimination Knockout event synced from the Online P2P room host.
+   */
+  applyRemoteElimination(carId: string, elimOrder: number, nextElimInSec: number): CarState | null {
+    if (this.arcadeMode.ruleset !== 'elimination') return null;
+    const car = this.cars.find((c) => c.id === carId);
+    if (!car) return null;
+    this.arcadeMode.nextElimInSec = nextElimInSec;
+    const res = applyCarElimination(car, this.arcadeMode, this.cars, this.raceTimeSec, elimOrder);
+    this.updateStandings();
+    if (res.raceEnded && this.phase === 'racing') {
+      this.phase = 'finished';
+    }
+    return car;
   }
 
   private snapshotPreviousStates(): void {
@@ -763,6 +837,37 @@ export class RaceSimulation {
     };
   }
 
+  private resolveDriverInputForCar(
+    car: CarState,
+    playerInputs: DriverInput[],
+    autopilotPlayer: boolean,
+    damageEnabled: boolean,
+  ): DriverInput {
+    if (car.eliminated) {
+      return { throttle: 0, brake: 0.55, steer: 0, drift: false };
+    }
+    if (
+      car.isPlayer &&
+      this.arcadeMode.ruleset === 'checkpoint-rush' &&
+      this.arcadeMode.rushTimeOver
+    ) {
+      return _zeroInput;
+    }
+    if (car.isPlayer && !autopilotPlayer && !car.finished) {
+      return playerInputs[car.playerSlot] ?? _zeroInput;
+    }
+    return computeAiInput(
+      car,
+      this.cars,
+      car.isPlayer ? null : this.playerCar,
+      this.spline,
+      this.config.difficulty,
+      FIXED_DT,
+      this.raceTimeSec,
+      damageEnabled,
+    );
+  }
+
   private stepFixed(
     playerInputs: DriverInput[],
     autopilotPlayer: boolean,
@@ -770,12 +875,10 @@ export class RaceSimulation {
     remoteInterpolator: RemoteCarInterpolator | null,
     nowMs: number,
     onRemoteBump?: (evt: RemoteBumpEvent) => void,
-  ): number | null {
+  ): { countdownTick: number | null; arcade: ArcadeStepEvents | null } {
     this.snapshotPreviousStates();
     this.lastTimeAttackTick = null;
     let countdownTick: number | null = null;
-
-    const zeroInput: DriverInput = { throttle: 0, brake: 0, steer: 0, drift: false };
 
     if (this.phase === 'countdown') {
       this.countdownSec -= FIXED_DT;
@@ -795,11 +898,12 @@ export class RaceSimulation {
         countdownTick = 0; // GO!
         applyCountdownLaunchBonuses(this.humanCars, Boolean(this.config.timeAttack));
       }
-      return countdownTick;
+      return { countdownTick, arcade: null };
     }
 
     this.raceTimeSec += FIXED_DT;
-    const effectiveLaps = this.config.timeAttack ? 9999 : this.config.laps;
+    const isStandard = this.arcadeMode.ruleset === 'standard';
+    const effectiveLaps = this.config.timeAttack || !isStandard ? 9999 : this.config.laps;
     const damageEnabled = Boolean(this.config.damageEnabled && !this.config.timeAttack);
 
     for (let i = 0; i < this.cars.length; i++) {
@@ -810,21 +914,7 @@ export class RaceSimulation {
         }
         continue;
       }
-      let input: DriverInput;
-      if (car.isPlayer && !autopilotPlayer && !car.finished) {
-        input = playerInputs[car.playerSlot] ?? zeroInput;
-      } else {
-        input = computeAiInput(
-          car,
-          this.cars,
-          car.isPlayer ? null : this.playerCar,
-          this.spline,
-          this.config.difficulty,
-          FIXED_DT,
-          this.raceTimeSec,
-          damageEnabled,
-        );
-      }
+      let input = this.resolveDriverInputForCar(car, playerInputs, autopilotPlayer, damageEnabled);
       if (this.config.timeAttack && car.isPlayer) {
         const q = quantizeDriverInput(input);
         input = q.quantized;
@@ -844,26 +934,48 @@ export class RaceSimulation {
     }
 
     resolveCarInteractions(this.cars, this.spline, FIXED_DT, {
-      noRemoteContact: this.config.noRemoteContact,
+      noRemoteContact: shouldSuppressRemoteContact(
+        this.isOnlineP2P,
+        this.config.noRemoteContact,
+        this.raceTimeSec,
+      ),
       damageEnabled,
       onRemoteBump,
     });
     this.updateStandings();
 
-    // Finish race once ALL human players cross the checkered flag (never in unlimited Time Attack)
-    if (
+    let arcade: ArcadeStepEvents | null = null;
+    if (!isStandard && this.phase === 'racing') {
+      arcade = stepArcadeRulesetTick(
+        this.arcadeMode,
+        this.cars,
+        this.playerCar,
+        this.config.track,
+        this.raceTimeSec,
+        FIXED_DT,
+        this.isOnlineP2P && this.config.onlineRole === 'guest',
+      );
+      if (arcade.eliminatedCar) this.updateStandings();
+      if (arcade.raceEnded) this.phase = 'finished';
+    } else if (
       !this.config.timeAttack &&
       this.phase === 'racing' &&
       this.humanCars.every((c) => c.finished)
     ) {
+      // Finish standard race once ALL human players cross the checkered flag
       this.phase = 'finished';
     }
 
-    return null;
+    return { countdownTick: null, arcade };
   }
 
   private updateStandings(): void {
-    const sorted = [...this.cars].sort((a, b) => b.totalProgress - a.totalProgress);
+    const isElim = this.arcadeMode.ruleset === 'elimination';
+    const sorted = [...this.cars].sort((a, b) => {
+      if (isElim && a.eliminated !== b.eliminated) return a.eliminated ? 1 : -1;
+      if (isElim && a.eliminated && b.eliminated) return b.eliminatedOrder - a.eliminatedOrder;
+      return b.totalProgress - a.totalProgress;
+    });
     for (let i = 0; i < sorted.length; i++) {
       sorted[i].position = i + 1;
     }

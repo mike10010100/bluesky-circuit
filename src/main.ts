@@ -15,28 +15,23 @@ import {
 import type { GhostPackEntry } from './app/ghostPack';
 import type { ModalDialogsController } from './app/modalControllers';
 import type { P2PController } from './app/p2pController';
+import type { ReplayInspectState } from './app/proofSession';
 import {
   buildAppDebugSnapshot,
   buildRaceLaunchSetup,
-  buildReplayInspectHudState,
   computeRaceFinishProgression,
-  prepareProofReplaySession,
-  processCompletedGhostLap,
   resolveGhostForRecord,
-  resolveTimeAttackAnchor,
-  stepReplayInspectTick,
   type AppDebugSnapshot,
   type FinishUnlocksState,
-  type ReplayInspectState,
 } from './app/raceHelpers';
 import { LazySubsystems, queryAppDomRefs, type AppDomRefs } from './app/subsystems';
 import { ALL_CARS, PROGRESS_CARS, resolveCarSpecById } from './content/cars';
 import { ALL_TRACKS, getTracksForCup, TRACK_CUPS } from './content/tracks';
 import { GamepadUiNavigator } from './input/gamepadNav';
 import { InputManager } from './input/inputManager';
-import type { P2PRaceStartPayload } from './net/protocol';
+import type { P2PRaceStartPayload, P2PReactionId } from './net/protocol';
 import type { ArcadeRenderer } from './render/renderer';
-import { InputProofRecorder, type InputProofData } from './sim/inputProof';
+import type { InputProofData, InputProofRecorder } from './sim/inputProof';
 import { RaceSimulation } from './sim/raceState';
 import { sanitizeRaceCc } from './sim/surface';
 import type {
@@ -124,6 +119,9 @@ class BlueSkyCircuitApp {
     this.state.settings.cameraMode,
   ];
   private playerLookBack: boolean[] = [false, false, false, false];
+  private spectateActive = false;
+  private spectateCarIndex: number | null = null;
+  private spectateTvDirector = true;
   private finalLapBannerUntilMs = 0;
   private championship: ChampionshipSession | null = null;
   private finishUnlocks?: FinishUnlocksState;
@@ -317,6 +315,15 @@ class BlueSkyCircuitApp {
       onP2PPostSeries: () =>
         this.p2pCtrl?.postSeriesToBluesky(this.sim) ??
         Promise.resolve({ ok: false, message: 'No active P2P session.' }),
+      onP2PCastTrackVote: (idx) => this.p2pCtrl?.castTrackVote(idx),
+      onP2PSendReaction: (rx) => {
+        this.p2pCtrl?.sendReaction(rx);
+      },
+      onSpectateCycle: (delta) => this.cycleSpectateTarget(delta),
+      onSpectateToggleTv: () => {
+        this.spectateTvDirector = !this.spectateTvDirector;
+      },
+      onSpectateToggleActive: (active) => this.setSpectateActive(active),
       onGamepadNavSuspended: (suspended) => this.gamepadNav.setSuspended(suspended),
     });
   }
@@ -455,6 +462,7 @@ class BlueSkyCircuitApp {
     });
 
     window.addEventListener('resize', () => this.applyAspectPreset());
+    window.addEventListener('keydown', (e) => this.handleRaceShortcutKey(e));
     window.addEventListener('hashchange', () => void checkAppUrlHash(this.buildDeepLinkContext()));
     window.addEventListener('beforeunload', () => {
       this.subsystems.haptics?.stopAll();
@@ -790,6 +798,7 @@ class BlueSkyCircuitApp {
         raceCc: state.settings.raceCc,
         noContact: state.p2pNoContact,
         damageEnabled: state.p2pDamageEnabled,
+        ruleset: state.p2pRuleset,
         visibility: state.p2pVisibility,
         region: state.p2pRegion,
       });
@@ -798,6 +807,7 @@ class BlueSkyCircuitApp {
       this.dom.menuLayer,
       {
         activeMode: state.gameMode,
+        arcadeRuleset: state.arcadeRuleset,
         cups: TRACK_CUPS,
         selectedCupId: state.selectedCupId,
         tracks: allTracks,
@@ -822,6 +832,7 @@ class BlueSkyCircuitApp {
         p2pLaps: state.p2pLaps,
         p2pNoContact: state.p2pNoContact,
         p2pDamageEnabled: state.p2pDamageEnabled,
+        p2pRuleset: state.p2pRuleset,
         p2pVisibility: state.p2pVisibility,
         p2pRegion: state.p2pRegion,
         p2pPublicLobbies: state.p2pPublicLobbies,
@@ -835,6 +846,10 @@ class BlueSkyCircuitApp {
         onSelectMode: (mode) => {
           state.gameMode = mode;
           state.statusBanner = null;
+          this.refreshMenu();
+        },
+        onSelectArcadeRuleset: (ruleset) => {
+          state.arcadeRuleset = ruleset;
           this.refreshMenu();
         },
         onStartDailyChallenge: () => {
@@ -888,6 +903,11 @@ class BlueSkyCircuitApp {
         onChangeP2PDamage: (damageEnabled) => {
           state.p2pDamageEnabled = damageEnabled;
           this.p2pCtrl?.updateConfigIfHost({ damageEnabled });
+          this.refreshMenu();
+        },
+        onChangeP2PRuleset: (ruleset) => {
+          state.p2pRuleset = ruleset;
+          this.p2pCtrl?.updateConfigIfHost({ ruleset });
           this.refreshMenu();
         },
         onChangeP2PVisibility: (visibility) => {
@@ -999,6 +1019,7 @@ class BlueSkyCircuitApp {
     const localPeer = onlinePeers.find((p) => p.isLocal) ?? onlinePeers[0];
 
     this.p2pCtrl?.resetForRace();
+    const onlineRole = this.p2pCtrl?.session?.getRole() === 'host' ? 'host' : 'guest';
     const nextSim = new RaceSimulation({
       track,
       playerSpec: localPeer.spec,
@@ -1013,6 +1034,8 @@ class BlueSkyCircuitApp {
       onlinePeers,
       noRemoteContact: payload.noContact,
       damageEnabled: payload.damageEnabled,
+      ruleset: payload.ruleset ?? 'standard',
+      onlineRole,
       timeAttack: false,
     });
     // Sync countdown length with host RTT compensation
@@ -1031,6 +1054,9 @@ class BlueSkyCircuitApp {
     this.sim = nextSim;
     this.playerCameraModes.fill(this.state.settings.cameraMode);
     this.playerLookBack.fill(false);
+    this.spectateActive = false;
+    this.spectateCarIndex = null;
+    this.spectateTvDirector = true;
     this.finalLapBannerUntilMs = 0;
     this.isNewBestLap = false;
     this.finishUnlocks = undefined;
@@ -1088,6 +1114,7 @@ class BlueSkyCircuitApp {
     const car = ALL_CARS.find((c) => c.id === state.selectedCarId) ?? PROGRESS_CARS[0];
     const setup = buildRaceLaunchSetup({
       gameMode: state.gameMode,
+      arcadeRuleset: state.arcadeRuleset,
       track,
       car,
       splitCarIds: state.splitCarIds,
@@ -1117,15 +1144,18 @@ class BlueSkyCircuitApp {
     if (myLaunchSeq !== this.launchSeq) return;
 
     // Bind cryptographic time/pacing anchor into ExecutionChainHasher H_0 right before 3..2..1..GO!
-    const anchorInfo = await resolveTimeAttackAnchor({
-      isTA: setup.isTA,
-      dailyAnchor: opts?.dailyAnchor,
-      refereeUrl: this.getEffectiveRefereeUrl(),
-      trackId: track.id,
-      carId: car.id,
-      did: this.auth.getSession()?.did,
-      manualTransmission: state.settings.manualTransmission,
-    });
+    const proofMod = setup.isTA ? await import('./app/proofSession') : null;
+    const anchorInfo = proofMod
+      ? await proofMod.resolveTimeAttackAnchor({
+          isTA: setup.isTA,
+          dailyAnchor: opts?.dailyAnchor,
+          refereeUrl: this.getEffectiveRefereeUrl(),
+          trackId: track.id,
+          carId: car.id,
+          did: this.auth.getSession()?.did,
+          manualTransmission: state.settings.manualTransmission,
+        })
+      : { refereeSession: null, anchor: '' };
     if (myLaunchSeq !== this.launchSeq) return;
 
     const renderer = await this.ensureRenderer();
@@ -1146,6 +1176,9 @@ class BlueSkyCircuitApp {
     this.activeRunAnchor = anchorInfo.anchor;
     this.playerCameraModes.fill(state.settings.cameraMode);
     this.playerLookBack.fill(false);
+    this.spectateActive = false;
+    this.spectateCarIndex = null;
+    this.spectateTvDirector = true;
     this.finalLapBannerUntilMs = 0;
     this.isNewBestLap = false;
     this.finishUnlocks = undefined;
@@ -1159,15 +1192,16 @@ class BlueSkyCircuitApp {
     this.ghostRecorder = !setup.isSplit
       ? new GhostRecorder(track.id, car.id, setup.driverHandle)
       : null;
-    this.inputProofRecorder = setup.isTA
-      ? new InputProofRecorder(
-          track.id,
-          car.id,
-          setup.driverHandle,
-          state.settings.manualTransmission,
-          this.activeRunAnchor,
-        )
-      : null;
+    this.inputProofRecorder =
+      setup.isTA && proofMod
+        ? proofMod.createTimeAttackProofRecorder({
+            trackId: track.id,
+            carId: car.id,
+            driverHandle: setup.driverHandle,
+            manualTransmission: state.settings.manualTransmission,
+            anchor: this.activeRunAnchor,
+          })
+        : null;
 
     if (setup.isTA && this.activeRefereeSession) {
       this.setLapToast('LIVE REFEREE PACING ACTIVE · COMPLETE UNPAUSED FOR LIVE ★', 'info', 4500);
@@ -1205,6 +1239,8 @@ class BlueSkyCircuitApp {
     this.ghostRecorder = null;
     this.inputProofRecorder = null;
     this.replayInspect = null;
+    this.spectateActive = false;
+    this.spectateCarIndex = null;
     this.activeRefereeSession = null;
     this.activeRunAnchor = '';
     this.championship = null;
@@ -1216,10 +1252,81 @@ class BlueSkyCircuitApp {
   }
 
   private cycleCamera(slot = 0): void {
+    if (slot === 0 && this.spectateActive) {
+      this.spectateTvDirector = !this.spectateTvDirector;
+      return;
+    }
     const current = this.playerCameraModes[slot] ?? this.state.settings.cameraMode;
     const next = CAMERA_CYCLE[(CAMERA_CYCLE.indexOf(current) + 1) % CAMERA_CYCLE.length];
     this.playerCameraModes[slot] = next;
     if (slot === 0) this.updateSettings({ cameraMode: next });
+  }
+
+  private getSpectatableCars(sim: RaceSimulation): RaceSimulation['cars'] {
+    const activeHumans = sim.cars.filter((c) => c.isRemoteHuman && !c.finished && !c.eliminated);
+    if (activeHumans.length > 0) return activeHumans.sort((a, b) => a.position - b.position);
+    const activeOthers = sim.cars.filter((c) => !c.isPlayer && !c.eliminated && !c.finished);
+    if (activeOthers.length > 0) return activeOthers.sort((a, b) => a.position - b.position);
+    return sim.cars.filter((c) => !c.isPlayer).sort((a, b) => a.position - b.position);
+  }
+
+  private setSpectateActive(active: boolean): void {
+    if (!active || !this.sim) {
+      this.spectateActive = false;
+      this.spectateCarIndex = null;
+      return;
+    }
+    const candidates = this.getSpectatableCars(this.sim);
+    if (candidates.length === 0) {
+      this.spectateActive = false;
+      this.spectateCarIndex = null;
+      return;
+    }
+    this.spectateActive = true;
+    if (
+      this.spectateCarIndex === null ||
+      !candidates.some((c) => c.index === this.spectateCarIndex)
+    ) {
+      this.spectateCarIndex = candidates[0].index;
+    }
+  }
+
+  private cycleSpectateTarget(delta: number): void {
+    if (!this.sim || !this.spectateActive) return;
+    const candidates = this.getSpectatableCars(this.sim);
+    if (candidates.length === 0) return;
+    const curIdx = candidates.findIndex((c) => c.index === this.spectateCarIndex);
+    const nextIdx = ((curIdx < 0 ? 0 : curIdx) + delta + candidates.length) % candidates.length;
+    this.spectateCarIndex = candidates[nextIdx].index;
+  }
+
+  private handleRaceShortcutKey(e: KeyboardEvent): void {
+    if (this.state.mode !== 'race' || this.state.paused) return;
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (this.getOrderedModalDialogs().some((d) => d.open) || this.dom.pauseDialog.open) return;
+
+    if (this.spectateActive) {
+      if (e.code === 'KeyQ') {
+        this.cycleSpectateTarget(-1);
+        return;
+      }
+      if (e.code === 'KeyE') {
+        this.cycleSpectateTarget(1);
+        return;
+      }
+    }
+
+    if (this.state.gameMode === 'online-p2p' && this.p2pCtrl?.isActive()) {
+      const rxMap: Record<string, P2PReactionId> = {
+        Digit1: 'gg',
+        Digit2: 'nice-pass',
+        Digit3: 'my-bad',
+        Digit4: 'rematch',
+      };
+      const rx = rxMap[e.code];
+      if (rx) this.p2pCtrl.sendReaction(rx);
+    }
   }
 
   private getActiveUiScope(): HTMLElement | null {
@@ -1373,6 +1480,7 @@ class BlueSkyCircuitApp {
   private async startWatchProofReplay(record: LapRecord): Promise<void> {
     const myLaunchSeq = ++this.launchSeq;
     try {
+      const { prepareProofReplaySession } = await import('./app/proofSession');
       const prepared = await prepareProofReplaySession(record, this.getAllAvailableTracks());
       if (!prepared) return;
 
@@ -1453,70 +1561,77 @@ class BlueSkyCircuitApp {
       10000,
     );
 
-    const task = processCompletedGhostLap({
-      completed,
-      completedProof,
-      isSoloTimeAttack,
-      willAutoPublish,
-      session,
-      refSession: this.activeRefereeSession,
-      leaderboard: this.leaderboard,
-      telemetry: this.telemetry,
-      onEncodedGhostCode: (code) => {
-        this.state.latestGhostCode = code;
-      },
-      onToast: (text, kind, durationMs) => this.setLapToast(text, kind, durationMs),
-      onStatusBanner: (banner) => {
-        this.state.statusBanner = banner;
-      },
-      onMaybeUpdatePbGhost: (lapGhost) => {
-        if (this.state.gameMode !== 'time-attack') return;
-        const spec = ALL_CARS.find((c) => c.id === lapGhost.carId) ?? PROGRESS_CARS[0];
-        if (this.state.ghostTarget === 'pb') {
-          if (!this.activeGhost || lapGhost.lapMs < this.activeGhost.lapMs) {
-            this.activeGhost = lapGhost;
-            this.activeGhostPack = [
-              { ghost: lapGhost, archetype: spec.archetype, accentHex: '#34d399' },
-            ];
+    const task = import('./app/proofSession').then(({ processCompletedGhostLap }) =>
+      processCompletedGhostLap({
+        completed,
+        completedProof,
+        isSoloTimeAttack,
+        willAutoPublish,
+        session,
+        refSession: this.activeRefereeSession,
+        leaderboard: this.leaderboard,
+        telemetry: this.telemetry,
+        onEncodedGhostCode: (code) => {
+          this.state.latestGhostCode = code;
+        },
+        onToast: (text, kind, durationMs) => this.setLapToast(text, kind, durationMs),
+        onStatusBanner: (banner) => {
+          this.state.statusBanner = banner;
+        },
+        onMaybeUpdatePbGhost: (lapGhost) => {
+          if (this.state.gameMode !== 'time-attack') return;
+          const spec = ALL_CARS.find((c) => c.id === lapGhost.carId) ?? PROGRESS_CARS[0];
+          if (this.state.ghostTarget === 'pb') {
+            if (!this.activeGhost || lapGhost.lapMs < this.activeGhost.lapMs) {
+              this.activeGhost = lapGhost;
+              this.activeGhostPack = [
+                { ghost: lapGhost, archetype: spec.archetype, accentHex: '#34d399' },
+              ];
+              this.renderer?.setGhostCars(this.activeGhostPack);
+            }
+          } else if (this.state.ghostTarget === 'rival-pack') {
+            const existingIdx = this.activeGhostPack.findIndex(
+              (e) => e.ghost.handle === 'YOU (PB)',
+            );
+            const pbNamed = { ...lapGhost, handle: 'YOU (PB)' };
+            if (
+              existingIdx >= 0 &&
+              lapGhost.lapMs >= this.activeGhostPack[existingIdx].ghost.lapMs
+            ) {
+              return;
+            }
+            const entry: GhostPackEntry = {
+              ghost: pbNamed,
+              archetype: spec.archetype,
+              accentHex: '#34d399',
+            };
+            if (existingIdx >= 0) this.activeGhostPack[existingIdx] = entry;
+            else this.activeGhostPack = [entry, ...this.activeGhostPack].slice(0, 4);
             this.renderer?.setGhostCars(this.activeGhostPack);
           }
-        } else if (this.state.ghostTarget === 'rival-pack') {
-          const existingIdx = this.activeGhostPack.findIndex((e) => e.ghost.handle === 'YOU (PB)');
-          const pbNamed = { ...lapGhost, handle: 'YOU (PB)' };
-          if (existingIdx >= 0 && lapGhost.lapMs >= this.activeGhostPack[existingIdx].ghost.lapMs) {
-            return;
+        },
+        onApplyLapProgression: (trackId, lapMs) => {
+          const prog = applyRaceProgression(this.state.saveData, {
+            trackId,
+            finishPosition: 1,
+            bestLapMs: lapMs,
+            tracks: ALL_TRACKS,
+            cars: PROGRESS_CARS,
+            isChampionship: false,
+          });
+          let nextSave = prog.next;
+          if (this.activeRunAnchor.startsWith('drand:') && this.dailyChallenge) {
+            nextSave = recordDailyCompletion(nextSave, this.dailyChallenge.dateUtc);
           }
-          const entry: GhostPackEntry = {
-            ghost: pbNamed,
-            archetype: spec.archetype,
-            accentHex: '#34d399',
-          };
-          if (existingIdx >= 0) this.activeGhostPack[existingIdx] = entry;
-          else this.activeGhostPack = [entry, ...this.activeGhostPack].slice(0, 4);
-          this.renderer?.setGhostCars(this.activeGhostPack);
-        }
-      },
-      onApplyLapProgression: (trackId, lapMs) => {
-        const prog = applyRaceProgression(this.state.saveData, {
-          trackId,
-          finishPosition: 1,
-          bestLapMs: lapMs,
-          tracks: ALL_TRACKS,
-          cars: PROGRESS_CARS,
-          isChampionship: false,
-        });
-        let nextSave = prog.next;
-        if (this.activeRunAnchor.startsWith('drand:') && this.dailyChallenge) {
-          nextSave = recordDailyCompletion(nextSave, this.dailyChallenge.dateUtc);
-        }
-        this.state.saveData = nextSave;
-        persistSaveData(this.state.saveData);
-      },
-      onAfterSaveRefresh: () => {
-        if (this.dom.ghostDialog.open) void this.modals?.refreshGhost();
-        if (this.state.mode === 'menu') this.refreshMenu();
-      },
-    });
+          this.state.saveData = nextSave;
+          persistSaveData(this.state.saveData);
+        },
+        onAfterSaveRefresh: () => {
+          if (this.dom.ghostDialog.open) void this.modals?.refreshGhost();
+          if (this.state.mode === 'menu') this.refreshMenu();
+        },
+      }),
+    );
 
     this.pendingLapSave = task;
     void task.finally(() => {
@@ -1590,6 +1705,37 @@ class BlueSkyCircuitApp {
     }
   }
 
+  private handleArcadeStepEvents(
+    sim: RaceSimulation,
+    res: ReturnType<RaceSimulation['step']>,
+  ): void {
+    if (res.eliminatedCar) {
+      const elim = res.eliminatedCar;
+      this.subsystems.sound?.playKnockoutStinger();
+      this.setLapToast(
+        `💥 ${elim.name} KNOCKED OUT! (${sim.arcadeMode.survivorsLeft} LEFT)`,
+        'info',
+        3000,
+      );
+      if (this.state.gameMode === 'online-p2p') {
+        this.p2pCtrl?.broadcastEliminationIfHost(
+          elim.id,
+          elim.eliminatedOrder,
+          sim.arcadeMode.nextElimInSec,
+        );
+      }
+      if (elim.isPlayer && sim.arcadeMode.survivorsLeft > 1) {
+        this.setSpectateActive(true);
+      }
+    }
+    if (res.checkpointExtendSec > 0 || res.comboBankedDelta >= 400) {
+      this.subsystems.sound?.playTimeExtendStinger();
+    }
+    if (res.comboBroken) {
+      this.subsystems.sound?.playKnockoutStinger();
+    }
+  }
+
   private handleRaceStepEvents(sim: RaceSimulation, res: ReturnType<RaceSimulation['step']>): void {
     if (res.countdownTick !== null) {
       const isGo = res.countdownTick === 0;
@@ -1630,7 +1776,17 @@ class BlueSkyCircuitApp {
       );
       this.recordPlayerBestLapIfSet(sim);
     }
-    if (sim.phase === 'finished') this.handleRaceFinish(sim);
+    this.handleArcadeStepEvents(sim, res);
+    if (sim.phase === 'finished') {
+      if (this.spectateActive) {
+        const humans = sim.cars.filter((c) => c.isPlayer || c.isRemoteHuman);
+        const allHumansDone = humans.every((c) => c.finished);
+        if (allHumansDone || sim.arcadeMode.ruleset === 'elimination') {
+          this.setSpectateActive(false);
+        }
+      }
+      this.handleRaceFinish(sim);
+    }
   }
 
   private stepLiveRace(sim: RaceSimulation, dt: number, nowMs: number): void {
@@ -1690,10 +1846,25 @@ class BlueSkyCircuitApp {
         ? { text: this.lapToast.text, kind: this.lapToast.kind }
         : null;
 
+    const spectateCar =
+      this.spectateActive && this.spectateCarIndex !== null
+        ? (sim.cars[this.spectateCarIndex] ?? null)
+        : null;
+    if (this.spectateActive && (!spectateCar || spectateCar.eliminated)) {
+      const nextList = this.getSpectatableCars(sim);
+      this.spectateCarIndex = nextList[0]?.index ?? null;
+      if (this.spectateCarIndex === null) this.spectateActive = false;
+    }
+    const activeSpecCar =
+      this.spectateActive && this.spectateCarIndex !== null
+        ? (sim.cars[this.spectateCarIndex] ?? null)
+        : null;
+    const isOnlineP2P = this.state.gameMode === 'online-p2p';
+
     this.subsystems.hud.update(sim, this.state.settings, {
       isNewBestLap: this.isNewBestLap,
       playerCameraModes: this.playerCameraModes,
-      lookBackActive: !this.replayInspect && this.playerLookBack[0],
+      lookBackActive: !this.replayInspect && !this.spectateActive && this.playerLookBack[0],
       finalLapBannerActive: nowMs < this.finalLapBannerUntilMs,
       referenceSectorMs: this.activeGhost?.sectorMs ?? null,
       personalBestSectorMs: this.state.bestRecords[sim.config.track.id]?.sectorMs ?? null,
@@ -1701,9 +1872,23 @@ class BlueSkyCircuitApp {
       ghostDeltaMs: this.activeGhostDeltaMs,
       hasRecordedGhost: this.state.latestGhostCode !== null,
       lapToast: activeLapToast,
-      p2pBadge: this.p2pCtrl?.getHudBadge(this.state.gameMode === 'online-p2p') ?? null,
-      p2pFinish: this.p2pCtrl?.getFinishHudState(sim, this.state.gameMode === 'online-p2p') ?? null,
-      replayInspect: buildReplayInspectHudState(this.replayInspect),
+      p2pBadge: this.p2pCtrl?.getHudBadge(isOnlineP2P) ?? null,
+      p2pFinish: this.p2pCtrl?.getFinishHudState(sim, isOnlineP2P) ?? null,
+      p2pReactions: isOnlineP2P ? (this.p2pCtrl?.getActiveReactions(nowMs) ?? []) : [],
+      spectator: activeSpecCar
+        ? {
+            active: true,
+            targetName: activeSpecCar.name,
+            targetPos: activeSpecCar.position,
+            targetSpeedKmh: Math.round(
+              Math.abs(activeSpecCar.speed) *
+                (this.state.settings.speedUnit === 'mph' ? 2.23694 : 3.6),
+            ),
+            tvDirector: this.spectateTvDirector,
+            canOpenFinish: sim.phase === 'finished' || sim.playerCar.eliminated,
+          }
+        : null,
+      replayInspect: this.replayInspect ? this.replayInspect.toHudState() : null,
       championship: this.championship,
       finishUnlocks: this.finishUnlocks,
     });
@@ -1726,7 +1911,7 @@ class BlueSkyCircuitApp {
 
     if (!this.state.paused) {
       if (this.replayInspect) {
-        if (stepReplayInspectTick(this.replayInspect, sim, dt)) {
+        if (this.replayInspect.stepTick(sim, dt)) {
           this.subsystems.sound?.playLapChime(true);
         }
       } else {
@@ -1746,9 +1931,11 @@ class BlueSkyCircuitApp {
     );
     this.renderer.renderRace(sim, this.state.paused ? 0 : dt, nowMs, this.state.settings, {
       playerCameraModes: this.playerCameraModes,
-      playerLookBack: this.replayInspect ? undefined : this.playerLookBack,
+      playerLookBack: this.replayInspect || this.spectateActive ? undefined : this.playerLookBack,
       activeGhost: this.activeGhost,
       ghostDeltaMs: this.activeGhostDeltaMs,
+      spectateCarIndex: this.spectateActive ? this.spectateCarIndex : null,
+      spectateTvDirector: this.spectateTvDirector,
     });
     this.updateRaceHud(sim, nowMs);
   }

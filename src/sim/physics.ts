@@ -1938,8 +1938,11 @@ export function resolveCarInteractions(
   const onRemoteBump = options?.onRemoteBump;
   for (let i = 0; i < n; i++) {
     const a = cars[i];
+    if (a.eliminated) continue;
     for (let j = i + 1; j < n; j++) {
-      resolveCarPairCollision(a, cars[j], spline, dt, noRemoteContact, damageEnabled, onRemoteBump);
+      const b = cars[j];
+      if (b.eliminated) continue;
+      resolveCarPairCollision(a, b, spline, dt, noRemoteContact, damageEnabled, onRemoteBump);
     }
   }
 }

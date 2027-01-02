@@ -133,6 +133,27 @@ export class CommunityTrackHub {
     return res;
   }
 
+  private buildAuthorQueue(
+    sessionDid: string | undefined,
+    priorityDids: string[],
+    relayDids: string[],
+  ): string[] {
+    const seen = new Set<string>();
+    const queue: string[] = [];
+    const relaySet = new Set(relayDids);
+    const add = (did: string) => {
+      if (seen.has(did)) return;
+      seen.add(did);
+      queue.push(did);
+    };
+    if (sessionDid) add(sessionDid);
+    for (const d of priorityDids) {
+      if (relaySet.has(d)) add(d);
+    }
+    for (const d of relayDids) add(d);
+    return queue;
+  }
+
   /**
    * Discover & sync community stunt tracks directly from sovereign Bluesky PDSes via Relay!
    */
@@ -151,7 +172,7 @@ export class CommunityTrackHub {
           80,
           this.endpoints.publicAppViewUrl,
         ).catch(() => []);
-        for (const f of follows) priorityDids.push(f);
+        priorityDids.push(...follows);
       }
 
       const relayPage = await listGlobalCollectionDids({
@@ -160,26 +181,7 @@ export class CommunityTrackHub {
         limit: 120,
       }).catch(() => ({ dids: [] as string[] }));
 
-      const seen = new Set<string>();
-      const queue: string[] = [];
-      // Always sync own DID + any relay-discovered track creators (skipping non-creator follows!)
-      const relaySet = new Set(relayPage.dids);
-      if (session?.did) {
-        seen.add(session.did);
-        queue.push(session.did);
-      }
-      for (const d of priorityDids) {
-        if (!seen.has(d) && relaySet.has(d)) {
-          seen.add(d);
-          queue.push(d);
-        }
-      }
-      for (const d of relayPage.dids) {
-        if (!seen.has(d)) {
-          seen.add(d);
-          queue.push(d);
-        }
-      }
+      const queue = this.buildAuthorQueue(session?.did, priorityDids, relayPage.dids);
 
       this.status.discoveredAuthors = queue.length;
       const batch = queue.slice(0, maxAuthors);
